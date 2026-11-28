@@ -15,6 +15,40 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+export const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function safeOwnGet(obj, key) {
+  if (!isPlainObject(obj) || typeof key !== 'string' || FORBIDDEN_OBJECT_KEYS.has(key)) {
+    return undefined;
+  }
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+export function parseSafeFlags(argv) {
+  const out = Object.create(null);
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (typeof a === 'string' && a.startsWith('--')) {
+      const k = a.slice(2);
+      const next = argv[i + 1];
+      if (!k || FORBIDDEN_OBJECT_KEYS.has(k)) {
+        if (next && !next.startsWith('--')) i++;
+        continue;
+      }
+      if (!next || next.startsWith('--')) out[k] = true;
+      else {
+        out[k] = next;
+        i++;
+      }
+    }
+  }
+  return out;
+}
+
 function isVerifierRole(role, baseRole) {
   return (
     role === 'res-reviewer' ||
@@ -98,13 +132,14 @@ export const BUILT_IN_INVARIANTS = [
     matchRole: isPlannerOrLeadRole,
     denyGlobs: [
       'work/experiments/**',
+      'work/framework/**',
       'work/deliverables/**',
       'work/drafts/**',
       'work/reviews/**',
       'work/repro-reports/**',
     ],
     message: (role, filePath) =>
-      `Zero-Trust Planner/Lead Guard: "@${role}" cannot directly edit raw experiments or final deliverables ("${filePath}").`,
+      `Zero-Trust Planner/Lead Guard: "@${role}" cannot directly edit raw experiments, framework code, or final deliverables ("${filePath}").`,
   },
 ];
 
@@ -190,17 +225,48 @@ export function sanitizeId(id) {
   return String(id || 'unknown').replace(/[^a-zA-Z0-9._-]/g, '_');
 }
 
-export function normalizePosix(p, baseDir = process.cwd()) {
-  const resolved = path.resolve(baseDir, p).replace(/\\/g, '/');
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+export function resolveDeepestRealPath(absPath) {
+  const tail = [];
+  let cur = absPath;
+  while (true) {
+    const base = path.basename(cur);
+    const parent = path.dirname(cur);
+    if (!/[*?]/.test(base) && fs.existsSync(cur)) {
+      try {
+        const realCur = fs.realpathSync.native ? fs.realpathSync.native(cur) : fs.realpathSync(cur);
+        return tail.length > 0 ? path.join(realCur, ...tail) : realCur;
+      } catch {
+        return tail.length > 0 ? path.join(cur, ...tail) : cur;
+      }
+    }
+    if (parent === cur) {
+      return absPath;
+    }
+    tail.unshift(base);
+    cur = parent;
+  }
 }
 
-export function globToRegExp(globPattern, baseDir) {
+export function hasWindowsAdsStream(rawPath, resolvedPath = '') {
+  if (process.platform !== 'win32') return false;
+  const rawStripped = String(rawPath || '').replace(/^[a-zA-Z]:/, '');
+  if (rawStripped.includes(':')) return true;
+  const resStripped = String(resolvedPath || '').replace(/^[a-zA-Z]:/, '');
+  return resStripped.includes(':');
+}
+
+export function normalizePosix(p, baseDir = process.cwd()) {
+  const abs = path.resolve(baseDir, p);
+  const realResolved = resolveDeepestRealPath(abs).replace(/\\/g, '/');
+  return process.platform === 'win32' ? realResolved.toLowerCase() : realResolved;
+}
+
+export function globToRegExp(globPattern, baseDir = process.cwd()) {
   let g = String(globPattern || '').trim().replace(/\\/g, '/');
   if (!path.isAbsolute(g) && !/^[a-zA-Z]:\//.test(g)) {
-    g = normalizePosix(path.join(baseDir, g));
+    g = normalizePosix(path.join(baseDir, g), baseDir);
   } else {
-    g = normalizePosix(g);
+    g = normalizePosix(g, baseDir);
   }
   if (g.endsWith('/')) g += '**';
   const escaped = g
@@ -260,12 +326,14 @@ export function isCoordinatorTranscript(head, slug = pluginSlug()) {
 
 function extractFirstInputContent(head) {
   const lines = head.split('\n');
+  let parsedAnyJson = false;
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     if (trimmed.startsWith('{')) {
       try {
         const obj = JSON.parse(trimmed);
+        parsedAnyJson = true;
         if (obj?.type === 'USER_INPUT' && typeof obj.content === 'string') {
           return obj.content;
         }
@@ -273,13 +341,21 @@ function extractFirstInputContent(head) {
           return obj.content;
         }
       } catch {
-        /* partial trailing line or non-JSON */
+        // Handle >24KB first JSONL line truncated mid-string by readTranscriptHead
+        const partialContent = /"content"\s*:\s*"((?:\\.|[^"\\])*)/.exec(trimmed);
+        if (partialContent && partialContent[1]) {
+          try {
+            return JSON.parse(`"${partialContent[1]}"`);
+          } catch {
+            return partialContent[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+          }
+        }
       }
     } else {
       return head;
     }
   }
-  return '';
+  return parsedAnyJson ? '' : head;
 }
 
 /**
@@ -293,36 +369,52 @@ export function detectSwarmWorkerRole(conversationId, transcriptPath, preloadedH
 
   const slug = pluginSlug();
   const cacheFile = path.join(locksDir(), '.role-cache.json');
-  let cache = {};
-  try {
-    cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-  } catch {
-    cache = {};
+  const cache = Object.create(null);
+  if (fs.existsSync(cacheFile)) {
+    try {
+      const parsedCache = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      if (isPlainObject(parsedCache)) {
+        for (const [k, v] of Object.entries(parsedCache)) {
+          if (!FORBIDDEN_OBJECT_KEYS.has(k) && (v === null || typeof v === 'string')) {
+            cache[k] = v;
+          }
+        }
+      }
+    } catch {
+      for (const k of Object.keys(cache)) delete cache[k];
+    }
   }
+
+  const persistCache = () => {
+    try {
+      fs.writeFileSync(cacheFile, JSON.stringify(cache));
+    } catch (err) {
+      if (process.env.SWARM_DEBUG_HOOKS === '1') {
+        process.stderr.write(`[swarm-cache] ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
+  };
+
+  const cacheKey = `id:${conversationId}`;
 
   // Coordinator safeguard always wins
   if (isCoordinatorTranscript(head, slug)) {
-    if (cache[conversationId] !== null) {
-      cache[conversationId] = null;
-      try {
-        fs.writeFileSync(cacheFile, JSON.stringify(cache));
-      } catch {
-        /* ignore */
-      }
+    if (cache[cacheKey] !== null) {
+      cache[cacheKey] = null;
+      persistCache();
     }
     return null;
   }
 
-  if (Object.hasOwn(cache, conversationId)) return cache[conversationId];
+  if (Object.hasOwn(cache, cacheKey)) return cache[cacheKey];
+  if (!FORBIDDEN_OBJECT_KEYS.has(conversationId) && Object.hasOwn(cache, conversationId)) {
+    return cache[conversationId];
+  }
 
   const firstContent = extractFirstInputContent(head);
   if (/^\s*(?:<[^>]+>\s*)*\/swarm\b/i.test(firstContent)) {
-    cache[conversationId] = null;
-    try {
-      fs.writeFileSync(cacheFile, JSON.stringify(cache));
-    } catch {
-      /* ignore */
-    }
+    cache[cacheKey] = null;
+    persistCache();
     return null;
   }
 
@@ -343,7 +435,7 @@ export function detectSwarmWorkerRole(conversationId, transcriptPath, preloadedH
   }
 
   if (detected !== null || head.length >= 4096) {
-    cache[conversationId] = detected;
+    cache[cacheKey] = detected;
     try {
       const keys = Object.keys(cache);
       if (keys.length > 200) delete cache[keys[0]];
@@ -360,8 +452,18 @@ export function baseShardRole(role) {
   return role.replace(/-\d+$/, '');
 }
 
-function applyRule(rule, workerLabel, normFile, rawPath, baseDir, slug) {
-  const ruleBase = rule.cwd || baseDir;
+function applyRule(rule, workerLabel, normFile, rawPath, baseDir, slug, options = {}) {
+  const { trustRuleCwd = false, enforceInsideBase = true } = options;
+  const ruleBase = trustRuleCwd && typeof rule.cwd === 'string' && rule.cwd.trim() ? rule.cwd : baseDir;
+  const normBase = normalizePosix(ruleBase, ruleBase).replace(/\/+$/, '');
+
+  if (enforceInsideBase && normFile !== normBase && !normFile.startsWith(normBase + '/')) {
+    return {
+      allowed: false,
+      reason: `[${slug}-lock] Blocked: "${rawPath}" resolves outside workspace root "${baseDir}".`,
+    };
+  }
+
   const denies = Array.isArray(rule.deny) ? rule.deny : [];
   for (const d of denies) {
     if (globToRegExp(d, ruleBase).test(normFile)) {
@@ -423,7 +525,7 @@ function enforceHardKernelInvariants({ role, baseRole, normFile, filePath, baseD
         reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Raw experimental record "${filePath}" is immutable once written ("edit_file" is forbidden under raw/; create a new run file or use write_file with Append: true).`,
       };
     }
-    const resolvedTarget = path.resolve(baseDir, filePath);
+    const resolvedTarget = resolveDeepestRealPath(path.resolve(baseDir, filePath));
     if (fs.existsSync(resolvedTarget)) {
       try {
         const st = fs.statSync(resolvedTarget);
@@ -477,12 +579,16 @@ export function checkSwarmOwnership({
   if (!filePath) return { allowed: true, skipped: true };
   const slug = pluginSlug();
   const baseDir = cwd || process.cwd();
+  const absCandidate = path.resolve(baseDir, filePath);
   const normFile = normalizePosix(filePath, baseDir);
 
-  // Always allow Antigravity brain/artifact writes and this plugin's own state files
-  const brainDir = normalizePosix(path.join(homeDir(), '.gemini', 'antigravity', 'brain'));
-  const ownStateDir = normalizePosix(stateRoot());
-  if (normFile.startsWith(brainDir + '/') || normFile.startsWith(ownStateDir + '/')) {
+  const brainDir = normalizePosix(path.join(homeDir(), '.gemini', 'antigravity', 'brain')).replace(/\/+$/, '');
+  const ownStateDir = normalizePosix(stateRoot()).replace(/\/+$/, '');
+  const isOwnStateTarget = Boolean(ownStateDir) && (normFile === ownStateDir || normFile.startsWith(ownStateDir + '/'));
+  const hasAdsStream = hasWindowsAdsStream(filePath, absCandidate);
+
+  // Allow Antigravity brain/artifact writes ONLY when not targeting TCB plugin state and free of ADS streams
+  if (!isOwnStateTarget && !hasAdsStream && (normFile === brainDir || normFile.startsWith(brainDir + '/'))) {
     return { allowed: true };
   }
 
@@ -490,11 +596,24 @@ export function checkSwarmOwnership({
   if (conversationId) {
     const sessFreeze = path.join(stateRoot(), 'freeze-sessions', `${sanitizeId(conversationId)}.txt`);
     if (fs.existsSync(sessFreeze)) {
-      const frozenDir = normalizePosix(fs.readFileSync(sessFreeze, 'utf8').trim(), baseDir).replace(/\/+$/, '');
-      if (frozenDir && normFile !== frozenDir && !normFile.startsWith(frozenDir + '/')) {
+      if (hasAdsStream) {
         return {
           allowed: false,
-          reason: `[${slug} session-freeze] Blocked: "${filePath}" is outside this session's frozen directory "${frozenDir}".`,
+          reason: `[${slug} session-freeze] Blocked NTFS Alternate Data Stream path "${filePath}".`,
+        };
+      }
+      if (isOwnStateTarget) {
+        return {
+          allowed: false,
+          reason: `[${slug} session-freeze] Zero-Trust TCB Guard: Frozen session "${conversationId}" cannot modify plugin state "${filePath}".`,
+        };
+      }
+      const rawFreeze = fs.readFileSync(sessFreeze, 'utf8').trim();
+      const frozenDir = rawFreeze ? normalizePosix(rawFreeze, baseDir).replace(/\/+$/, '') : '';
+      if (!frozenDir || (normFile !== frozenDir && !normFile.startsWith(frozenDir + '/'))) {
+        return {
+          allowed: false,
+          reason: `[${slug} session-freeze] Blocked: "${filePath}" is outside this session's frozen directory "${frozenDir || '<empty>'}".`,
         };
       }
     }
@@ -504,6 +623,18 @@ export function checkSwarmOwnership({
   if (conversationId) {
     const lockFile = path.join(stateRoot(), 'locks', `${sanitizeId(conversationId)}.json`);
     if (fs.existsSync(lockFile)) {
+      if (hasAdsStream) {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] Blocked NTFS Alternate Data Stream path "${filePath}".`,
+        };
+      }
+      if (isOwnStateTarget) {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] Zero-Trust TCB Guard: Locked session "${conversationId}" cannot modify plugin state "${filePath}".`,
+        };
+      }
       let rule;
       try {
         rule = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
@@ -513,7 +644,17 @@ export function checkSwarmOwnership({
           reason: `[${slug}-lock] Corrupt lock file ${lockFile} (fail closed).`,
         };
       }
-      return applyRule(rule, rule.worker || conversationId, normFile, filePath, baseDir, slug);
+      if (!isPlainObject(rule)) {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] Corrupt lock file ${lockFile}: root must be a JSON object (fail closed).`,
+        };
+      }
+      const workerName = typeof rule.worker === 'string' && rule.worker.trim() ? rule.worker.trim() : conversationId;
+      return applyRule(rule, workerName, normFile, filePath, baseDir, slug, {
+        trustRuleCwd: true,
+        enforceInsideBase: false,
+      });
     }
   }
 
@@ -528,9 +669,24 @@ export function checkSwarmOwnership({
     return { allowed: true, skipped: true };
   }
 
+  if (hasAdsStream) {
+    return {
+      allowed: false,
+      reason: `[${slug}-lock] Blocked NTFS Alternate Data Stream path "${filePath}" (fail closed).`,
+    };
+  }
+
   const role = detectSwarmWorkerRole(conversationId, transcriptPath, head);
   if (!role) return { allowed: true };
   const baseRole = baseShardRole(role);
+
+  // TCB Guard: Swarm workers can NEVER modify `<stateRoot>` (`locks/`, `freeze-sessions/`, `stop-gate/`)
+  if (isOwnStateTarget) {
+    return {
+      allowed: false,
+      reason: `[${slug}-lock] Zero-Trust TCB Guard: Worker "@${role}" is forbidden from modifying plugin control-plane state "${filePath}".`,
+    };
+  }
 
   // 4. Hard Kernel Invariants BEFORE `ownership.json` (cannot be overridden by declarative config)
   const hardViolation = enforceHardKernelInvariants({
@@ -557,15 +713,40 @@ export function checkSwarmOwnership({
         reason: `[${slug}-lock] Corrupt ownership manifest ${repoOwnership} (fail closed).`,
       };
     }
-    const roleRule = map?.[role] || map?.[`@${role}`] || map?.[baseRole] || map?.[`@${baseRole}`];
-    if (roleRule) {
+    if (!isPlainObject(map)) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Corrupt ownership manifest ${repoOwnership}: root must be a JSON object (fail closed).`,
+      };
+    }
+
+    let matchedKey = null;
+    let roleRule;
+    for (const candidateKey of [role, `@${role}`, baseRole, `@${baseRole}`]) {
+      if (!FORBIDDEN_OBJECT_KEYS.has(candidateKey) && Object.hasOwn(map, candidateKey)) {
+        matchedKey = candidateKey;
+        roleRule = map[candidateKey];
+        break;
+      }
+    }
+
+    if (matchedKey !== null) {
+      if (!isPlainObject(roleRule)) {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] Corrupt ownership rule for "${matchedKey}" in ${repoOwnership} (fail closed).`,
+        };
+      }
       if (isExtRole && (!Array.isArray(roleRule.allow) || roleRule.allow.length === 0)) {
         return {
           allowed: false,
           reason: `[${slug}-lock] Zero-Trust Extension Guard: Dynamic role "@${role}" is unregistered in ownership.json or outside its sandbox (missing explicit allow list).`,
         };
       }
-      return applyRule(roleRule, role, normFile, filePath, baseDir, slug);
+      return applyRule(roleRule, role, normFile, filePath, baseDir, slug, {
+        trustRuleCwd: false,
+        enforceInsideBase: true,
+      });
     }
   }
 

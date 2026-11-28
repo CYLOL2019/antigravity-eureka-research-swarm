@@ -15,13 +15,24 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ownershipFilePath, pluginRoot, pluginSlug, sanitizeId, stateRoot } from './lib-swarm-scope.mjs';
+import {
+  FORBIDDEN_OBJECT_KEYS,
+  isPlainObject,
+  ownershipFilePath,
+  pluginRoot,
+  pluginSlug,
+  resolveDeepestRealPath,
+  safeOwnGet,
+  sanitizeId,
+  stateRoot,
+} from './lib-swarm-scope.mjs';
 
 function hasNonEmptyFile(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return false;
   try {
-    const st = fs.statSync(filePath);
-    return st.isFile() && st.size > 0;
+    const lst = fs.lstatSync(filePath);
+    if (lst.isSymbolicLink()) return false;
+    return lst.isFile() && lst.size > 0;
   } catch {
     return false;
   }
@@ -30,9 +41,11 @@ function hasNonEmptyFile(filePath) {
 function hasNonEmptyFileIn(dirPath) {
   if (!dirPath || !fs.existsSync(dirPath)) return false;
   try {
-    const st = fs.statSync(dirPath);
-    if (st.isFile()) return st.size > 0;
+    const lst = fs.lstatSync(dirPath);
+    if (lst.isSymbolicLink()) return false;
+    if (lst.isFile()) return lst.size > 0;
     for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
       const full = path.join(dirPath, entry.name);
       if (entry.isDirectory()) {
         if (hasNonEmptyFileIn(full)) return true;
@@ -80,12 +93,26 @@ export function buildExtRoleContract(extRoleName) {
         if (fs.existsSync(ownPath)) {
           try {
             const map = JSON.parse(fs.readFileSync(ownPath, 'utf8'));
-            const rule = map?.[extRoleName] || map?.[`@${extRoleName}`];
-            const firstAllow = Array.isArray(rule?.allow) && rule.allow.length > 0 ? String(rule.allow[0]) : '';
+            const rule = safeOwnGet(map, extRoleName) ?? safeOwnGet(map, `@${extRoleName}`);
+            const firstAllow =
+              isPlainObject(rule) && Array.isArray(rule.allow) && rule.allow.length > 0 ? String(rule.allow[0]) : '';
             if (firstAllow) {
-              const stripped = firstAllow.replace(/(?:\/\*\*|\/\*|\*\*|\*)+$/, '');
-              if (stripped && hasNonEmptyFileIn(path.resolve(ctx.cwd, stripped))) {
-                return { ok: true };
+              const stripped = firstAllow.replace(/(?:\/\*\*|\/\*|\*\*|\*)+$/, '').replace(/\/+$/g, '');
+              if (stripped) {
+                const extRoot = resolveDeepestRealPath(path.resolve(ctx.cwd, 'work', 'extensions'));
+                const candidateDir = resolveDeepestRealPath(path.resolve(ctx.cwd, stripped));
+                const relToExtRoot = path.relative(extRoot, candidateDir);
+                const isSafeExtSubdir =
+                  Boolean(relToExtRoot) &&
+                  relToExtRoot !== '.' &&
+                  relToExtRoot !== '..' &&
+                  !relToExtRoot.startsWith(`..${path.sep}`) &&
+                  !relToExtRoot.startsWith('../') &&
+                  !path.isAbsolute(relToExtRoot) &&
+                  !/^[a-zA-Z]:/.test(relToExtRoot);
+                if (isSafeExtSubdir && hasNonEmptyFileIn(candidateDir)) {
+                  return { ok: true };
+                }
               }
             }
           } catch {
@@ -631,15 +658,24 @@ export function evaluateStopContract(payload) {
   const gateDir = path.join(stateRoot(), 'stop-gate');
   fs.mkdirSync(gateDir, { recursive: true });
   const recordFile = path.join(gateDir, `${sanitizeId(convId)}.json`);
-  let rec = {};
-  try {
-    rec = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
-  } catch {
-    rec = {};
+  const rec = Object.create(null);
+  if (fs.existsSync(recordFile)) {
+    try {
+      const parsedRec = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
+      if (isPlainObject(parsedRec)) {
+        for (const [k, v] of Object.entries(parsedRec)) {
+          if (!FORBIDDEN_OBJECT_KEYS.has(k) && typeof v === 'string') {
+            rec[k] = v;
+          }
+        }
+      }
+    } catch {
+      for (const k of Object.keys(rec)) delete rec[k];
+    }
   }
 
   const turnKey = `${lastWakeIdx}:${loadedSkill}`;
-  if (rec[turnKey]) {
+  if (Object.hasOwn(rec, turnKey) && rec[turnKey]) {
     return {};
   }
 

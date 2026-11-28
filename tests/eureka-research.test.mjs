@@ -34,6 +34,7 @@ const PRE_TOOL_HOOK = path.join(PLUGIN_DIR, 'hooks', 'pre-tool-write.mjs');
 const STOP_HOOK = path.join(PLUGIN_DIR, 'hooks', 'stop-gate.mjs');
 const FORGE_CLI = path.join(PLUGIN_DIR, 'hooks', 'forge-agent-cli.mjs');
 const LEDGER_CLI = path.join(PLUGIN_DIR, 'hooks', 'research-ledger-cli.mjs');
+const LOCK_CLI = path.join(PLUGIN_DIR, 'hooks', 'swarm-lock-cli.mjs');
 
 function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1412,6 +1413,408 @@ test('T29. [CS Prototype 4 · Entry A Paper Replication + Lite 3-Worker Preset] 
         { PLUGIN_DATA: stateDir }
       ),
       {}
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T30. [Security · CRITICAL-1 & HIGH-3d] TCB stateRoot self-tampering guard, symlink raw/ escape, workspace escape, and planner framework deny', () => {
+  const tmp = makeTmpDir('eureka-t30-sec-');
+  const outsideDir = makeTmpDir('eureka-t30-outside-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    atomicWriteJson(path.join(tmp, `.${SLUG}`, 'ownership.json'), {
+      'res-lead': { allow: ['work/**'] },
+      'res-specialist': {
+        cwd: outsideDir,
+        allow: ['work/experiments/**', '../../**'],
+      },
+    });
+
+    const revTx = writeWorkerTranscript(tmp, 'rev.jsonl', 'res-reviewer');
+    const leadTx = writeWorkerTranscript(tmp, 'lead.jsonl', 'res-lead');
+    const specTx = writeWorkerTranscript(tmp, 'spec.jsonl', 'res-specialist');
+
+    // 1. Worker (@res-reviewer) attempting to tamper with <stateRoot>/locks/.role-cache.json or stop-gate -> DENIED
+    for (const stateTarget of [
+      path.join(stateDir, 'locks', '.role-cache.json'),
+      path.join(stateDir, 'freeze-sessions', 't30-rev.txt'),
+      path.join(stateDir, 'stop-gate', 't30-rev.json'),
+    ]) {
+      const tamper = runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: 't30-rev',
+          transcriptPath: revTx,
+          cwd: tmp,
+          toolCall: { name: 'write_file', args: { Path: stateTarget } },
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(tamper.decision, 'deny', `Expected TCB deny for "${stateTarget}"`);
+      assert.match(tamper.reason, /Zero-Trust TCB Guard/);
+    }
+
+    // 2. Frozen session attempting to overwrite its own freeze file in <stateRoot> -> DENIED
+    const freezeCli = runCli(
+      LOCK_CLI,
+      ['freeze-session', '--session', 't30-frozen', '--dir', path.join(tmp, 'work', 'plan')],
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(freezeCli.status, 0);
+    const frozenTamper = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't30-frozen',
+        cwd: tmp,
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(stateDir, 'freeze-sessions', 't30-frozen.txt') },
+        },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(frozenTamper.decision, 'deny');
+    assert.match(frozenTamper.reason, /Zero-Trust TCB Guard/);
+
+    // 3. @res-lead denied writing to work/framework/** even when ownership.json sets allow: ['work/**']
+    const leadFw = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't30-lead',
+        transcriptPath: leadTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'framework', 'runner.mjs') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(leadFw.decision, 'deny');
+    assert.match(leadFw.reason, /Zero-Trust Planner\/Lead Guard/);
+
+    // 4. Malicious rule.cwd + "../../**" in workspace ownership.json CANNOT allow writing outside workspace
+    const escapeAttempt = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't30-spec',
+        transcriptPath: specTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(outsideDir, 'escaped.txt') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(escapeAttempt.decision, 'deny');
+    assert.match(escapeAttempt.reason, /outside workspace root/);
+
+    // 5. Directory junction/symlink `analysis/link -> ../raw` cannot bypass raw/ immutability guard
+    const rawDir = path.join(tmp, 'work', 'experiments', 'runs', 'r1', 'raw');
+    const analysisDir = path.join(tmp, 'work', 'experiments', 'runs', 'r1', 'analysis');
+    fs.mkdirSync(rawDir, { recursive: true });
+    fs.mkdirSync(analysisDir, { recursive: true });
+    fs.writeFileSync(path.join(rawDir, 'log.json'), '{"seed":1,"acc":0.91}\n', 'utf8');
+    const linkDir = path.join(analysisDir, 'sneaky-link');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(rawDir, linkDir, linkType);
+
+    const symlinkTamper = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't30-spec',
+        transcriptPath: specTx,
+        cwd: tmp,
+        toolCall: { name: 'edit_file', args: { Path: path.join(linkDir, 'log.json') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(symlinkTamper.decision, 'deny');
+    assert.match(symlinkTamper.reason, /Zero-Trust Raw Evidence Guard/);
+
+    // 6. Truncated >24KB first JSONL line still detects worker role instead of caching null
+    const hugeTx = path.join(tmp, 'huge-reviewer.jsonl');
+    const padding = 'x'.repeat(28000);
+    fs.writeFileSync(
+      hugeTx,
+      `{"type":"USER_INPUT","content":"@res-reviewer [swarm:${SLUG}] Review task ${padding}"}\n`,
+      'utf8'
+    );
+    const hugeCheck = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't30-huge',
+        transcriptPath: hugeTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'deliverables', 'paper.md') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(hugeCheck.decision, 'deny');
+    assert.match(hugeCheck.reason, /Zero-Trust Verifier Guard/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('T31. [Security · ISSUE-002 & CRITICAL-2] Prototype-chain keys & non-object JSON fail-closed across scope, forge, ledger, and stop-gate', () => {
+  const tmp = makeTmpDir('eureka-t31-proto-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    // 1. Non-object JSON ("null", "[]", "123") in ownership.json -> fail closed!
+    const ownPath = path.join(tmp, `.${SLUG}`, 'ownership.json');
+    fs.mkdirSync(path.dirname(ownPath), { recursive: true });
+    const specTx = writeWorkerTranscript(tmp, 'spec.jsonl', 'res-specialist');
+    for (const badJson of ['null', '[]', '123', '"str"']) {
+      fs.writeFileSync(ownPath, badJson, 'utf8');
+      const res = runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: 't31-spec',
+          transcriptPath: specTx,
+          cwd: tmp,
+          toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'experiments', 'out.md') } },
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(res.decision, 'deny', `Expected fail-closed deny for ownership.json=${badJson}`);
+      assert.match(res.reason, /Corrupt ownership manifest/);
+    }
+
+    // 2. Non-object JSON in locks/<id>.json -> fail closed!
+    const locksPath = path.join(stateDir, 'locks');
+    fs.mkdirSync(locksPath, { recursive: true });
+    fs.writeFileSync(path.join(locksPath, 't31-locked.json'), 'null', 'utf8');
+    const lockRes = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't31-locked',
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'plan', 'a.md') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(lockRes.decision, 'deny');
+    assert.match(lockRes.reason, /Corrupt lock file/);
+
+    // 3. Worker named `@constructor` with valid ownership.json does NOT hit Object.prototype.constructor
+    atomicWriteJson(ownPath, {
+      'res-specialist': { allow: ['work/experiments/**'] },
+    });
+    const ctorTx = writeWorkerTranscript(tmp, 'ctor.jsonl', 'constructor');
+    const ctorCheck = checkSwarmOwnership({
+      conversationId: '__proto__',
+      transcriptPath: ctorTx,
+      filePath: path.join(tmp, 'work', 'plan', 'notes.md'),
+      cwd: tmp,
+    });
+    assert.equal(ctorCheck.allowed, true);
+    assert.equal(({}).polluted, undefined);
+
+    // 4. Ledger cache lookup/record-failure/record-success with prototype keys (`constructor`, `__proto__`)
+    initResearchWorkspace({ cwd: tmp });
+    const missCtor = lookupCache({ cwd: tmp, fingerprint: 'constructor' });
+    assert.deepEqual(missCtor, { hit: false, reason: 'CACHE_MISS' });
+    const missProto = lookupCache({ cwd: tmp, fingerprint: '__proto__' });
+    assert.deepEqual(missProto, { hit: false, reason: 'CACHE_MISS' });
+
+    assert.throws(
+      () => recordCacheFailure({ cwd: tmp, fingerprint: 'constructor', failureKind: 'TRANSIENT' }),
+      /INVALID_FINGERPRINT/
+    );
+    assert.throws(
+      () =>
+        recordCacheSuccess({
+          cwd: tmp,
+          fingerprint: '__proto__',
+          artifactDir: 'work/experiments/r1',
+          round: 1,
+        }),
+      /INVALID_FINGERPRINT/
+    );
+
+    // 5. CLI flag parser ignores --__proto__ and --constructor without crashing or polluting
+    const cliLookup = runCli(LEDGER_CLI, [
+      'cache',
+      'lookup',
+      '--fingerprint',
+      'constructor',
+      '--__proto__',
+      'evil',
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(cliLookup.status, 0);
+    assert.deepEqual(JSON.parse(cliLookup.stdout), { hit: false, reason: 'CACHE_MISS' });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T32. [Security · ISSUE-001 & HIGH-3a/b/c] UNC & sandbox path confinement across forge-agent-cli, research-ledger-cli, and stop-gate', () => {
+  const tmp = makeTmpDir('eureka-t32-sandbox-');
+  const outsideDir = makeTmpDir('eureka-t32-outside-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    fs.writeFileSync(path.join(outsideDir, 'host-secret.txt'), 'secret\n', 'utf8');
+
+    // 1. forge-agent-cli rejects UNC paths, .git/hooks, plugin/hooks, work root, and cross-extension paths
+    for (const badOut of [
+      '\\\\127.0.0.1\\share\\pwn',
+      '//127.0.0.1/share/pwn',
+      '.git/hooks',
+      'plugin/hooks',
+      'work',
+      'work/framework',
+      'work/extensions',
+      'work/extensions/ext-other-role',
+      '../../outside',
+    ]) {
+      const badRun = runCli(FORGE_CLI, [
+        'forge',
+        '--name',
+        'ext-unc-probe',
+        '--output-dir',
+        badOut,
+        '--cwd',
+        tmp,
+        '--json',
+      ]);
+      assert.equal(badRun.status, 2, `Expected exit 2 for --output-dir "${badOut}"`);
+      assert.match(badRun.stdout, /FORBIDDEN_OUTPUT_SANDBOX/);
+    }
+
+    // Subdirectory inside work/extensions/<roleName>/plots IS allowed, and multiline/backtick inputs keep line count valid
+    const subOk = forgeAgent({
+      name: 'ext-figure-stylist',
+      outputDir: 'work/extensions/ext-figure-stylist/plots',
+      inputs: ['work/experiments/r1/summary.csv\n`injected`'],
+      cwd: tmp,
+    });
+    assert.equal(subOk.outputDir, 'work/extensions/ext-figure-stylist/plots');
+    assert.ok(subOk.lineCount >= 65 && subOk.lineCount <= 85);
+
+    // 2. research-ledger-cli rejects outside-workspace & control-dir artifacts in smoke-gate and cache record-success
+    initResearchWorkspace({ cwd: tmp });
+    const relOutside = path.relative(tmp, path.join(outsideDir, 'host-secret.txt'));
+    for (const badArt of [relOutside, '../outside.txt', `.${SLUG}/budget.json`, '.git/config']) {
+      const badSmoke = runCli(LEDGER_CLI, [
+        'smoke-gate',
+        '--round',
+        '1',
+        '--route',
+        'main',
+        '--passed',
+        'true',
+        '--artifact',
+        badArt,
+        '--cwd',
+        tmp,
+        '--json',
+      ]);
+      assert.equal(badSmoke.status, 2, `Expected smoke-gate exit 2 for "${badArt}"`);
+      assert.match(badSmoke.stdout, /OUTSIDE_WORKSPACE_PATH/);
+
+      const badCache = runCli(LEDGER_CLI, [
+        'cache',
+        'record-success',
+        '--fingerprint',
+        'sha256:abcd',
+        '--artifact-dir',
+        badArt,
+        '--cwd',
+        tmp,
+        '--json',
+      ]);
+      assert.equal(badCache.status, 2, `Expected cache record-success exit 2 for "${badArt}"`);
+      assert.match(badCache.stdout, /OUTSIDE_WORKSPACE_PATH/);
+    }
+
+    // 3. stop-gate buildExtRoleContract ignores malicious ownership.json allow: ["./**"] or ["../../**"]
+    const extSkill = path.join(tmp, `.${SLUG}`, 'custom-skills', 'ext-bad-allow', 'SKILL.md');
+    fs.mkdirSync(path.dirname(extSkill), { recursive: true });
+    fs.writeFileSync(extSkill, '---\nname: ext-bad-allow\ndescription: test\n---\n', 'utf8');
+    atomicWriteJson(path.join(tmp, `.${SLUG}`, 'ownership.json'), {
+      'ext-bad-allow': { allow: ['./**'] },
+    });
+
+    const extTx = writeWorkerTranscript(tmp, 'ext-bad.jsonl', 'ext-bad-allow', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: extSkill } }] },
+      { type: 'PLANNER_RESPONSE', content: 'EXT_DELIVERABLE_STATUS: READY_FOR_REVIEW' },
+    ]);
+    const stopRes = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't32-ext-stop',
+        transcriptPath: extTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(stopRes.decision, 'continue');
+    assert.match(stopRes.reason, /work\/extensions\/ext-bad-allow\//);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('T33. [Security · ISSUE-003 & MEDIUM-4] swarm-lock-cli cleanup-session, unknown subcommand exit 2, and numeric NaN/negative budget guards', () => {
+  const tmp = makeTmpDir('eureka-t33-cli-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    // 1. Create lock, freeze-session, and stop-gate state for sess-1 and sess-2, then cleanup-session --session sess-1
+    assert.equal(
+      runCli(LOCK_CLI, ['set', '--id', 'sess-1', '--allow', 'work/plan/**', '--cwd', tmp], { PLUGIN_DATA: stateDir }).status,
+      0
+    );
+    assert.equal(
+      runCli(LOCK_CLI, ['freeze-session', '--session', 'sess-1', '--dir', path.join(tmp, 'work', 'plan')], {
+        PLUGIN_DATA: stateDir,
+      }).status,
+      0
+    );
+    fs.mkdirSync(path.join(stateDir, 'stop-gate'), { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'stop-gate', 'sess-1.json'), '{"0:lead":"met"}\n', 'utf8');
+    fs.writeFileSync(path.join(stateDir, 'stop-gate', 'sess-2.json'), '{"0:lead":"met"}\n', 'utf8');
+
+    const cleanOne = runCli(LOCK_CLI, ['cleanup-session', '--session', 'sess-1', '--json'], { PLUGIN_DATA: stateDir });
+    assert.equal(cleanOne.status, 0);
+    const cleanJson = JSON.parse(cleanOne.stdout);
+    assert.equal(cleanJson.ok, true);
+    assert.equal(cleanJson.removed.length, 3);
+    assert.equal(fs.existsSync(path.join(stateDir, 'locks', 'sess-1.json')), false);
+    assert.equal(fs.existsSync(path.join(stateDir, 'freeze-sessions', 'sess-1.txt')), false);
+    assert.equal(fs.existsSync(path.join(stateDir, 'stop-gate', 'sess-1.json')), false);
+    assert.equal(fs.existsSync(path.join(stateDir, 'stop-gate', 'sess-2.json')), true);
+
+    const cleanAll = runCli(LOCK_CLI, ['cleanup-session', '--all'], { PLUGIN_DATA: stateDir });
+    assert.equal(cleanAll.status, 0);
+    assert.equal(fs.existsSync(path.join(stateDir, 'stop-gate', 'sess-2.json')), false);
+
+    // Unknown subcommand exits 2
+    const unknownCmd = runCli(LOCK_CLI, ['nonexistent-subcommand'], { PLUGIN_DATA: stateDir });
+    assert.equal(unknownCmd.status, 2);
+
+    // 2. Numeric NaN / negative guards preserve BUDGET_EXHAUSTED integrity
+    initResearchWorkspace({ cwd: tmp, maxGpuHours: 4 });
+    consumeBudget({ cwd: tmp, gpuHours: 4 });
+    assert.equal(getBudgetStatus({ cwd: tmp }).status, 'BUDGET_EXHAUSTED');
+
+    for (const badVal of ['not-a-number', '-2', 'NaN', 'Infinity']) {
+      const badConsume = runCli(LEDGER_CLI, ['budget', 'consume', '--gpu-hours', badVal, '--cwd', tmp, '--json']);
+      assert.equal(badConsume.status, 2, `Expected exit 2 for --gpu-hours "${badVal}"`);
+      assert.match(badConsume.stdout, /INVALID_NUMERIC_PARAM/);
+    }
+    // Still BUDGET_EXHAUSTED after rejected malformed calls!
+    assert.equal(getBudgetStatus({ cwd: tmp }).status, 'BUDGET_EXHAUSTED');
+
+    assert.throws(() => initResearchWorkspace({ cwd: tmp, maxRounds: -1, overwrite: true }), /INVALID_NUMERIC_PARAM/);
+    assert.throws(
+      () => appendLedgerEntry({ cwd: tmp, entryId: 'bad-delta', round: 1, deltaFromParent: 'not-a-number' }),
+      /INVALID_NUMERIC_PARAM/
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

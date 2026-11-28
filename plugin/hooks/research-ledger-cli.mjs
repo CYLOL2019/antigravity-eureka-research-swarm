@@ -10,7 +10,16 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { atomicWriteJson, pluginSlug } from './lib-swarm-scope.mjs';
+import {
+  FORBIDDEN_OBJECT_KEYS,
+  atomicWriteJson,
+  hasWindowsAdsStream,
+  isPlainObject,
+  parseSafeFlags,
+  pluginSlug,
+  resolveDeepestRealPath,
+  safeOwnGet,
+} from './lib-swarm-scope.mjs';
 
 export const VALID_OUTCOME_TYPES = new Set([
   'POSITIVE',
@@ -57,10 +66,12 @@ export function cacheFilePath(cwd) {
 function hasNonEmptyArtifact(targetPath) {
   if (!targetPath || !fs.existsSync(targetPath)) return false;
   try {
-    const st = fs.statSync(targetPath);
-    if (st.isFile()) return st.size > 0;
-    if (st.isDirectory()) {
+    const lst = fs.lstatSync(targetPath);
+    if (lst.isSymbolicLink()) return false;
+    if (lst.isFile()) return lst.size > 0;
+    if (lst.isDirectory()) {
       for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
         if (hasNonEmptyArtifact(path.join(targetPath, entry.name))) return true;
       }
     }
@@ -70,13 +81,78 @@ function hasNonEmptyArtifact(targetPath) {
   return false;
 }
 
+export function resolveInsideWorkspace(resolvedCwd, target, label = 'artifact') {
+  const slug = pluginSlug();
+  const raw = String(target ?? '').trim();
+  if (!raw || raw.includes('\0') || /^(?:\\\\|\/\/)/.test(raw) || hasWindowsAdsStream(raw)) {
+    throw makeError(
+      'OUTSIDE_WORKSPACE_PATH',
+      `${label} "${target}" must be a valid path strictly inside the project workspace.`
+    );
+  }
+  const realBase = resolveDeepestRealPath(path.resolve(resolvedCwd));
+  const candidateAbs = path.resolve(realBase, raw);
+  if (hasWindowsAdsStream(raw, candidateAbs)) {
+    throw makeError('OUTSIDE_WORKSPACE_PATH', `${label} "${target}" contains forbidden NTFS stream colon.`);
+  }
+  const realTarget = resolveDeepestRealPath(candidateAbs);
+  const rawRel = path.relative(realBase, realTarget);
+  if (
+    !rawRel ||
+    rawRel === '.' ||
+    rawRel === '..' ||
+    rawRel.startsWith(`..${path.sep}`) ||
+    rawRel.startsWith('../') ||
+    path.isAbsolute(rawRel) ||
+    /^[a-zA-Z]:/.test(rawRel)
+  ) {
+    throw makeError(
+      'OUTSIDE_WORKSPACE_PATH',
+      `${label} "${target}" escapes the project workspace "${resolvedCwd}".`
+    );
+  }
+  const relPosix = rawRel.replace(/\\/g, '/').replace(/\/+$/g, '');
+  const lower = relPosix.toLowerCase();
+  const ctrlPrefix = `.${slug.toLowerCase()}`;
+  if (lower === ctrlPrefix || lower.startsWith(`${ctrlPrefix}/`) || lower === '.git' || lower.startsWith('.git/')) {
+    throw makeError(
+      'OUTSIDE_WORKSPACE_PATH',
+      `${label} "${target}" cannot target protected control directory "${relPosix}".`
+    );
+  }
+  return { absPath: realTarget, relPosix };
+}
+
+function requireNonNegativeFinite(val, name) {
+  if (typeof val === 'boolean' || val === null || val === '') {
+    throw makeError('INVALID_NUMERIC_PARAM', `"${name}" must be a finite non-negative number (got "${val}").`);
+  }
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) {
+    throw makeError('INVALID_NUMERIC_PARAM', `"${name}" must be a finite non-negative number (got "${val}").`);
+  }
+  return n;
+}
+
+function requireFiniteNumber(val, name) {
+  if (typeof val === 'boolean' || val === null || val === '') {
+    throw makeError('INVALID_NUMERIC_PARAM', `"${name}" must be a finite number (got "${val}").`);
+  }
+  const n = Number(val);
+  if (!Number.isFinite(n)) {
+    throw makeError('INVALID_NUMERIC_PARAM', `"${name}" must be a finite number (got "${val}").`);
+  }
+  return n;
+}
+
 export function canonicalizeSpec(value) {
   if (Array.isArray(value)) {
     return value.map((item) => canonicalizeSpec(item));
   }
   if (value !== null && typeof value === 'object') {
-    const sorted = {};
+    const sorted = Object.create(null);
     for (const key of Object.keys(value).sort()) {
+      if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
       sorted[key] = canonicalizeSpec(value[key]);
     }
     return sorted;
@@ -122,7 +198,11 @@ function readBudgetOrThrow(cwd) {
     throw makeError('BUDGET_UNINITIALIZED', `Budget file "${p}" not found. Run "research-ledger-cli.mjs init" first.`);
   }
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (!isPlainObject(parsed)) {
+      throw new Error('Root must be a JSON object');
+    }
+    return parsed;
   } catch (err) {
     throw makeError('CORRUPT_BUDGET_JSON', `Corrupt budget.json at "${p}": ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -131,13 +211,20 @@ function readBudgetOrThrow(cwd) {
 function readOrInitCacheIndex(cwd) {
   const p = cacheFilePath(cwd);
   if (!fs.existsSync(p)) {
-    return { schemaVersion: 1, entries: {} };
+    return { schemaVersion: 1, entries: Object.create(null) };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.entries !== 'object') {
-      throw new Error('Missing entries map');
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.entries)) {
+      throw new Error('Missing plain entries object');
     }
+    const safeEntries = Object.create(null);
+    for (const [k, v] of Object.entries(parsed.entries)) {
+      if (!FORBIDDEN_OBJECT_KEYS.has(k) && isPlainObject(v)) {
+        safeEntries[k] = v;
+      }
+    }
+    parsed.entries = safeEntries;
     return parsed;
   } catch (err) {
     throw makeError('CORRUPT_CACHE_INDEX', `Corrupt cache-index.json at "${p}": ${err instanceof Error ? err.message : String(err)}`);
@@ -171,6 +258,14 @@ export function initResearchWorkspace({
     throw makeError('INVALID_PRESET', `preset must be lite, standard, or full (got "${preset}").`);
   }
 
+  const numMaxRounds = requireNonNegativeFinite(maxRounds, 'maxRounds');
+  const numMaxGpuHours = requireNonNegativeFinite(maxGpuHours, 'maxGpuHours');
+  const numMaxWallMinutes = requireNonNegativeFinite(maxWallMinutes, 'maxWallMinutes');
+  const numMaxApiUsd = requireNonNegativeFinite(maxApiUsd, 'maxApiUsd');
+  const numMaxTokens = requireNonNegativeFinite(maxTokens, 'maxTokens');
+  const numMinDelta = requireNonNegativeFinite(minSignificantDelta, 'minSignificantDelta');
+  const numDimLimit = requireNonNegativeFinite(diminishingReturnsLimit, 'diminishingReturnsLimit');
+
   const now = new Date().toISOString();
   const budgetPath = budgetFilePath(resolvedCwd);
   const ledgerPath = ledgerFilePath(resolvedCwd);
@@ -182,11 +277,11 @@ export function initResearchWorkspace({
     entryType: entry,
     preset: normPreset,
     limits: {
-      maxRounds: Number(maxRounds),
-      maxGpuHours: Number(maxGpuHours),
-      maxWallMinutes: Number(maxWallMinutes),
-      maxApiUsd: Number(maxApiUsd),
-      maxTokens: Number(maxTokens),
+      maxRounds: numMaxRounds,
+      maxGpuHours: numMaxGpuHours,
+      maxWallMinutes: numMaxWallMinutes,
+      maxApiUsd: numMaxApiUsd,
+      maxTokens: numMaxTokens,
     },
     consumed: {
       rounds: 0,
@@ -196,8 +291,8 @@ export function initResearchWorkspace({
       tokens: 0,
     },
     convergence: {
-      minSignificantDelta: Number(minSignificantDelta),
-      diminishingReturnsLimit: Number(diminishingReturnsLimit),
+      minSignificantDelta: numMinDelta,
+      diminishingReturnsLimit: numDimLimit,
     },
     smokeGates: {},
     updatedAt: now,
@@ -269,13 +364,25 @@ export function consumeBudget({
   apiUsd = 0,
   tokens = 0,
 } = {}) {
+  const deltaRounds = requireNonNegativeFinite(rounds ?? 0, 'rounds');
+  const deltaGpu = requireNonNegativeFinite(gpuHours ?? 0, 'gpuHours');
+  const deltaWall = requireNonNegativeFinite(wallMinutes ?? 0, 'wallMinutes');
+  const deltaUsd = requireNonNegativeFinite(apiUsd ?? 0, 'apiUsd');
+  const deltaTokens = requireNonNegativeFinite(tokens ?? 0, 'tokens');
+
   const budget = readBudgetOrThrow(cwd);
+  const prevRounds = requireNonNegativeFinite(budget.consumed?.rounds ?? 0, 'consumed.rounds');
+  const prevGpu = requireNonNegativeFinite(budget.consumed?.gpuHours ?? 0, 'consumed.gpuHours');
+  const prevWall = requireNonNegativeFinite(budget.consumed?.wallMinutes ?? 0, 'consumed.wallMinutes');
+  const prevUsd = requireNonNegativeFinite(budget.consumed?.apiUsd ?? 0, 'consumed.apiUsd');
+  const prevTokens = requireNonNegativeFinite(budget.consumed?.tokens ?? 0, 'consumed.tokens');
+
   budget.consumed = {
-    rounds: Number(((budget.consumed?.rounds ?? 0) + Number(rounds || 0)).toFixed(6)),
-    gpuHours: Number(((budget.consumed?.gpuHours ?? 0) + Number(gpuHours || 0)).toFixed(6)),
-    wallMinutes: Number(((budget.consumed?.wallMinutes ?? 0) + Number(wallMinutes || 0)).toFixed(6)),
-    apiUsd: Number(((budget.consumed?.apiUsd ?? 0) + Number(apiUsd || 0)).toFixed(6)),
-    tokens: Math.round((budget.consumed?.tokens ?? 0) + Number(tokens || 0)),
+    rounds: Number((prevRounds + deltaRounds).toFixed(6)),
+    gpuHours: Number((prevGpu + deltaGpu).toFixed(6)),
+    wallMinutes: Number((prevWall + deltaWall).toFixed(6)),
+    apiUsd: Number((prevUsd + deltaUsd).toFixed(6)),
+    tokens: Math.round(prevTokens + deltaTokens),
   };
   budget.updatedAt = new Date().toISOString();
   atomicWriteJson(budgetFilePath(cwd), budget);
@@ -289,21 +396,45 @@ export function recordSmokeGate({
   passed = false,
   artifact = '',
 } = {}) {
-  const budget = readBudgetOrThrow(cwd);
+  const resolvedCwd = path.resolve(cwd);
+  const numRound = requireNonNegativeFinite(round, 'round');
+  const normRoute = String(route || 'main').trim();
+  if (!normRoute || FORBIDDEN_OBJECT_KEYS.has(normRoute)) {
+    throw makeError('INVALID_ROUTE_KEY', `Invalid route key "${route}".`);
+  }
+  const budget = readBudgetOrThrow(resolvedCwd);
   const boolPassed =
     typeof passed === 'boolean'
       ? passed
       : ['true', '1', 'yes', 'passed'].includes(String(passed).trim().toLowerCase());
-  const key = `${Number(round)}:${String(route || 'main').trim()}`;
-  budget.smokeGates = budget.smokeGates || {};
-  budget.smokeGates[key] = {
+
+  const rawArtifact = String(artifact || '').trim();
+  let safeArtifactRel = '';
+  if (rawArtifact) {
+    safeArtifactRel = resolveInsideWorkspace(resolvedCwd, rawArtifact, 'smoke-gate artifact').relPosix;
+  } else if (boolPassed) {
+    throw makeError('MISSING_SMOKE_ARTIFACT', 'A workspace-relative --artifact path is required when recording passed=true.');
+  }
+
+  const key = `${numRound}:${normRoute}`;
+  if (FORBIDDEN_OBJECT_KEYS.has(key)) {
+    throw makeError('INVALID_ROUTE_KEY', `Forbidden smoke-gate key "${key}".`);
+  }
+  const safeGates = Object.create(null);
+  if (isPlainObject(budget.smokeGates)) {
+    for (const [k, v] of Object.entries(budget.smokeGates)) {
+      if (!FORBIDDEN_OBJECT_KEYS.has(k) && isPlainObject(v)) safeGates[k] = v;
+    }
+  }
+  safeGates[key] = {
     passed: boolPassed,
-    artifact: String(artifact || '').trim(),
+    artifact: safeArtifactRel,
     updatedAt: new Date().toISOString(),
   };
+  budget.smokeGates = safeGates;
   budget.updatedAt = new Date().toISOString();
-  atomicWriteJson(budgetFilePath(cwd), budget);
-  return { ok: true, key, gate: budget.smokeGates[key] };
+  atomicWriteJson(budgetFilePath(resolvedCwd), budget);
+  return { ok: true, key, gate: safeGates[key] };
 }
 
 export function lookupCache({ cwd = process.cwd(), fingerprint } = {}) {
@@ -312,8 +443,11 @@ export function lookupCache({ cwd = process.cwd(), fingerprint } = {}) {
   if (!fp) {
     return { hit: false, reason: 'EMPTY_FINGERPRINT' };
   }
+  if (FORBIDDEN_OBJECT_KEYS.has(fp)) {
+    return { hit: false, reason: 'CACHE_MISS' };
+  }
   const cache = readOrInitCacheIndex(resolvedCwd);
-  const entry = cache.entries?.[fp];
+  const entry = safeOwnGet(cache.entries, fp);
   if (!entry) {
     return { hit: false, reason: 'CACHE_MISS' };
   }
@@ -321,7 +455,14 @@ export function lookupCache({ cwd = process.cwd(), fingerprint } = {}) {
     return { hit: false, reason: `ENTRY_STATUS_${entry.status}`, entry };
   }
 
-  const absArtifact = entry.artifactDir ? path.resolve(resolvedCwd, entry.artifactDir) : '';
+  let absArtifact = '';
+  if (typeof entry.artifactDir === 'string' && entry.artifactDir.trim()) {
+    try {
+      absArtifact = resolveInsideWorkspace(resolvedCwd, entry.artifactDir, 'cache artifactDir').absPath;
+    } catch {
+      absArtifact = '';
+    }
+  }
   if (!absArtifact || !hasNonEmptyArtifact(absArtifact)) {
     entry.status = 'STALE_MISSING';
     entry.updatedAt = new Date().toISOString();
@@ -346,10 +487,15 @@ export function recordCacheSuccess({
   const resolvedCwd = path.resolve(cwd);
   const fp = String(fingerprint || '').trim();
   if (!fp) throw makeError('MISSING_FINGERPRINT', 'fingerprint is required for cache record-success.');
+  if (FORBIDDEN_OBJECT_KEYS.has(fp)) {
+    throw makeError('INVALID_FINGERPRINT', `Forbidden reserved key "${fp}" for fingerprint.`);
+  }
   if (!artifactDir) throw makeError('MISSING_ARTIFACT_DIR', 'artifactDir is required for cache record-success.');
+  const safeArtifact = resolveInsideWorkspace(resolvedCwd, artifactDir, 'artifactDir');
+  const numRound = requireNonNegativeFinite(round, 'round');
 
   const cache = readOrInitCacheIndex(resolvedCwd);
-  const prev = cache.entries?.[fp];
+  const prev = safeOwnGet(cache.entries, fp);
   const parsedMetrics = typeof metrics === 'string' ? parseJsonParam(metrics, {}) : metrics;
   const now = new Date().toISOString();
 
@@ -357,9 +503,9 @@ export function recordCacheSuccess({
     fingerprint: fp,
     normalizedSpec: normalizedSpec ?? prev?.normalizedSpec ?? null,
     status: 'VALID',
-    artifactDir: String(artifactDir),
+    artifactDir: safeArtifact.relPosix,
     metrics: parsedMetrics ?? {},
-    createdRound: Number(round),
+    createdRound: numRound,
     hitCount: prev?.hitCount ?? 0,
     transientRetries: prev?.transientRetries ?? 0,
     maxTransientRetries: prev?.maxTransientRetries ?? 2,
@@ -380,6 +526,9 @@ export function recordCacheFailure({
   const resolvedCwd = path.resolve(cwd);
   const fp = String(fingerprint || '').trim();
   if (!fp) throw makeError('MISSING_FINGERPRINT', 'fingerprint is required for cache record-failure.');
+  if (FORBIDDEN_OBJECT_KEYS.has(fp)) {
+    throw makeError('INVALID_FINGERPRINT', `Forbidden reserved key "${fp}" for fingerprint.`);
+  }
   const kind = String(failureKind || '').trim().toUpperCase();
   if (!VALID_FAILURE_KINDS.has(kind)) {
     throw makeError(
@@ -394,7 +543,7 @@ export function recordCacheFailure({
   }
 
   const cache = readOrInitCacheIndex(resolvedCwd);
-  const prev = cache.entries?.[fp] || {
+  const prev = safeOwnGet(cache.entries, fp) || {
     fingerprint: fp,
     normalizedSpec: null,
     artifactDir: null,
@@ -403,7 +552,7 @@ export function recordCacheFailure({
     hitCount: 0,
     transientRetries: 0,
   };
-  const limit = Number(maxRetries ?? prev.maxTransientRetries ?? 2);
+  const limit = requireNonNegativeFinite(maxRetries ?? prev.maxTransientRetries ?? 2, 'maxRetries');
   const now = new Date().toISOString();
 
   if (kind === 'TRANSIENT') {
@@ -477,6 +626,11 @@ export function approveSchedule({
   fingerprint = '',
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  const numRound = requireNonNegativeFinite(round, 'round');
+  const normRoute = String(route || 'main').trim();
+  if (!normRoute || FORBIDDEN_OBJECT_KEYS.has(normRoute)) {
+    throw makeError('INVALID_ROUTE_KEY', `Invalid route key "${route}".`);
+  }
 
   // 1. Check Stage 2 valid fingerprint cache hit first
   if (fingerprint && String(fingerprint).trim()) {
@@ -506,17 +660,24 @@ export function approveSchedule({
     };
   }
 
-  // 3. Enforce ARIS Smoke-Test Gate (`round:route` passed + non-empty artifact on disk)
-  const key = `${Number(round)}:${String(route || 'main').trim()}`;
-  const gate = bStatus.budget?.smokeGates?.[key];
-  const artifactAbs = gate?.artifact ? path.resolve(resolvedCwd, gate.artifact) : '';
-  if (!gate || gate.passed !== true || !artifactAbs || !hasNonEmptyArtifact(artifactAbs)) {
+  // 3. Enforce ARIS Smoke-Test Gate (`round:route` passed + non-empty in-workspace artifact on disk)
+  const key = `${numRound}:${normRoute}`;
+  const gate = safeOwnGet(bStatus.budget?.smokeGates, key);
+  let artifactAbs = '';
+  if (isPlainObject(gate) && typeof gate.artifact === 'string' && gate.artifact.trim()) {
+    try {
+      artifactAbs = resolveInsideWorkspace(resolvedCwd, gate.artifact, 'smoke-gate artifact').absPath;
+    } catch {
+      artifactAbs = '';
+    }
+  }
+  if (!isPlainObject(gate) || gate.passed !== true || !artifactAbs || !hasNonEmptyArtifact(artifactAbs)) {
     return {
       ok: false,
       code: 'SMOKE_GATE_REQUIRED',
       scheduleStatus: 'BLOCKED',
       statusLine: 'SCHEDULE_STATUS: BLOCKED',
-      reason: `SMOKE_GATE_REQUIRED: Round ${round} route "${route}" has not passed smoke-gate with a verified non-empty artifact on disk.`,
+      reason: `SMOKE_GATE_REQUIRED: Round ${numRound} route "${normRoute}" has not passed smoke-gate with a verified non-empty artifact on disk.`,
     };
   }
 
@@ -540,7 +701,11 @@ export function readLedgerEntries({ cwd = process.cwd() } = {}) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
-      entries.push(JSON.parse(trimmed));
+      const parsed = JSON.parse(trimmed);
+      if (!isPlainObject(parsed)) {
+        throw new Error('JSONL entry must be an object');
+      }
+      entries.push(parsed);
     } catch (err) {
       throw makeError(
         'CORRUPT_LEDGER_JSONL',
@@ -574,6 +739,11 @@ export function appendLedgerEntry({
   const resolvedCwd = path.resolve(cwd);
   const id = String(entryId || '').trim();
   if (!id) throw makeError('MISSING_ENTRY_ID', 'entryId (--id) is required when appending to ledger.jsonl.');
+  if (FORBIDDEN_OBJECT_KEYS.has(id)) {
+    throw makeError('INVALID_ENTRY_ID', `Forbidden reserved entryId "${id}".`);
+  }
+  const numRound = requireNonNegativeFinite(round, 'round');
+  const numDelta = requireFiniteNumber(deltaFromParent ?? 0, 'deltaFromParent');
 
   const normOutcome = String(outcomeType || '').trim().toUpperCase();
   if (!VALID_OUTCOME_TYPES.has(normOutcome)) {
@@ -609,7 +779,7 @@ export function appendLedgerEntry({
   const normRoute = String(routeId || 'main').trim();
 
   // Compute AIDE debugDepth (caps consecutive/chained DEBUG retries at <= 3)
-  let computedDebugDepth = debugDepth !== undefined ? Number(debugDepth) : 0;
+  let computedDebugDepth = debugDepth !== undefined ? requireNonNegativeFinite(debugDepth, 'debugDepth') : 0;
   if (normDecision === 'DEBUG') {
     const chainedDepth = parentEntry ? (Number(parentEntry.debugDepth) || 0) + 1 : 1;
     let routeTrailingDebugs = 0;
@@ -639,7 +809,7 @@ export function appendLedgerEntry({
 
   const entry = {
     entryId: id,
-    round: Number(round),
+    round: numRound,
     parentId: normParent,
     routeId: normRoute,
     csDomain: String(csDomain || 'ai-ml').trim(),
@@ -648,7 +818,7 @@ export function appendLedgerEntry({
     configFingerprint: String(configFingerprint || '').trim(),
     smokePassed: typeof smokePassed === 'boolean' ? smokePassed : String(smokePassed).toLowerCase() !== 'false',
     metrics: parsedMetrics ?? {},
-    deltaFromParent: Number(deltaFromParent ?? 0),
+    deltaFromParent: numDelta,
     outcomeType: normOutcome,
     reviewVerdict: normVerdict,
     evolveDecision: normDecision,
@@ -781,28 +951,11 @@ export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
   return format === 'markdown' ? markdown : result;
 }
 
-function parseFlags(argv) {
-  const out = {};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith('--')) {
-      const k = a.slice(2);
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) out[k] = true;
-      else {
-        out[k] = next;
-        i++;
-      }
-    }
-  }
-  return out;
-}
-
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 if (isMain) {
   const [cmd, sub, ...rest] = process.argv.slice(2);
   const flagTokens = sub && !sub.startsWith('--') ? rest : [sub, ...rest].filter(Boolean);
-  const flags = parseFlags(flagTokens);
+  const flags = parseSafeFlags(flagTokens);
   const asJson = Boolean(flags.json);
   const cwd = flags.cwd ? String(flags.cwd) : process.cwd();
 

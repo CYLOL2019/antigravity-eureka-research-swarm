@@ -13,7 +13,18 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { atomicWriteJson, ownershipFilePath, pluginRoot, pluginSlug } from './lib-swarm-scope.mjs';
+import {
+  FORBIDDEN_OBJECT_KEYS,
+  atomicWriteJson,
+  hasWindowsAdsStream,
+  isPlainObject,
+  ownershipFilePath,
+  parseSafeFlags,
+  pluginRoot,
+  pluginSlug,
+  resolveDeepestRealPath,
+  safeOwnGet,
+} from './lib-swarm-scope.mjs';
 
 const COLLISION_PREFIX_RE = /^(pm-|qa-|reviewer|coordinator|all|narrator|monitor|res-|fw-|role-foundry)/i;
 const EXT_COLLISION_RE = /^ext-(?:pm|qa|reviewer|coordinator)(?:$|-)/i;
@@ -28,13 +39,14 @@ function makeError(code, message) {
 }
 
 function parseList(val) {
+  const sanitizeItem = (v) => singleLine(v).replace(/`/g, '');
   if (Array.isArray(val)) {
-    return val.map((v) => String(v).trim()).filter(Boolean);
+    return val.map(sanitizeItem).filter(Boolean);
   }
   if (typeof val === 'string' && val.trim()) {
     return val
       .split(',')
-      .map((s) => s.trim())
+      .map(sanitizeItem)
       .filter(Boolean);
   }
   return [];
@@ -119,32 +131,56 @@ export function checkRoleReuse({ capability = '', hasUniqueToolchain = false, ha
   };
 }
 
-function normalizeSandboxOutputDir(rawOutDir, roleName, slug, cwd) {
-  const candidate = rawOutDir ? String(rawOutDir).trim() : `work/extensions/${roleName}`;
-  const resolved = path.resolve(cwd, candidate);
-  const rel = path.relative(cwd, resolved).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  if (!rel || rel === '.' || rel.startsWith('..') || path.isAbsolute(rel)) {
+function normalizeSandboxOutputDir(rawOutDir, roleName, _slug, cwd) {
+  const defaultSandbox = `work/extensions/${roleName}`;
+  const candidate =
+    rawOutDir !== undefined && rawOutDir !== null && String(rawOutDir).trim() !== ''
+      ? String(rawOutDir).trim()
+      : defaultSandbox;
+
+  if (
+    candidate.includes('\0') ||
+    /[\r\n]/.test(candidate) ||
+    /^(?:\\\\|\/\/)/.test(candidate) ||
+    /^[a-zA-Z]:/.test(candidate) ||
+    /^[\\/]/.test(candidate) ||
+    path.isAbsolute(candidate) ||
+    candidate.split(/[\\/]+/).includes('..') ||
+    hasWindowsAdsStream(candidate)
+  ) {
+    throw makeError(
+      'FORBIDDEN_OUTPUT_SANDBOX',
+      `Output directory "${candidate}" must be a relative path strictly under "${defaultSandbox}".`
+    );
+  }
+
+  const realCwd = resolveDeepestRealPath(path.resolve(cwd));
+  const resolvedTarget = path.resolve(realCwd, candidate);
+  const realTarget = resolveDeepestRealPath(resolvedTarget);
+  const rawRel = path.relative(realCwd, realTarget);
+  if (
+    !rawRel ||
+    rawRel === '.' ||
+    rawRel === '..' ||
+    rawRel.startsWith(`..${path.sep}`) ||
+    rawRel.startsWith('../') ||
+    path.isAbsolute(rawRel) ||
+    /^[a-zA-Z]:/.test(rawRel)
+  ) {
     throw makeError(
       'FORBIDDEN_OUTPUT_SANDBOX',
       `Output directory "${candidate}" must reside strictly inside the project workspace.`
     );
   }
+
+  const rel = rawRel.replace(/\\/g, '/').replace(/\/+$/g, '');
   const lower = rel.toLowerCase();
-  const forbiddenPrefixes = [
-    'work/reviews',
-    'work/repro-reports',
-    'work/deliverables',
-    'work/experiments',
-    'work/drafts',
-    `.${slug.toLowerCase()}`,
-  ];
-  for (const prefix of forbiddenPrefixes) {
-    if (lower === prefix || lower.startsWith(`${prefix}/`)) {
-      throw makeError(
-        'FORBIDDEN_OUTPUT_SANDBOX',
-        `Output directory "${rel}" overlaps protected directory "${prefix}". Use "work/extensions/${roleName}" instead.`
-      );
-    }
+  const expectedLower = defaultSandbox.toLowerCase();
+  if (lower !== expectedLower && !lower.startsWith(`${expectedLower}/`)) {
+    throw makeError(
+      'FORBIDDEN_OUTPUT_SANDBOX',
+      `Output directory "${rel}" is outside the mandatory extension sandbox "${defaultSandbox}".`
+    );
   }
   return rel;
 }
@@ -162,12 +198,12 @@ function renderExtensionSkillMd({
   rubric,
   needsReproducer,
 }) {
-  const safeTitle = singleLine(title, 'Specialized CS Research Extension');
-  const safeGoal = singleLine(goal, 'Deliver verifiable domain-specialized artifacts inside an isolated sandbox.');
+  const safeTitle = singleLine(title, 'Specialized CS Research Extension').replace(/`/g, '');
+  const safeGoal = singleLine(goal, 'Deliver verifiable domain-specialized artifacts inside an isolated sandbox.').replace(/`/g, '');
   const safeRubric = singleLine(
     rubric,
     'All output files are non-empty, reproducible from logged commands, and consistent with read-only inputs.'
-  );
+  ).replace(/`/g, '');
   const safeDesc = singleLine(
     `${safeTitle} (@${roleName}) — ${safeGoal} Enforces sandboxed writes under ${outputDir}/ and mandatory @res-reviewer audit.`
   ).replace(/"/g, "'");
@@ -287,14 +323,18 @@ export function forgeAgent(options = {}) {
 
   // Fail-closed check on existing `ownership.json` BEFORE writing any files
   const ownPath = ownershipFilePath(resolvedCwd);
-  let ownershipMap = {};
+  const ownershipMap = Object.create(null);
   if (fs.existsSync(ownPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(ownPath, 'utf8'));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      if (!isPlainObject(parsed)) {
         throw new Error('Root value must be a JSON object');
       }
-      ownershipMap = parsed;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (!FORBIDDEN_OBJECT_KEYS.has(k)) {
+          ownershipMap[k] = v;
+        }
+      }
     } catch (err) {
       throw makeError(
         'CORRUPT_OWNERSHIP_MANIFEST',
@@ -400,12 +440,13 @@ export function listForgedAgents({ cwd = process.cwd() } = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const ownPath = ownershipFilePath(resolvedCwd);
-  let ownershipMap = {};
+  let ownershipMap = Object.create(null);
   if (fs.existsSync(ownPath)) {
     try {
-      ownershipMap = JSON.parse(fs.readFileSync(ownPath, 'utf8')) || {};
+      const parsed = JSON.parse(fs.readFileSync(ownPath, 'utf8'));
+      if (isPlainObject(parsed)) ownershipMap = parsed;
     } catch {
-      ownershipMap = {};
+      ownershipMap = Object.create(null);
     }
   }
 
@@ -418,14 +459,14 @@ export function listForgedAgents({ cwd = process.cwd() } = {}) {
       if (!entry.isDirectory() || !entry.name.startsWith('ext-')) continue;
       const skillPath = path.join(wsCustomDir, entry.name, 'SKILL.md');
       if (!fs.existsSync(skillPath)) continue;
-      const rule = ownershipMap[entry.name] || ownershipMap[`@${entry.name}`];
+      const rule = safeOwnGet(ownershipMap, entry.name) ?? safeOwnGet(ownershipMap, `@${entry.name}`);
       seen.add(entry.name);
       results.push({
         roleName: entry.name,
         target: 'workspace',
         skillPath,
-        registeredInOwnership: Boolean(rule && Array.isArray(rule.allow) && rule.allow.length > 0),
-        allow: Array.isArray(rule?.allow) ? rule.allow : [],
+        registeredInOwnership: Boolean(isPlainObject(rule) && Array.isArray(rule.allow) && rule.allow.length > 0),
+        allow: isPlainObject(rule) && Array.isArray(rule.allow) ? rule.allow : [],
       });
     }
   }
@@ -439,13 +480,13 @@ export function listForgedAgents({ cwd = process.cwd() } = {}) {
       if (seen.has(roleName)) continue;
       const skillPath = path.join(pkgSkillsDir, entry.name, 'SKILL.md');
       if (!fs.existsSync(skillPath)) continue;
-      const rule = ownershipMap[roleName] || ownershipMap[`@${roleName}`];
+      const rule = safeOwnGet(ownershipMap, roleName) ?? safeOwnGet(ownershipMap, `@${roleName}`);
       results.push({
         roleName,
         target: 'plugin',
         skillPath,
-        registeredInOwnership: Boolean(rule && Array.isArray(rule.allow) && rule.allow.length > 0),
-        allow: Array.isArray(rule?.allow) ? rule.allow : [],
+        registeredInOwnership: Boolean(isPlainObject(rule) && Array.isArray(rule.allow) && rule.allow.length > 0),
+        allow: isPlainObject(rule) && Array.isArray(rule.allow) ? rule.allow : [],
       });
     }
   }
@@ -493,14 +534,18 @@ export function validateForgedAgent({ roleName, cwd = process.cwd() } = {}) {
   } else {
     try {
       const map = JSON.parse(fs.readFileSync(ownPath, 'utf8'));
-      const rule = map?.[roleName] || map?.[`@${roleName}`];
-      if (!rule || !Array.isArray(rule.allow) || rule.allow.length === 0) {
-        errors.push(`Role "${roleName}" is not registered with a non-empty allow list in ownership.json.`);
-      }
-      const denies = Array.isArray(rule?.deny) ? rule.deny : [];
-      for (const reqDeny of ['work/reviews/**', 'work/repro-reports/**', 'work/experiments/**/raw/**', 'work/deliverables/**']) {
-        if (!denies.includes(reqDeny)) {
-          errors.push(`Role "${roleName}" in ownership.json is missing mandatory kernel deny glob "${reqDeny}".`);
+      if (!isPlainObject(map)) {
+        errors.push(`Invalid ownership manifest at "${ownPath}": root must be a JSON object.`);
+      } else {
+        const rule = safeOwnGet(map, roleName) ?? safeOwnGet(map, `@${roleName}`);
+        if (!isPlainObject(rule) || !Array.isArray(rule.allow) || rule.allow.length === 0) {
+          errors.push(`Role "${roleName}" is not registered with a non-empty allow list in ownership.json.`);
+        }
+        const denies = isPlainObject(rule) && Array.isArray(rule.deny) ? rule.deny : [];
+        for (const reqDeny of ['work/reviews/**', 'work/repro-reports/**', 'work/experiments/**/raw/**', 'work/deliverables/**']) {
+          if (!denies.includes(reqDeny)) {
+            errors.push(`Role "${roleName}" in ownership.json is missing mandatory kernel deny glob "${reqDeny}".`);
+          }
         }
       }
     } catch (err) {
@@ -511,27 +556,10 @@ export function validateForgedAgent({ roleName, cwd = process.cwd() } = {}) {
   return { ok: errors.length === 0, errors, lineCount };
 }
 
-function parseFlags(argv) {
-  const out = {};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith('--')) {
-      const k = a.slice(2);
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) out[k] = true;
-      else {
-        out[k] = next;
-        i++;
-      }
-    }
-  }
-  return out;
-}
-
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
-  const flags = parseFlags(rest);
+  const flags = parseSafeFlags(rest);
   const asJson = Boolean(flags.json);
 
   try {

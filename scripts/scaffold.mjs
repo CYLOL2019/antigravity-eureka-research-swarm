@@ -12,12 +12,18 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { validatePlugin } from './validate-plugin.mjs';
 
+const FORBIDDEN_ARG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function parseArgs(argv) {
-  const out = {};
+  const out = Object.create(null);
   for (let i = 0; i < argv.length; i++) {
     if (argv[i].startsWith('--')) {
       const k = argv[i].slice(2);
       const next = argv[i + 1];
+      if (!k || FORBIDDEN_ARG_KEYS.has(k)) {
+        if (next && !next.startsWith('--')) i++;
+        continue;
+      }
       if (!next || next.startsWith('--')) out[k] = true;
       else {
         out[k] = next;
