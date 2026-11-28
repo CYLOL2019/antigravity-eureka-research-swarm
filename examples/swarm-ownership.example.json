@@ -1,14 +1,58 @@
 {
-  "lead-planner": {
+  "res-lead": {
     "allow": ["work/plan/**", ".eureka-research-swarm/**"],
-    "deny": ["work/deliverables/**"]
+    "deny": ["work/experiments/**", "work/deliverables/**", "work/framework/**", "work/reviews/**", "work/repro-reports/**"]
   },
-  "producer": {
-    "allow": ["work/drafts/**", "work/deliverables/**"],
-    "deny": ["work/reviews/**", ".eureka-research-swarm/**"]
+  "res-librarian": {
+    "allow": ["work/literature/**"],
+    "deny": ["work/experiments/**", "work/deliverables/**", "work/reviews/**", ".eureka-research-swarm/**"]
   },
-  "auditor": {
+  "res-methodologist": {
+    "allow": ["work/plan/**"],
+    "deny": ["work/experiments/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
+  },
+  "res-specialist": {
+    "allow": ["work/experiments/**"],
+    "deny": ["work/reviews/**", "work/repro-reports/**", "work/deliverables/**", ".eureka-research-swarm/**"]
+  },
+  "res-synthesizer": {
+    "allow": ["work/deliverables/**", "work/drafts/**"],
+    "deny": ["work/experiments/**/raw/**", "work/reviews/**", "work/repro-reports/**", ".eureka-research-swarm/**"]
+  },
+  "res-reviewer": {
     "allow": ["work/reviews/**"],
-    "deny": ["work/drafts/**", "work/deliverables/**"]
+    "deny": ["work/deliverables/**", "work/drafts/**", "work/experiments/**", "work/framework/**", "work/extensions/**", "work/plan/**", ".eureka-research-swarm/**"]
+  },
+  "res-evolver": {
+    "allow": ["work/plan/evolution/**", ".eureka-research-swarm/ledger.jsonl"],
+    "deny": ["work/experiments/**/raw/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
+  },
+  "res-scheduler": {
+    "allow": ["work/plan/schedule/**", ".eureka-research-swarm/budget.json", ".eureka-research-swarm/cache-index.json"],
+    "deny": ["work/experiments/**/raw/**", "work/deliverables/**", "work/reviews/**"]
+  },
+  "fw-architect": {
+    "allow": ["work/plan/framework/**", "work/framework/interfaces/**"],
+    "deny": ["work/experiments/**/raw/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
+  },
+  "fw-developer": {
+    "allow": ["work/framework/modules/**"],
+    "deny": ["work/reviews/**", "work/repro-reports/**", "work/deliverables/**", "work/experiments/**/raw/**"]
+  },
+  "fw-integrator": {
+    "allow": ["work/framework/**"],
+    "deny": ["work/reviews/**", "work/repro-reports/**", "work/deliverables/**", "work/experiments/**/raw/**"]
+  },
+  "fw-reproducer": {
+    "allow": ["work/repro-reports/**"],
+    "deny": ["work/framework/**", "work/experiments/**", "work/deliverables/**", "work/drafts/**", "work/reviews/**", ".eureka-research-swarm/**"]
+  },
+  "role-foundry": {
+    "allow": [".eureka-research-swarm/custom-skills/**", ".eureka-research-swarm/ownership.json", "work/plan/foundry/**"],
+    "deny": ["work/experiments/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
+  },
+  "ext-figure-stylist": {
+    "allow": ["work/extensions/ext-figure-stylist/**"],
+    "deny": ["work/reviews/**", "work/repro-reports/**", "work/experiments/**/raw/**", "work/deliverables/**", ".eureka-research-swarm/**"]
   }
 }

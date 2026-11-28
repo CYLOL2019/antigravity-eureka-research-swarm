@@ -1,92 +1,110 @@
-# Architecture & Antigravity `/swarm` Adaptation Guide
+# Eureka Research Swarm v1.0 Architecture & Antigravity `/swarm` Specification
 
-本文档沉淀了在 **Google Antigravity 2.0** 上从零构建多个可共存垂直领域 Agent Swarm 插件的完整架构规范、官方契约细节与避坑清单。
-
----
-
-## 1. Native `/swarm` Protocol vs. Plugin Layer（分层职责）
-
-开发 Antigravity Swarm 时，**不要重造通信和调度轮子**。原生协议与自定义插件的分层边界如下：
-
-| 层级 | 负责方 | 职责 |
-| :--- | :--- | :--- |
-| **调度与看板协议层** | **Antigravity 原生 `/swarm`** | Worker 创建与销毁（`swarm` 工具的 `add`/`status`/`model`/`kill`/`title`）、共享看板（`@mention`、`post_message`、`read_board`、`swarm_wait`）、Git 副本隔离（`workspace: "inherit" \| "share" \| "branch"`）、同质分片（`tasks` / `n`）、Overview UI（`swarm_pane` + `plan.json`）与防卡死巡检（`swarm_monitor`）。 |
-| **组织编制与 SOP 层** | **Plugin `skills/` + `rules/`** | 定义领域专属的岗位清单、Wave 分波次流转、自包含 `brief` 派单模板，以及每个角色的专业方法论。 |
-| **领域工具接入层** | **Plugin `mcp_config.json`（可选）** | 为该领域接入数据源/外部 API/文档工具（服务名必须加 `<plugin-slug>-` 前缀）。 |
-| **零信任隔离与门禁层** | **Plugin `hooks.json` + `hooks/*.mjs`** | 补齐原生 `/swarm` 没有提供的跨角色文件写锁（`PreToolUse`）和交付契约防漏检（`Stop`）。 |
+本文档定义 **`antigravity-eureka-research-swarm` v1.0** 在 Google Antigravity 2.0 原生 `/swarm` 运行时之上的四层系统架构、13+1 角色零撞名拓扑、内核级防作弊硬不变量、双原生 CLI 状态机协议以及多 Swarm 插件共存规范。
 
 ---
 
-## 2. Official Antigravity Plugin Spec Constraints（官方硬规范）
+## 1. Four-Layer System Architecture（四层职责边界）
 
-本模板自带的 `npm run validate`（[scripts/validate-plugin.mjs](./scripts/validate-plugin.mjs)）会自动校验以下所有官方限制：
+Eureka 不重复发明底层多智能体通信轮子，而是在 Antigravity 原生 `/swarm` 之上构建四层零信任科研控制面：
 
-1. **`plugin.json` 严格字段白名单**：
-   - 仅支持 `name`、`displayName`、`version`、`description`、`logo`、`suggestedPrompts`、`author`、`homepage`、`repository`、`disabled`。
-   - **禁止添加自定义顶层字段**（加载器会静默丢弃，不会报错）。
-   - `name` 必须全局唯一且为小写 kebab-case；两个插件重名时，后发现的会被**静默丢弃**。
-   - `logo` 必须为插件内相对路径（`.svg/.png/.jpg/.jpeg/.webp`），方形 ≥ 128×128、透明底、自带 ~10% 安全留白。
-   - `suggestedPrompts` 最多 3 条（超出部分会被忽略）。
-2. **`rules/AGENTS.md` 预算与格式**：
-   - 必须是**纯 Markdown，严禁带 YAML frontmatter**。
-   - 只要插件处于启用状态，`rules/AGENTS.md` 就**全局常驻**；单文件上限 `24 KB`，所有全局/插件规则共享 `20,000 tokens` 预算。
-   - **最佳实践**：保持在 `1 KB` 以内，只写“何时触发本插件总控 Skill”，所有长篇 SOP 全放进渐进披露的 `skills/*/SKILL.md` 与 `references/` 中。
-3. **`hooks.json` 位置与事件结构**：
-   - 原生插件**必须把 `hooks.json` 放在插件根目录**（不能放 `hooks/hooks.json`）。
-   - `PreToolUse` / `PostToolUse` 必须是**分组结构** `[{ "matcher": "write_file|edit_file", "hooks": [{ "type": "command", "command": "..." }] }]`。
-   - `SessionStart` / `PreInvocation` / `PostInvocation` / `Stop` 必须是**扁平数组** `[{ "type": "command", "command": "..." }]`。
-   - 运行 Hook 时工作目录固定为 `hooks.json` 所在插件根目录，且官方自动注入 `PLUGIN_ROOT` 和 `PLUGIN_DATA` 环境变量。
-4. **MCP 命名空间**：
-   - 所有已启用插件的 MCP Server 共享同一全局命名空间，因此必须在 `mcp_config.json` 中用 `<plugin-slug>-` 作为服务名前缀。
-
----
-
-## 3. Multi-Swarm Coexistence Architecture（多 Swarm 并存防打架设计）
-
-当一台机器上同时安装 3~5 套不同领域的 Swarm（例如软件研发 `gstack-swarm` + 深度调研 `research-swarm` + 内容生产 `content-swarm`）时，必须遵守以下 4 条架构铁律：
-
-### 3.1 禁止无条件抢占 `/swarm`
-- 错误做法：在 `rules/AGENTS.md` 里写“只要 `/swarm` 激活就立刻加载本插件”。
-- 正确做法（本模板默认实现）：
-  - 在 `rules/AGENTS.md` 中声明**严格领域触发条件**（仅当用户点名 `<slug>` 或任务明确属于该领域关键词时才激活；点名其它 Swarm 时主动让权）。
-  - 或者按项目维度，用 `./install.ps1 -Workspace <项目路径>` 把垂直领域插件装到 `<project>/.agents/plugins/<slug>`，完全不污染全局。
-
-### 3.2 Hook 必须做“毫秒级作用域短路”
-- Antigravity 会把所有已启用插件的同事件 Hook **合并后同步串行执行**，每次工具调用都会阻塞等待。
-- 本模板的 [lib-swarm-scope.mjs](./plugin/hooks/lib-swarm-scope.mjs) 采用**四重命名空间隔离**：
-  1. 状态目录隔离：优先写入官方 `PLUGIN_DATA`，回退至 `~/.antigravity-swarms/<slug>/`，绝不与其他插件共享状态目录。
-  2. 显式会话标记：所有派单模板首行自带 `[swarm:<slug>]`。
-  3. 项目权属文件隔离：仅识别当前工作区内的 `.<slug>/ownership.json`。
-  4. **极速短路**：若既无本插件的会话锁/冻结，又无 `.<slug>/ownership.json`，且 `transcriptPath` 不含 `[swarm:<slug>]` 或本插件 `SKILL.md` 路径，立刻在 ~1ms 内返回 `{"decision":"allow"}`。
-
-### 3.3 角色命名避让全局已有插件
-- 若本机同时启用了基于 `gstack-swarm` 的研发插件，其内置全局角色守卫会匹配 `pm-*`、`qa-*`、`reviewer*`。
-- 新领域 Swarm 推荐使用清晰且不碰撞的岗位名（如本模板默认的 `lead-planner`、`producer`、`auditor`，或带领域前缀的 `res-planner`、`res-analyst`、`res-auditor`）。`npm run validate` 会自动检测并提醒潜在撞名。
-
-### 3.4 原生分片 Worker（`tasks` / `n`）自动继承权限
-- 使用 Antigravity 原生 `swarm{action:"add", name:"producer", tasks:["A","B","C"]}` 时，系统会创建 `producer-1`、`producer-2`、`producer-3`。
-- 本模板的锁引擎查找权属表时按 `map["producer-1"]` → `map["producer"]` 自动回退，既支持整组统一权限，也支持对单个分片精细收窄到独立文件。
+```text
++-----------------------------------------------------------------------------------+
+| Layer 4: Dynamic Role Extension Plane (role-foundry + forge-agent-cli.mjs)        |
+|   - Reuse-Before-Forge gate; generates 60~90 line custom-skills/ext-<slug>/SKILL  |
+|   - Atomically updates .eureka-research-swarm/ownership.json + @res-reviewer loop |
++-----------------------------------------------------------------------------------+
+| Layer 3: CS Scientific Orchestration & 14-Role SOP Plane (plugin/skills/ + rules) |
+|   - Entry A/B/C routing, Lite/Standard/Full presets, CS 6-domain playbooks        |
+|   - 1 Orchestrator Skill + 4 Reference Guides + 13 Crisp Role Skills (60~95 lines)|
++-----------------------------------------------------------------------------------+
+| Layer 2: Evolution Ledger, Budget & Stage 2 Cache Plane (research-ledger-cli.mjs) |
+|   - budget.json (80% soft / 100% hard ceiling + SMOKE_TEST_PASSED gate)           |
+|   - ledger.jsonl (AIDE/BFTS hypothesis DAG, debugDepth <= 3, 4 stop criteria)     |
+|   - cache-index.json (SHA-256 canonical fingerprint dedup + 3-way fault routing)  |
++-----------------------------------------------------------------------------------+
+| Layer 1: Zero-Trust Kernel Hook Engine (lib-swarm-scope / pre-tool / stop-gate)   |
+|   - ~1ms fast-path coexistence skip for unrelated chats and external Swarms       |
+|   - Hard Kernel Invariants evaluated BEFORE ownership.json + raw/ immutability    |
+|   - Multi-turn Stop Gate for 13 built-in roles, 3 legacy aliases & dynamic ext-*  |
++-----------------------------------------------------------------------------------+
+| Layer 0: Google Antigravity 2.0 Native /swarm Runtime                             |
+|   - swarm(add/status/model/kill/title), post_message, read_board, swarm_wait,     |
+|     tasks[] sharding, workspace: "inherit" | "share" | "branch", swarm_pane       |
++-----------------------------------------------------------------------------------+
+```
 
 ---
 
-## 4. When to Choose `/swarm` vs. `run_workflow` vs. `invoke_subagent`
+## 2. Zero-Collision `13 + 1` Role Topology & Stop Contracts（零撞名角色与门禁矩阵）
 
-并不是所有多智能体任务都应该做成 `/swarm` 插件：
+### 2.1 命名空间防撞铁律
+当同一台机器同时启用软件工程套件（如 `gstack-swarm`，其内置全局守卫拦截 `/^(pm-|qa-|reviewer)/i`）与其他垂直插件时，Eureka 所有角色严格使用四组互不重叠的语义前缀（且角色名总长 `<= 24` 字符）：
+- **总控（1）**：`coordinator`（加载 `skills/eureka-research-swarm/SKILL.md`）
+- **科研核心组（8）**：`res-lead`、`res-librarian`、`res-methodologist`、`res-specialist`（支持 `tasks` 分片 `-1..k`）、`res-synthesizer`、`res-reviewer`、`res-evolver`、`res-scheduler`
+- **实验底座框架组（4，按需启用）**：`fw-architect`、`fw-developer`（支持分片 `-1..k` 与 `workspace: "share"`）、`fw-integrator`、`fw-reproducer`
+- **元角色与动态扩展组（1 + N）**：`role-foundry` 及其原子铸造出的 `ext-<slug>`（正则 `/^ext-[a-z0-9][a-z0-9-]{1,19}$/`）
+- **底盘向后兼容别名（3）**：内核同时保留 `planner` / `producer` / `verifier` 规则映射，确保脚手架衍生插件与回归测试无缝兼容。
 
-| 协作形态 | 推荐原生机制 | 典型场景 |
-| :--- | :--- | :--- |
-| **多角色协商、打回返工、人类中途插话** | **`/swarm` 插件（本模板）** | 规划 → 生产 ↔ 独立核验/审校、0-to-1 产品研发、复杂深度研报、攻防对抗审查 |
-| **固定 DAG 管道 / 大规模确定性 Map-Reduce** | **`run_workflow`（Python 编排脚本）** | 批量解析 50 份 PDF 并聚合字段、固定三阶段静态扫描、大规模批量迁移脚本 |
-| **单次独立委派任务** | **`invoke_subagent`** | 单次代码库深查（`research`）、单次真机网页交互（`browser`）、单次生图（`image-generator`） |
+### 2.2 全角色 `Stop` 门禁状态码与物理防幻觉核验表
+
+[stop-gate.mjs](./plugin/hooks/stop-gate.mjs) 跨 `swarm_wait` 多轮持久追踪 Worker 已加载的技能路径（含 `plugin/skills/<slug>-<suffix>/SKILL.md` 与工作区 `.eureka-research-swarm/custom-skills/ext-<slug>/SKILL.md`），同时检查 `PLANNER_RESPONSE` 与 `post_message` 参数以及磁盘真实产物：
+
+| 技能后缀 / 标识 | Roster 角色名 | 必填状态码正则（不区分大小写） | 磁盘非空防幻觉校验（当 `cwd` 已知且非阻塞态时） |
+| :--- | :--- | :--- | :--- |
+| `lead` | `res-lead` | `/(?:LEAD_STATUS\|PLAN_STATUS):\s*(READY\|CONCLUDE\|NEEDS_INPUT)/i` | `READY`: `ownership.json` 存在且 `work/plan/` 非空；`CONCLUDE`: `work/plan/` 非空或 `ledger.jsonl` 存在 |
+| `librarian` | `res-librarian` | `/LIT_STATUS:\s*(READY\|BLOCKED)/i` | `work/literature/` 存在非空文件 |
+| `methodologist` | `res-methodologist` | `/METHOD_STATUS:\s*(READY\|BLOCKED)/i` | `work/plan/` 存在非空文件 |
+| `specialist` | `res-specialist` | `/(?:EXPERIMENT_STATUS\|DELIVERABLE_STATUS):\s*(READY_FOR_REVIEW\|READY_FOR_AUDIT\|REVISED\|BLOCKED)/i` | `work/experiments/` 或 `work/deliverables/`（兼容 `Lite`）非空 |
+| `synthesizer` | `res-synthesizer` | `/(?:SYNTHESIS_STATUS\|DELIVERABLE_STATUS):\s*(READY_FOR_REVIEW\|READY_FOR_AUDIT\|REVISED\|BLOCKED)/i` | `work/deliverables/` 或 `work/drafts/` 非空 |
+| `reviewer` | `res-reviewer` | `/(?:RES_REVIEW_)?VERDICT:\s*(PASS\|REVISE\|NEEDS_MORE_EVIDENCE\|REWORK_IMPL\|DOWNGRADE_CLAIM)/i` | `work/reviews/` 存在非空评审报告 |
+| `evolver` | `res-evolver` | `/(?:RES_)?EVOLVE_DECISION:\s*(KEEP\|MODIFY\|BRANCH\|PRUNE\|CONCLUDE)/i` | `.eureka-research-swarm/ledger.jsonl` 非空或 `work/plan/evolution/` 非空 |
+| `scheduler` | `res-scheduler` | `/SCHEDULE_STATUS:\s*(APPROVED\|QUEUED\|CACHE_HIT\|BUDGET_EXHAUSTED\|BLOCKED)/i` | `.eureka-research-swarm/budget.json` 存在 |
+| `arch` | `fw-architect` | `/ARCH_STATUS:\s*(READY\|BLOCKED)/i` | `work/plan/framework/` 或 `work/framework/` 非空 |
+| `dev` | `fw-developer` | `/DEV_STATUS:\s*(READY_FOR_INTEGRATION\|REVISED\|BLOCKED)/i` | `work/framework/` 存在非空文件 |
+| `integrator` | `fw-integrator` | `/INTEGRATION_STATUS:\s*(PIPELINE_READY\|REVISED\|BLOCKED)/i` | `work/framework/` 存在非空文件 |
+| `reproducer` | `fw-reproducer` | `/REPRO_VERDICT:\s*(REPRODUCIBLE\|NON_REPRODUCIBLE)/i` | `work/repro-reports/` 存在非空复现报告 |
+| `foundry` | `role-foundry` | `/FOUNDRY_STATUS:\s*(FORGED\|REUSED_EXISTING\|BLOCKED)/i` | `FORGED`: `ownership.json` 存在且 `custom-skills/`（或插件 `*-ext-*`）非空 |
+| `ext-*`（动态） | `ext-<slug>` | `/EXT_DELIVERABLE_STATUS:\s*(READY_FOR_REVIEW\|READY\|REVISED\|BLOCKED)/i` | `work/extensions/<extRoleName>/`（或 `ownership.json` 首个 `allow` 目录）非空 |
 
 ---
 
-## 5. Stop Gate Safe-Loop Checklist（防死循环检查清单）
+## 3. Hard Kernel Invariants（优先于 `ownership.json` 的内核级科研防作弊锁）
 
-编写或改造 [stop-gate.mjs](./plugin/hooks/stop-gate.mjs) 时，务必保留以下 5 个退出条件，否则容易把 Agent 锁死在无限重试里：
+在 [lib-swarm-scope.mjs](./plugin/hooks/lib-swarm-scope.mjs) 中，为防止规划角色意外写错 `.eureka-research-swarm/ownership.json` 导致“审稿人改论文”或“实验员覆盖历史失败数据”，**5 条内核硬不变量先于 `ownership.json` 白名单强制执行**：
 
-1. `payload.continuationActive === true` → 必须放行（本回合已经因为 `Stop` 钩子续跑过一次）。
-2. `payload.terminationReason !== 'NO_TOOL_CALL'` → 必须放行（异常/取消/达到上限时绝不强行续跑）。
-3. `payload.fullyIdle === false` → 必须放行（还有后台任务在跑）。
-4. 本回合调用了 `ask_question` / `swarm_wait`，或回复以问号 / `NEEDS_INPUT` / `BLOCKED` 结尾 → 必须放行。
-5. 未加载本插件对应的角色 `SKILL.md` → 必须放行（确保绝不误拦普通对话或其他 Swarm 插件）。
+1. **`verifier-no-deliverable-edits`（独立评审物理隔离）**：`res-reviewer` / `auditor` / `*-verifier` **仅允许写入 `work/reviews/**`**，硬拦截对任何实验、代码、计划、扩展与交付目录的写操作。
+2. **`reproducer-cleanroom-isolation`（Clean-Room 盲测隔离）**：`fw-reproducer` / `*-reproducer` **仅允许写入 `work/repro-reports/**`**，严禁代修 `work/framework/**` 或改写 `work/experiments/**`。
+3. **`planner-lead-no-raw-or-deliverable-edits`（规划与执行分离）**：`res-lead` / `res-methodologist` / `res-scheduler` 硬拦截直接写入 `work/experiments/**`、`work/deliverables/**`、`work/drafts/**`、`work/reviews/**`、`work/repro-reports/**`（同时兼容 `Lite` 阵型下 `res-lead` 写 `work/literature/**` 与 `work/plan/**`）。
+4. **`raw-experiment-immutability-guard`（原始实验记录只增防篡改锁）**：仅 `res-specialist`（含分片 `res-specialist-1..k`）可向 `work/experiments/**/raw/**` 写入；且一旦某原始记录文件在磁盘上非空存在，内核硬拦截一切 `edit_file` 与非 `Append: true` 的覆写调用！
+5. **`ext-role-mandatory-sandbox`（动态扩展角色默认拒绝沙箱）**：任何 `ext-*` 角色硬拦截触碰 `.eureka-research-swarm/**`、`work/reviews/**`、`work/repro-reports/**`、`work/experiments/**/raw/**` 与 `work/deliverables/**`；若未在 `ownership.json` 中显式注册，一律 **Fail-Closed** 拒绝写入。
+
+---
+
+## 4. Native Zero-Dependency CLI Protocols（两大核心控制面 CLI）
+
+工作区运行态拆分为四份正交文件（位于 `<workspace>/.eureka-research-swarm/`），由零依赖 Node.js 原生脚本通过临时文件原子重命名（`atomicWriteJson`）或只追加（JSONL）安全维护：
+
+### 4.1 `plugin/hooks/forge-agent-cli.mjs`（第 14 角色 `role-foundry` 铸造协议）
+- **Reuse-Before-Forge Gate（`check-reuse`）**：未声明独立工具链（`--unique-toolchain`）或专属隔离产物（`--distinct-artifact`）的常规任务返回 `REUSE_EXISTING`（exit `3`），防止角色膨胀消耗上下文配额。
+- **Atomic 7-Point Minting（`forge` / `validate` / `list`）**：
+  1. 强校验 `/^ext-[a-z0-9][a-z0-9-]{1,19}$/` 角色名与所有 `--mcps` 的 `eureka-research-swarm-` 前缀；
+  2. 生成标准 60~90 行 `.eureka-research-swarm/custom-skills/ext-<slug>/SKILL.md`（或 `--target plugin`）；
+  3. 校验现有 `ownership.json` 完整性（损坏时 Fail-Closed 报 `CORRUPT_OWNERSHIP_MANIFEST`），原子注入独占 `allow`（默认 `work/extensions/ext-<slug>/**`）与强制 `deny` 黑名单；
+  4. 落盘 `work/plan/foundry/ext-<slug>-spec.md` 并生成首行带 `[swarm:eureka-research-swarm]`、强制交接 `@res-reviewer` 的自包含派单 `brief`。
+
+### 4.2 `plugin/hooks/research-ledger-cli.mjs`（跨轮演化账本、预算门禁与 Stage 2 缓存协议）
+1. **`budget.json` & `smoke-gate` / `schedule-approve`**：追踪轮次、GPU 小时、墙钟分钟、API 美元与 Token 五维配额（`>= 80%` 触发 `SOFT_WARN_80` 收窄分叉，`>= 100%` 触发 `BUDGET_EXHAUSTED` 硬熔断）；未见磁盘非空冒烟产物时拒绝签发全量算力（`SMOKE_GATE_REQUIRED`）。
+2. **`ledger.jsonl`（AIDE/BFTS 假设演化有向树）**：每条有效节点记录 `parentId`、`hypothesis`、`atomicChange`、`outcomeType`、`reviewVerdict`、`evolveDecision`（`DRAFT | DEBUG | KEEP | MODIFY | BRANCH | PRUNE | CONCLUDE`）与 `debugDepth <= 3`；**硬拦截将 `IMPL_ERROR` 或 `TRANSIENT_INFRA` 标记为 `PASS`**。`ledger summary` 自动计算四大停止判据（`CONCLUDE_DECISION_RECORDED`、`DIMINISHING_RETURNS`、`BUDGET_CEILING_REACHED`）输出 `shouldConclude`。
+3. **`cache-index.json`（Stage 2 规范化指纹与三分类容错）**：对 `(codeHash, datasetVersion, methodParams, envSpec, seed)` 做递归键排序 SHA-256 哈希；`cache lookup` 实时校验磁盘物理产物防悬空（缺失自动降级 `STALE_MISSING`）；`cache record-failure` 将 `TRANSIENT` 限制在 `<= 2` 次指数退避重试，`IMPL_BUG` 零重试转入轨道一 `3-Strike` 修复，`SCIENTIFIC_NEGATIVE` 零重试原样封存为一等公民证据。
+
+---
+
+## 5. Official Antigravity Plugin Spec & Coexistence Checklist（官方规范与多插件共存清单）
+
+`npm run validate`（[scripts/validate-plugin.mjs](./scripts/validate-plugin.mjs)）自动执行以下全部校验：
+1. **`plugin.json` 白名单**：仅保留 `name`、`displayName`、`version`、`description`、`logo`、`suggestedPrompts`（`<= 3` 条）、`author`、`homepage`、`repository`、`disabled`。
+2. **`rules/AGENTS.md` 极简常驻规则**：纯 Markdown（**严禁 YAML frontmatter**），严格控制在 `< 1 KB` 以保护全局共享的 `20,000 tokens` 规则预算；仅在 `/swarm` 激活且匹配 CS 科研语义时路由，遇到 `gstack-swarm` 等插件主动让权。
+3. **`hooks.json` 结构与 ~1ms 短路**：位于插件根目录，`PreToolUse` 采用 `{ matcher, hooks }` 分组、`Stop` 采用扁平数组；无关会话既无会话锁、又无 `.eureka-research-swarm/ownership.json` 且转录不含 `[swarm:eureka-research-swarm]` 时在 ~1ms 内放行。
+4. **MCP 全局前缀**：`mcp_config.json` 与 `mcp_config.example.json` 中所有服务键名强制以 `eureka-research-swarm-` 开头；插件内严禁出现任何个人主目录硬编码路径。
+5. **`Stop` 防死循环五重安全阀**：当 `continuationActive === true`、`terminationReason !== 'NO_TOOL_CALL'`、`fullyIdle === false`、本轮调用了 `ask_question` / `swarm_wait`、或回复含问号 / `NEEDS_INPUT` / `BLOCKED` / `[escalate]` 时立即放行，且每个 `(lastWakeIdx, loadedSkill)` 最多触发 1 次补写续跑。
