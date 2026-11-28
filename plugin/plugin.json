@@ -1,8 +1,8 @@
 {
   "name": "eureka-research-swarm",
   "displayName": "Eureka Research Swarm",
-  "version": "0.2.0",
-  "description": "Domain-specific multi-agent /swarm plugin for automated scientific research, literature survey, hypothesis generation, experiment design, execution, and result analysis on Google Antigravity 2.0, with coexistence-safe rules, scoped file-ownership hooks, and delivery contract gates.",
+  "version": "1.0.0",
+  "description": "Autonomous multi-agent /swarm plugin for full-spectrum Computer Science research (Theory & Algorithms, Systems & Networking, SE & PL, AI/ML, Security & Privacy, HCI & Empirical CS) on Google Antigravity 2.0, with 13+1 zero-trust roles, dynamic role-foundry, cross-round evolution ledger, and first-class negative/counterexample deliverables.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "cxbrucewayen",
@@ -14,8 +14,8 @@
     "url": "https://github.com/cxbrucewayen/antigravity-eureka-research-swarm"
   },
   "suggestedPrompts": [
-    "/swarm 启动 eureka-research-swarm 团队，帮我完成：【描述你的领域目标】。先由规划员锁定大纲与目录权限表，再并行产出并交叉核验交付物。",
-    "/swarm 启动 eureka-research-swarm 分片调研组，并行处理以下多个子主题并汇总对比结论：【列出主题 A / B / C】。",
-    "/swarm 启动 eureka-research-swarm 独立验收组，按交付契约对当前产出目录执行质量、事实与结构终审。"
+    "/swarm 启动 eureka-research-swarm（起点 A 论文复核与延伸）：核查【论文标题/arXiv ID/开源仓库】的核心主张与成立前提，先做最小冒烟复现，再探索失效边界或改进方案。",
+    "/swarm 启动 eureka-research-swarm（起点 B 方向探索，预算上限 4 轮）：围绕【CS 子领域方向或本地数据/代码】自动收敛最小可证伪研究问题，完成公平基线对齐、消融或反例验证并输出研究报告。",
+    "/swarm 启动 eureka-research-swarm（起点 C 假说验证与单项交付）：针对命题或假说「【输入待证定理、系统优化设想或实证综述主题】」倒推决定性证据，执行零信任实验/证明与独立科学评审。"
   ]
 }

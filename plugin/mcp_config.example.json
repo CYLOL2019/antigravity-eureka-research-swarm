@@ -1,12 +1,51 @@
 {
-  "_comment": "Rename to mcp_config.json ONLY when your domain Swarm needs external MCP servers. ALWAYS prefix server names with your plugin slug (e.g., 'eureka-research-swarm-search') because MCP server names share a single global namespace across Antigravity.",
+  "_comment": "Copy needed entries to plugin/mcp_config.json. EVERY server key MUST start with 'eureka-research-swarm-' because Antigravity MCP server names share a global namespace across all enabled plugins.",
   "mcpServers": {
-    "eureka-research-swarm-example-server": {
-      "command": "node",
-      "args": ["${PLUGIN_ROOT}/mcp/server.mjs"],
+    "eureka-research-swarm-arxiv": {
+      "command": "uvx",
+      "args": ["arxiv-mcp-server", "--storage-path", ".eureka-research-swarm/papers"]
+    },
+    "eureka-research-swarm-semantic-scholar": {
+      "command": "uvx",
+      "args": ["semantic-scholar-mcp"],
       "env": {
-        "MY_SWARM_DATA_DIR": "${PLUGIN_DATA}"
+        "SEMANTIC_SCHOLAR_API_KEY": "${SEMANTIC_SCHOLAR_API_KEY}"
       }
+    },
+    "eureka-research-swarm-openalex": {
+      "command": "npx",
+      "args": ["-y", "@cyanheads/openalex-mcp-server"]
+    },
+    "eureka-research-swarm-dblp-crossref": {
+      "command": "npx",
+      "args": ["-y", "@cyanheads/crossref-mcp-server"]
+    },
+    "eureka-research-swarm-zotero": {
+      "command": "npx",
+      "args": ["-y", "mcp-zotero"]
+    },
+    "eureka-research-swarm-github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"
+      }
+    },
+    "eureka-research-swarm-lean-lsp": {
+      "command": "uvx",
+      "args": ["lean-lsp-mcp"]
+    },
+    "eureka-research-swarm-smt-solver": {
+      "command": "uvx",
+      "args": ["mcp-solver"]
+    },
+    "eureka-research-swarm-semgrep": {
+      "command": "uvx",
+      "args": ["semgrep-mcp"]
+    },
+    "eureka-research-swarm-playwright": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp"]
     }
   }
 }

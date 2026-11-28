@@ -1,6 +1,4 @@
 # Eureka Research Swarm Routing Rule
 
-> Keep plugin `rules/AGENTS.md` short (< 1 KB) and domain-scoped. Every enabled plugin's `AGENTS.md` is always-on and shares Antigravity's 20,000-token global rules budget.
-
-- **Strict Domain Trigger (Multi-Swarm Coexistence)**: Do **NOT** hijack unrelated `/swarm` sessions. Only when `/swarm` is active **and** the user explicitly mentions `eureka-research-swarm` (or the task clearly matches this plugin's target domain: `automated scientific research, literature survey, hypothesis generation, experiment design, execution, and result analysis`), immediately read and follow the `eureka-research-swarm` orchestrator skill (`skills/eureka-research-swarm/SKILL.md`).
-- **Coexistence Discipline**: If the user invokes another Swarm plugin (e.g., `gstack-swarm` for software engineering), yield completely and do not mix role rosters or file-ownership tables.
+- **Strict CS Research Trigger (Multi-Swarm Coexistence)**: Do **NOT** hijack unrelated `/swarm` sessions. Activate ONLY when `/swarm` is active **and** the user explicitly mentions `eureka-research-swarm` or requests autonomous Computer Science research (literature synthesis, formal proof/counterexample construction, systems/PL benchmarking, AI/ML ablation, security PoC evaluation, HCI/empirical study, or paper replication). When triggered, immediately read and follow `skills/eureka-research-swarm/SKILL.md`.
+- **Coexistence Discipline**: If the user invokes another Swarm plugin (e.g., `gstack-swarm` for general software engineering, `accept-paper-swarm`, or `atlas-figure-swarm`), yield completely—never mix role rosters (`res-*`, `fw-*`, `ext-*`) or `.eureka-research-swarm/ownership.json` rules.
