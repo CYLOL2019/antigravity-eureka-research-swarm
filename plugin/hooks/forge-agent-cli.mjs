@@ -31,6 +31,8 @@ const EXT_COLLISION_RE = /^ext-(?:pm|qa|reviewer|coordinator)(?:$|-)/i;
 const VALID_EXT_ROLE_RE = /^ext-[a-z0-9][a-z0-9-]{1,19}$/;
 const PERSONAL_PATH_RE =
   /(?:C:\\\\Users\\\\[a-zA-Z0-9._-]+|C:\\Users\\[a-zA-Z0-9._-]+|\/Users\/[a-zA-Z0-9._-]+\/|\/home\/[a-zA-Z0-9._-]+\/)/;
+const SPECIALIZED_CAPABILITY_RE =
+  /(?:美化|配图|绘图|制图|图表|配色|排版|矢量|润色图|figure|plot|diagram|beautif|stylist|tikz|pgfplots|latex|typeset|lean\s*4?|coq|isabelle|agda|z3|smt|fuzz|symbolic|irb|anonymiz|脱敏|去标识|专利|patent|硬件|fpga|verilog|rtl|ebpf|wasm)/i;
 
 function makeError(code, message) {
   const err = new Error(`${code}: ${message}`);
@@ -98,10 +100,12 @@ export function validateExtRoleName(rawName) {
 
 export function checkRoleReuse({ capability = '', hasUniqueToolchain = false, hasDistinctArtifact = false } = {}) {
   const cap = singleLine(capability, 'general CS research task');
-  if (Boolean(hasUniqueToolchain) || Boolean(hasDistinctArtifact)) {
+  const matchedSpecialty = SPECIALIZED_CAPABILITY_RE.exec(cap);
+  if (Boolean(hasUniqueToolchain) || Boolean(hasDistinctArtifact) || Boolean(matchedSpecialty)) {
     return {
       decision: 'FORGE_ELIGIBLE',
-      reason: `Task "${cap}" requires a dedicated toolchain or isolated artifact sandbox beyond the 13 built-in roles.`,
+      matchedKeyword: matchedSpecialty ? matchedSpecialty[0] : null,
+      reason: `Task "${cap}" requires a specialized long-tail toolchain or isolated artifact sandbox beyond the 13 built-in roles.`,
     };
   }
 
@@ -248,6 +252,7 @@ function renderExtensionSkillMd({
     '1. **精读上游契约**：用 `read_file` 完整阅读只读输入与关联协议，核对符号定义、数据版本与假设前提。',
     `2. **最小冒烟先行（Smoke Check）**：先在 \`${outputDir}/\` 用最小输入样本跑通全链路，确认零语法或环境错误后再扩展到全量规模。`,
     `3. **执行专业产出并留痕**：在 \`${outputDir}/\` 生成正式产物，同步记录精确执行命令、参数配置与随机种子。`,
+    '   - 若产出包含可视化图片、矢量图表或配图美化，将预览图额外保存一份到 `<appData>/brain/<conversationId>/` 并附 `Screenshot: <绝对路径> | <10字内说明>`。',
     '4. **认识论诚实守则（Epistemic Honesty）**：',
     '   - 若检验发现反例、负结果或边界失效，必须原样保留证据并明确写出成立与失效边界。',
     '   - 严禁使用 `sorry`/`admit` 占位符作弊、剔除不利异常点或截断坐标轴夸大差异。',
@@ -359,7 +364,7 @@ export function forgeAgent(options = {}) {
       : path.join(resolvedCwd, `.${slug}`, 'custom-skills', roleName, 'SKILL.md');
   const skillReadRef =
     target === 'plugin'
-      ? `$PLUGIN_ROOT/skills/${slug}-${roleName}/SKILL.md`
+      ? `<plugin-root>/skills/${slug}-${roleName}/SKILL.md`
       : `.${slug}/custom-skills/${roleName}/SKILL.md`;
 
   const skillContent = renderExtensionSkillMd({
@@ -393,7 +398,7 @@ export function forgeAgent(options = {}) {
     `开工前必须先用 read_file 完整阅读你的专属岗位技能：\`${skillReadRef}\`。`,
     `【核心目标】：${goal}`,
     `【只读输入】：${inputs.length > 0 ? inputs.join(', ') : 'work/plan/problem-sheet.md'}`,
-    `【独占写沙箱】：\`${outputDir}/**\`（严禁触碰 raw/、reviews/、repro-reports/、deliverables/ 与 .${slug}/）`,
+    `【独占写沙箱】：\`${outputDir}/**\`（严禁触碰 raw/、reviews/、repro-reports/、deliverables/ 与 .${slug}/；若产出可视化图片或配图美化，将预览图额外保存一份到 \`<appData>/brain/<conversationId>/\` 并单起一行附 \`Screenshot: <绝对路径> | <10字内说明>\`）`,
     `【验收量表】：${rubric}`,
     `【零信任提审闭环】：完工自检通过后，在看板发帖 \`${reviewTargets}\` 附上 \`EXT_DELIVERABLE_STATUS: READY_FOR_REVIEW\`、产物路径与 3~5 行摘要，并同轮调用 \`swarm_wait\` 等待独立核查结果。`,
   ].join('\n');

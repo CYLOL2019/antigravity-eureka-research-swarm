@@ -35,16 +35,16 @@ description: >-
      - Out of Scope: <明确排除的次要干扰项>
      ```
 2. **锁定声明式零冲突权属表（`.eureka-research-swarm/ownership.json`）**：
-   - 按启用阵型（参阅 `skills/eureka-research-swarm/references/presets-and-pipeline.md`）写入各角色 `allow` 与 `deny` 规则，确保 `@res-reviewer` 仅写 `work/reviews/**`、`@fw-reproducer` 仅写 `work/repro-reports/**`。
+   - 按启用阵型（参阅同级 `../eureka-research-swarm/references/presets-and-pipeline.md`）写入各角色 `allow` 与 `deny` 规则，确保 `@res-reviewer` 仅写 `work/reviews/**`、`@fw-reproducer` 仅写 `work/repro-reports/**`；纯综述或纯数据集整理课题可走免重型实验快速通道直接经文献/清洗交独立终审。
    - 为同质并行任务设计 `tasks` 分片数组（按数据集、子引理或模块划定独占子目录），供总控一键并发拉起。
-3. **跨轮演进重估与四大停止判据裁决**：
-   - 每轮收到 `VERDICT: PASS` 后，运行账本与预算核查命令：
+3. **跨轮演进重估与四大停止判据裁决（支持几十~上百轮长程探索）**：
+   - 每轮收到 `VERDICT: PASS` 后，运行账本与预算核查命令（`<plugin-root>` 为本 `SKILL.md` 绝对路径向上两级目录，切勿用未定义的 `$PLUGIN_ROOT`）：
      ```bash
-     node "$PLUGIN_ROOT/hooks/research-ledger-cli.mjs" ledger summary --format markdown
-     node "$PLUGIN_ROOT/hooks/research-ledger-cli.mjs" budget status --json
+     node "<plugin-root>/hooks/research-ledger-cli.mjs" ledger summary --format markdown
+     node "<plugin-root>/hooks/research-ledger-cli.mjs" budget status --json
      ```
    - 结合 `@res-evolver` 演化建议：若预算充足且未收敛，在 `work/plan/` 更新下一轮单一核心未知项；
-   - 若满足任一停止判据（证据达标或命题证伪、连续 2 轮边际收益 `< minSignificantDelta`、预算触顶 `BUDGET_EXHAUSTED`、外部硬阻断），立即在规划单签署 `CONCLUDE` 并指定交付形态。
+   - 若满足任一停止判据（证据达标或命题证伪、全部活跃路线连续 `diminishingReturnsLimit` 轮［默认 3 轮］边际收益 `< minSignificantDelta`、预算触顶 `BUDGET_EXHAUSTED`、外部硬阻断），立即在规划单签署 `CONCLUDE` 并指定目标交付形态（8 类之一或组合）。
 
 ## 3. 异常处理与协同交接
 

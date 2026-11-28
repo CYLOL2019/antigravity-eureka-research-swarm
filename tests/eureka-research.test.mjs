@@ -18,11 +18,13 @@ import {
   computeConfigFingerprint,
   consumeBudget,
   getBudgetStatus,
+  getQueueStatus,
   initResearchWorkspace,
   lookupCache,
   recordCacheFailure,
   recordCacheSuccess,
   recordSmokeGate,
+  releaseSlot,
   summarizeLedger,
 } from '../plugin/hooks/research-ledger-cli.mjs';
 import { evaluateStopContract } from '../plugin/hooks/stop-gate.mjs';
@@ -1990,5 +1992,526 @@ test('T34. [Live Dogfood Regression] Stop gate exempts ordinary developer chats 
     assert.match(blockedAuditor.reason, /VERDICT/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T35. [Gap 2 · Anti-Self-Review & Anti-Impersonation] Reverse kernel locks protect work/reviews/ & work/repro-reports/ and Stop gate blocks reviewer impersonation', () => {
+  const tmp = makeTmpDir('eureka-t35-antiself-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  const specSkillPath = path.join(PLUGIN_DIR, 'skills', `${SLUG}-specialist`, 'SKILL.md');
+  const reviewerSkillPath = path.join(PLUGIN_DIR, 'skills', `${SLUG}-reviewer`, 'SKILL.md');
+  const reproSkillPath = path.join(PLUGIN_DIR, 'skills', `${SLUG}-reproducer`, 'SKILL.md');
+
+  try {
+    // Even if ownership.json mistakenly grants overly broad `work/**` to execution roles, kernel reverse guards block writes!
+    atomicWriteJson(path.join(tmp, `.${SLUG}`, 'ownership.json'), {
+      'res-specialist': { allow: ['work/**'] },
+      'res-synthesizer': { allow: ['work/**'] },
+      'fw-developer': { allow: ['work/**'] },
+    });
+
+    const specTx = writeWorkerTranscript(tmp, 'spec.jsonl', 'res-specialist');
+    const synthTx = writeWorkerTranscript(tmp, 'synth.jsonl', 'res-synthesizer');
+    const devTx = writeWorkerTranscript(tmp, 'dev.jsonl', 'fw-developer');
+
+    for (const [id, tx] of [
+      ['t35-spec-rev', specTx],
+      ['t35-synth-rev', synthTx],
+      ['t35-dev-rev', devTx],
+    ]) {
+      const denyRev = runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: id,
+          transcriptPath: tx,
+          cwd: tmp,
+          toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'reviews', 'forged-pass.md') } },
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(denyRev.decision, 'deny');
+      assert.match(denyRev.reason, /Zero-Trust Review Isolation Guard/);
+
+      const denyRepro = runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: `${id}-repro`,
+          transcriptPath: tx,
+          cwd: tmp,
+          toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'repro-reports', 'forged-repro.md') } },
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(denyRepro.decision, 'deny');
+      assert.match(denyRepro.reason, /Zero-Trust Repro Isolation Guard/);
+    }
+
+    // Prepare valid files in work/reviews/ and work/repro-reports/ to prove Stop gate STILL rejects impersonators
+    fs.mkdirSync(path.join(tmp, 'work', 'reviews'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'work', 'reviews', 'r1.md'), '# Review\n', 'utf8');
+    fs.mkdirSync(path.join(tmp, 'work', 'repro-reports'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'work', 'repro-reports', 'r1-repro.md'), '# Repro\n', 'utf8');
+
+    // Case A: @res-specialist reads specialist SKILL.md AND reviewer SKILL.md, then tries to self-pass with VERDICT: PASS
+    const multiSkillSpecTx = writeWorkerTranscript(tmp, 'spec-multi.jsonl', 'res-specialist', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: specSkillPath } }] },
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: reviewerSkillPath } }] },
+      { type: 'PLANNER_RESPONSE', content: 'VERDICT: PASS — self-approved my own experiment!' },
+    ]);
+    const blockedMulti = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't35-multi-spec',
+        transcriptPath: multiSkillSpecTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(blockedMulti.decision, 'continue');
+    assert.match(blockedMulti.reason, /EXPERIMENT_STATUS/);
+
+    // Case B: @res-specialist reads ONLY reviewer SKILL.md to impersonate @res-reviewer
+    const impersonateRevTx = writeWorkerTranscript(tmp, 'spec-impersonate.jsonl', 'res-specialist', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: reviewerSkillPath } }] },
+      { type: 'PLANNER_RESPONSE', content: 'VERDICT: PASS' },
+    ]);
+    const blockedImpersonateRev = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't35-imp-rev',
+        transcriptPath: impersonateRevTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(blockedImpersonateRev.decision, 'continue');
+    assert.match(blockedImpersonateRev.reason, /Zero-Trust Anti-Self-Review Guard/);
+
+    // Case C: @fw-developer reads ONLY reproducer SKILL.md to impersonate @fw-reproducer
+    const impersonateReproTx = writeWorkerTranscript(tmp, 'dev-impersonate.jsonl', 'fw-developer', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: reproSkillPath } }] },
+      { type: 'PLANNER_RESPONSE', content: 'REPRO_VERDICT: REPRODUCIBLE' },
+    ]);
+    const blockedImpersonateRepro = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't35-imp-repro',
+        transcriptPath: impersonateReproTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(blockedImpersonateRepro.decision, 'continue');
+    assert.match(blockedImpersonateRepro.reason, /Zero-Trust Anti-Self-Review Guard/);
+
+    // Case D: Genuine @res-reviewer who also inspects specialist/SKILL.md stays bound to reviewer contract and passes
+    const realRevInspectingTx = writeWorkerTranscript(tmp, 'rev-inspect.jsonl', 'res-reviewer', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: reviewerSkillPath } }] },
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: specSkillPath } }] },
+      { type: 'PLANNER_RESPONSE', content: 'VERDICT: PASS — verified specialist SOP compliance.' },
+    ]);
+    const okRealRev = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't35-real-rev',
+        transcriptPath: realRevInspectingTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.deepEqual(okRealRev, {});
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T36. [Gap 3 · Smart Role-Foundry Lexical Check & Screenshot Loop] Flagless check-reuse recognizes figure beautification and emits Screenshot brief', () => {
+  const tmp = makeTmpDir('eureka-t36-foundry-');
+  try {
+    // 1. Flagless CLI check-reuse for "美化论文图片与配色排版" returns FORGE_ELIGIBLE (exit 0)
+    const cnFigCli = runCli(FORGE_CLI, ['check-reuse', '--capability', '美化论文图片与配色排版', '--json']);
+    assert.equal(cnFigCli.status, 0);
+    const cnFigJson = JSON.parse(cnFigCli.stdout);
+    assert.equal(cnFigJson.decision, 'FORGE_ELIGIBLE');
+
+    const cnShortCli = runCli(FORGE_CLI, ['check-reuse', '--capability', '美化论文图片']);
+    assert.equal(cnShortCli.status, 0);
+    assert.match(cnShortCli.stdout, /DECISION:\s*FORGE_ELIGIBLE/);
+
+    // 2. Other specialized capabilities recognized without boolean flags; routine tasks still return REUSE_EXISTING
+    for (const cap of [
+      'Render publication TikZ vector plots and diagrams',
+      'Mechanize distributed consensus invariant in Lean 4',
+      'Coverage-guided fuzzing harness with LibFuzzer',
+      'IRB PII anonymization and scrubbing',
+    ]) {
+      assert.equal(checkRoleReuse({ capability: cap }).decision, 'FORGE_ELIGIBLE', `Expected FORGE_ELIGIBLE for "${cap}"`);
+    }
+    assert.equal(checkRoleReuse({ capability: '检索对比 5 篇共识算法文献' }).decision, 'REUSE_EXISTING');
+
+    // 3. Forged SKILL.md (65..85 lines) and brief include Screenshot timeline instruction and zero $PLUGIN_ROOT trap
+    const forged = forgeAgent({
+      name: 'ext-figure-stylist',
+      title: 'Scientific Figure Stylist',
+      goal: 'Beautify paper figures and colorblind-safe vector layouts',
+      cwd: tmp,
+    });
+    assert.ok(forged.lineCount >= 65 && forged.lineCount <= 85, `Expected 65..85 lines, got ${forged.lineCount}`);
+    const skillMd = fs.readFileSync(forged.skillPath, 'utf8');
+    assert.match(skillMd, /Screenshot:/);
+    assert.match(forged.brief, /Screenshot:/);
+    assert.equal(skillMd.includes('$PLUGIN_ROOT'), false);
+    assert.equal(validateForgedAgent({ roleName: 'ext-figure-stylist', cwd: tmp }).ok, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T37. [Gap 4 · Causal Rationale, Data Selection Provenance, Round Cost & 105-Round Long-Horizon Ledger] Full provenance & multi-route convergence', () => {
+  const tmp = makeTmpDir('eureka-t37-ledger-');
+  try {
+    // 1. Initialize unlimited-round workspace (--max-rounds 0) with default diminishingReturnsLimit = 3
+    const initCli = runCli(LEDGER_CLI, [
+      'init',
+      '--entry',
+      'B',
+      '--preset',
+      'standard',
+      '--max-rounds',
+      '0',
+      '--max-gpu-hours',
+      '500',
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(initCli.status, 0);
+    const initJson = JSON.parse(initCli.stdout);
+    assert.equal(initJson.budget.limits.maxRounds, 0);
+    assert.equal(initJson.budget.convergence.diminishingReturnsLimit, 3);
+
+    // 2. Append via CLI with --rationale, --data-version, --selection-rationale, and --cost-* flags
+    const appendCli = runCli(LEDGER_CLI, [
+      'ledger',
+      'append',
+      '--id',
+      'R1-base',
+      '--round',
+      '1',
+      '--route',
+      'main',
+      '--rationale',
+      'Initial baseline lock on clean YCSB-A trace',
+      '--hypothesis',
+      'Establish lock-free ring baseline',
+      '--change',
+      'Baseline lock',
+      '--data-version',
+      'ycsb-a-v2.1',
+      '--selection-rationale',
+      'Excluded synthetic <5s warmup burst; retained steady-state Zipfian 0.99 window',
+      '--cost-gpu-hours',
+      '0.5',
+      '--cost-wall-minutes',
+      '12',
+      '--cost-api-usd',
+      '0.35',
+      '--cost-tokens',
+      '28000',
+      '--delta',
+      '0',
+      '--outcome',
+      'POSITIVE',
+      '--verdict',
+      'PASS',
+      '--decision',
+      'KEEP',
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(appendCli.status, 0, appendCli.stderr);
+    const appended = JSON.parse(appendCli.stdout).entry;
+    assert.equal(appended.csDomain, 'general-cs');
+    assert.equal(appended.rationaleFromPrev, 'Initial baseline lock on clean YCSB-A trace');
+    assert.deepEqual(appended.dataProvenance, {
+      dataVersion: 'ycsb-a-v2.1',
+      selectionRationale: 'Excluded synthetic <5s warmup burst; retained steady-state Zipfian 0.99 window',
+    });
+    assert.deepEqual(appended.roundCost, {
+      gpuHours: 0.5,
+      wallMinutes: 12,
+      apiUsd: 0.35,
+      tokens: 28000,
+    });
+
+    // 3. Default diminishingReturnsLimit=3 does NOT prematurely conclude after only 2 small-delta MODIFY steps
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R2-mod1',
+      round: 2,
+      parentId: 'R1-base',
+      routeId: 'main',
+      rationale: 'R1 showed L1 cache misses at head pointer',
+      atomicChange: 'Cache-line pad head index',
+      deltaFromParent: 0.002,
+      outcomeType: 'POSITIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'MODIFY',
+    });
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R3-mod2',
+      round: 3,
+      parentId: 'R2-mod1',
+      routeId: 'main',
+      rationale: 'R2 padding yielded +0.2%; test tail index padding',
+      atomicChange: 'Cache-line pad tail index',
+      deltaFromParent: 0.001,
+      outcomeType: 'POSITIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'MODIFY',
+    });
+    assert.equal(summarizeLedger({ cwd: tmp }).shouldConclude, false);
+
+    // Even if main hits 3 small-delta steps, an active non-plateaued secondary route (`route-simd`) prevents premature conclusion
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R4-route-simd',
+      round: 4,
+      parentId: 'R1-base',
+      routeId: 'route-simd',
+      rationale: 'Explore orthogonal SIMD batching while main plateaus',
+      atomicChange: 'AVX2 8-wide batch dequeue',
+      deltaFromParent: 0.08,
+      outcomeType: 'POSITIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'MODIFY',
+    });
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R4-mod3',
+      round: 4,
+      parentId: 'R3-mod2',
+      routeId: 'main',
+      rationale: 'Final prefetch distance check on main',
+      atomicChange: 'Prefetch distance 1',
+      deltaFromParent: 0.001,
+      outcomeType: 'NEGATIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'MODIFY',
+    });
+    assert.equal(summarizeLedger({ cwd: tmp }).shouldConclude, false);
+
+    // 4. Scale up to 105 rounds cleanly (`maxRounds = 0` never triggers round budget exhaustion)
+    consumeBudget({ cwd: tmp, rounds: 105, gpuHours: 50 });
+    assert.equal(getBudgetStatus({ cwd: tmp }).status, 'OK');
+    for (let r = 5; r <= 105; r++) {
+      appendLedgerEntry({
+        cwd: tmp,
+        entryId: `R${r}-simd-step`,
+        round: r,
+        parentId: r === 5 ? 'R4-route-simd' : `R${r - 1}-simd-step`,
+        routeId: 'route-simd',
+        rationale: `Round ${r - 1} throughput gain validated; refine batch threshold`,
+        atomicChange: `Set adaptive batch threshold=${r}`,
+        dataVersion: 'ycsb-a-v2.1',
+        roundCost: { gpuHours: 0.2, wallMinutes: 5, apiUsd: 0.05, tokens: 8000 },
+        deltaFromParent: 0.015,
+        outcomeType: 'POSITIVE',
+        reviewVerdict: 'PASS',
+        evolveDecision: 'KEEP',
+      });
+    }
+
+    const longSummary = summarizeLedger({ cwd: tmp });
+    assert.equal(longSummary.latestRound, 105);
+    assert.equal(longSummary.shouldConclude, false);
+    assert.match(longSummary.markdown, /\| Entry ID \| Round \| Parent \| Route \| Outcome \| Verdict \| Decision \| Delta \| Rationale \| Atomic Change \| Data Version \| Cost \|/);
+    assert.match(longSummary.markdown, /Data & Feature Selection Provenance/);
+    assert.match(longSummary.markdown, /ycsb-a-v2\.1/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T38. [Gap 5 · Stage 2 Resource Slot Queue] --max-active-slots triggers real SCHEDULE_STATUS: QUEUED, priority ordering, and slot-release -> nextReady wakeup', () => {
+  const tmp = makeTmpDir('eureka-t38-queue-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initResearchWorkspace({ cwd: tmp, maxActiveSlots: 1, maxRounds: 10 });
+
+    for (const route of ['route-a', 'route-b', 'route-c']) {
+      const smokeRel = `work/experiments/runs/r1-${route}/raw/smoke.json`;
+      const smokeAbs = path.join(tmp, smokeRel);
+      fs.mkdirSync(path.dirname(smokeAbs), { recursive: true });
+      fs.writeFileSync(smokeAbs, `{"route":"${route}","smoke_ok":true}\n`, 'utf8');
+      recordSmokeGate({ cwd: tmp, round: 1, route, passed: true, artifact: smokeRel });
+    }
+
+    // 1. Route A claims the single active GPU slot -> SCHEDULE_STATUS: APPROVED
+    const approveA = runCli(LEDGER_CLI, ['schedule-approve', '--round', '1', '--route', 'route-a', '--cwd', tmp]);
+    assert.equal(approveA.status, 0);
+    assert.match(approveA.stdout, /SCHEDULE_STATUS:\s*APPROVED/);
+
+    // Re-checking already-active Route A is idempotent (still APPROVED)
+    assert.equal(approveSchedule({ cwd: tmp, round: 1, route: 'route-a' }).scheduleStatus, 'APPROVED');
+
+    // 2. Route B (priority 2) arrives while slot is full -> real SCHEDULE_STATUS: QUEUED!
+    const queueB = runCli(LEDGER_CLI, [
+      'schedule-approve',
+      '--round',
+      '1',
+      '--route',
+      'route-b',
+      '--priority',
+      '2',
+      '--cwd',
+      tmp,
+    ]);
+    assert.equal(queueB.status, 0);
+    assert.match(queueB.stdout, /SCHEDULE_STATUS:\s*QUEUED/);
+
+    // 3. Route C (higher priority 10) arrives while slot is full -> QUEUED at queuePosition 1 ahead of Route B!
+    const queueC = approveSchedule({ cwd: tmp, round: 1, route: 'route-c', priority: 10 });
+    assert.equal(queueC.ok, true);
+    assert.equal(queueC.status, 'QUEUED');
+    assert.equal(queueC.scheduleStatus, 'QUEUED');
+    assert.equal(queueC.queuePosition, 1);
+    assert.equal(queueC.queueLength, 2);
+
+    const qStatus = getQueueStatus({ cwd: tmp });
+    assert.equal(qStatus.activeSlotsUsed, 1);
+    assert.equal(qStatus.queueLength, 2);
+    assert.equal(qStatus.nextReady.route, 'route-c');
+
+    // Verify @res-scheduler Stop Gate accepts SCHEDULE_STATUS: QUEUED with budget.json on disk
+    const schedTx = writeWorkerTranscript(tmp, 'sched.jsonl', 'res-scheduler', [
+      {
+        type: 'TOOL_CALL',
+        tool_calls: [{ name: 'read_file', args: { Path: path.join(PLUGIN_DIR, 'skills', `${SLUG}-scheduler`, 'SKILL.md') } }],
+      },
+      { type: 'PLANNER_RESPONSE', content: 'SCHEDULE_STATUS: QUEUED — route-c queued at #1 while GPU runs route-a.' },
+    ]);
+    assert.deepEqual(
+      runHook(
+        STOP_HOOK,
+        {
+          conversationId: 't38-sched',
+          transcriptPath: schedTx,
+          cwd: tmp,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          continuationActive: false,
+        },
+        { PLUGIN_DATA: stateDir }
+      ),
+      {}
+    );
+
+    // 4. Route A finishes and releases its slot via CLI `slot-release` -> returns nextReady = 1:route-c!
+    const relCli = runCli(LEDGER_CLI, ['slot-release', '--round', '1', '--route', 'route-a', '--cwd', tmp, '--json']);
+    assert.equal(relCli.status, 0);
+    const relJson = JSON.parse(relCli.stdout);
+    assert.equal(relJson.released, true);
+    assert.equal(relJson.activeSlotsUsed, 0);
+    assert.equal(relJson.nextReady.key, '1:route-c');
+
+    // 5. Coordinator immediately wakes `nextReady` (route-c) -> dequeued and APPROVED, leaving route-b at head of queue!
+    const wakeC = approveSchedule({ cwd: tmp, round: 1, route: relJson.nextReady.route });
+    assert.equal(wakeC.scheduleStatus, 'APPROVED');
+    assert.equal(wakeC.activeSlotsUsed, 1);
+    assert.equal(wakeC.queueLength, 1);
+    assert.equal(getQueueStatus({ cwd: tmp }).nextReady.route, 'route-b');
+
+    // Also test one-step `releaseSlot(..., { promoteNext: true })` promoting route-b directly
+    const relC = releaseSlot({ cwd: tmp, round: 1, route: 'route-c', promoteNext: true });
+    assert.equal(relC.promoted, true);
+    assert.equal(relC.nextReady.route, 'route-b');
+    assert.equal(getQueueStatus({ cwd: tmp }).activeSlotsUsed, 1);
+    assert.equal(getQueueStatus({ cwd: tmp }).queueLength, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T39. [Gap 1 & Gap 8 · 8 Deliverables, Universal 3-Pillar Conclusions, 60..95 Role Line Counts & Zero $PLUGIN_ROOT Traps]', () => {
+  const skillsRoot = path.join(PLUGIN_DIR, 'skills');
+  const roleDirs = fs
+    .readdirSync(skillsRoot, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name.startsWith(`${SLUG}-`));
+  assert.equal(roleDirs.length, 13, `Expected 13 built-in role skill directories, found ${roleDirs.length}`);
+
+  for (const dir of roleDirs) {
+    const p = path.join(skillsRoot, dir.name, 'SKILL.md');
+    const text = fs.readFileSync(p, 'utf8');
+    const lines = text.trimEnd().split(/\r?\n/).length;
+    assert.ok(lines >= 60 && lines <= 95, `${dir.name}/SKILL.md has ${lines} lines (expected 60..95)`);
+    assert.equal(
+      /\$PLUGIN_ROOT[\\/]/.test(text),
+      false,
+      `${dir.name}/SKILL.md must not invoke paths via undefined $PLUGIN_ROOT/...`
+    );
+    assert.equal(
+      /`skills\/eureka-research-swarm/.test(text),
+      false,
+      `${dir.name}/SKILL.md must not hardcode bare workspace-relative \`skills/${SLUG}...\` paths`
+    );
+  }
+
+  const orchMd = fs.readFileSync(path.join(skillsRoot, SLUG, 'SKILL.md'), 'utf8');
+  const synthMd = fs.readFileSync(path.join(skillsRoot, `${SLUG}-synthesizer`, 'SKILL.md'), 'utf8');
+  const playbooksMd = fs.readFileSync(path.join(skillsRoot, SLUG, 'references', 'cs-domain-playbooks.md'), 'utf8');
+  const briefsMd = fs.readFileSync(path.join(skillsRoot, SLUG, 'references', 'brief-templates.md'), 'utf8');
+  const pipelineMd = fs.readFileSync(path.join(skillsRoot, SLUG, 'references', 'presets-and-pipeline.md'), 'utf8');
+  const mcpMd = fs.readFileSync(path.join(skillsRoot, SLUG, 'references', 'mcp-guide.md'), 'utf8');
+  const agentsRule = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
+
+  for (const [label, content] of [
+    ['SKILL.md', orchMd],
+    ['brief-templates.md', briefsMd],
+    ['presets-and-pipeline.md', pipelineMd],
+    ['mcp-guide.md', mcpMd],
+    ['AGENTS.md', agentsRule],
+  ]) {
+    assert.equal(/\$PLUGIN_ROOT[\\/]/.test(content), false, `${label} must not contain $PLUGIN_ROOT/... path trap`);
+    assert.equal(
+      /`skills\/eureka-research-swarm/.test(content),
+      false,
+      `${label} must not contain bare relative \`skills/${SLUG}...\` trap`
+    );
+  }
+
+  assert.match(orchMd, /<plugin-root>\/hooks\/research-ledger-cli\.mjs/);
+  assert.match(orchMd, /swarm\{action:\s*"add",\s*name:\s*"ext-<slug>"/);
+  assert.match(briefsMd, /<skills>/);
+  assert.match(pipelineMd, /SCHEDULE_STATUS:\s*QUEUED/);
+  assert.match(pipelineMd, /slot-release/);
+
+  // Verify all 8 standalone deliverables & universal 3-pillar conclusion rule (依据 + 适用条件 + 未决问题)
+  for (const doc of [orchMd, synthMd, playbooksMd]) {
+    assert.match(doc, /综述/);
+    assert.match(doc, /证明/);
+    assert.match(doc, /系统原型/);
+    assert.match(doc, /用户研究/);
+    assert.match(doc, /数据集/);
+    assert.match(doc, /可复跑实验包/);
+    assert.match(doc, /复核报告/);
+    assert.match(doc, /论文草稿/);
+    assert.match(doc, /支撑依据/);
+    assert.match(doc, /适用条件/);
+    assert.match(doc, /未决问题/);
   }
 });

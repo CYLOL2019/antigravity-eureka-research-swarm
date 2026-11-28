@@ -23,24 +23,24 @@
 
 ## 二、14 个角色 × MCP 与本地 CLI 精确绑定矩阵
 
-> **上下文精简原则**：不要在所有 Worker 中盲目调用全部外部工具；按岗位职责精确选用下表武器，保持高信噪比执行。
+> **上下文精简与 `<plugin-root>` 路径原则**：不要在所有 Worker 中盲目调用全部外部工具；按岗位职责精确选用下表武器。调用本插件脚本时，`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录（切勿在终端命令中使用未定义的 `$PLUGIN_ROOT`）。
 
 | 角色名称 | 推荐调用的 `eureka-research-swarm-*` MCP | 推荐本地 CLI 与本插件控制脚本 | 角色工具红线 |
 | :--- | :--- | :--- | :--- |
-| `coordinator` | 无需重型外部 MCP（保持总控上下文极简） | `node "$PLUGIN_ROOT/hooks/research-ledger-cli.mjs"`、`swarm-lock-cli.mjs`、原生 `swarm` | 严禁亲自跑长耗时实验或代替评审签核 |
-| `res-lead` | `openalex`、`semantic-scholar` | `node "$PLUGIN_ROOT/hooks/research-ledger-cli.mjs" ledger summary` | 严禁手改 `raw/` 数据或绕过账本拍脑袋切方向 |
+| `coordinator` | 无需重型外部 MCP（保持总控上下文极简） | `node "<plugin-root>/hooks/research-ledger-cli.mjs"`、`swarm-lock-cli.mjs`、原生 `swarm` | 严禁亲自跑长耗时实验或代替评审签核 |
+| `res-lead` | `openalex`、`semantic-scholar` | `node "<plugin-root>/hooks/research-ledger-cli.mjs" ledger summary` | 严禁手改 `raw/` 数据或绕过账本拍脑袋切方向 |
 | `res-librarian` | `arxiv`、`semantic-scholar`、`openalex`、`dblp-crossref`、`zotero`、`github` | 内置 `search_web`（后备检索）、BibTeX 格式校验脚本 | 每条核心引用必须核实真实 DOI/arXiv ID，禁二手幻觉 |
-| `res-methodologist` | `arxiv`、`github`、`smt-solver`（边界形式化） | `node "$PLUGIN_ROOT/hooks/research-ledger-cli.mjs"` | 必须产出可机检的冒烟指标与公平基线规格 |
-| `res-specialist` | 按子领域选配：`lean-lsp`、`smt-solver`、`semgrep`、`playwright`、`github` | `node "$PLUGIN_ROOT/hooks/research-ledger-cli.mjs" smoke-gate`、`lean`/`lake`、`z3`、`hyperfine`、`pytest`、`duckdb`、`python` | 未过 `smoke-gate` 禁跑全量；安全 PoC 禁连外网 |
-| `res-synthesizer` | `dblp-crossref`（终稿引文复核） | `node "$PLUGIN_ROOT/hooks/research-ledger-cli.mjs" ledger summary`、`python`/`duckdb`（绘图制表）、`tectonic`/`latexmk` | 图表数值必须由脚本从 `raw/` 直接生成，禁手填美化 |
+| `res-methodologist` | `arxiv`、`github`、`smt-solver`（边界形式化） | `node "<plugin-root>/hooks/research-ledger-cli.mjs"` | 必须产出可机检的冒烟指标与公平基线规格 |
+| `res-specialist` | 按子领域选配：`lean-lsp`、`smt-solver`、`semgrep`、`playwright`、`github` | `node "<plugin-root>/hooks/research-ledger-cli.mjs" smoke-gate`、`lean`/`lake`、`z3`、`hyperfine`、`pytest`、`duckdb`、`python` | 未过 `smoke-gate` 禁跑全量；安全 PoC 禁连外网 |
+| `res-synthesizer` | `dblp-crossref`（终稿引文复核） | `node "<plugin-root>/hooks/research-ledger-cli.mjs" ledger summary`、`python`/`duckdb`（绘图制表）、`tectonic`/`latexmk` | 图表数值必须由脚本从 `raw/` 直接生成，禁手填美化 |
 | `res-reviewer` | `arxiv`、`semantic-scholar`、`dblp-crossref`、`lean-lsp`（只读验校） | `read_file`（多模态审视 PNG/PDF 图表与原始 CSV 对照）、只读校验命令 | 严禁调用任何写操作修改被审代码、实验日志或报告 |
-| `res-evolver` | `semantic-scholar`（检索替代机制） | `node "$PLUGIN_ROOT/hooks/research-ledger-cli.mjs" ledger append` & `summary` | 连续 `DEBUG` 深度超 3 次必须冻结剪枝，禁止死磕 |
-| `res-scheduler` | 无需外部网络 MCP | `node "$PLUGIN_ROOT/hooks/research-ledger-cli.mjs" budget/cache/schedule-approve`、只读硬件探针（`nvidia-smi`） | 未见磁盘非空冒烟产物严禁批出 `APPROVED` |
+| `res-evolver` | `semantic-scholar`（检索替代机制） | `node "<plugin-root>/hooks/research-ledger-cli.mjs" ledger append` & `summary` | 连续 `DEBUG` 深度超 3 次必须冻结剪枝，禁止死磕 |
+| `res-scheduler` | 无需外部网络 MCP | `node "<plugin-root>/hooks/research-ledger-cli.mjs" budget/cache/schedule-approve/slot-release/queue-status`、`nvidia-smi` | 未见磁盘非空冒烟产物严禁批出 `APPROVED` |
 | `fw-architect` | `github` | 目录与接口 Schema 校验脚本 | 评测器接口与被测方法接口必须物理分离 |
 | `fw-developer` | `github`、`semgrep` | `git`（配合 `workspace: "share"`）、语言原生构建与单测工具（`node --test`、`pytest`、`cargo test`） | 仅修改所属模块目录，单测未绿禁报就绪 |
 | `fw-integrator` | 无需外部 MCP | `uv`/`pip`/`npm`/`cargo`、`docker`、端到端冒烟流水线脚本 | 必须锁死依赖版本并输出标准 JSON 指标文件 |
 | `fw-reproducer` | `lean-lsp`、`smt-solver`（形式化复核） | Clean-Room 隔离复跑命令、`shasum`/数值容差比对脚本 | 复跑失败如实报 `NON_REPRODUCIBLE`，严禁代修源码 |
-| `role-foundry` | 无需外部 MCP | `node "$PLUGIN_ROOT/hooks/forge-agent-cli.mjs" check-reuse / forge / validate` | `--mcps` 传入项必须全带 `eureka-research-swarm-` 前缀 |
+| `role-foundry` | 无需外部 MCP | `node "<plugin-root>/hooks/forge-agent-cli.mjs" check-reuse / forge / validate` | `--mcps` 传入项必须全带 `eureka-research-swarm-` 前缀 |
 
 ---
 

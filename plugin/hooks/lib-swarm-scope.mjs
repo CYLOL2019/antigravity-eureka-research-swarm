@@ -49,7 +49,7 @@ export function parseSafeFlags(argv) {
   return out;
 }
 
-function isVerifierRole(role, baseRole) {
+export function isVerifierRole(role, baseRole) {
   return (
     role === 'res-reviewer' ||
     baseRole === 'res-reviewer' ||
@@ -66,7 +66,7 @@ function isVerifierRole(role, baseRole) {
   );
 }
 
-function isReproducerRole(role, baseRole) {
+export function isReproducerRole(role, baseRole) {
   return (
     role === 'fw-reproducer' ||
     baseRole === 'fw-reproducer' ||
@@ -510,7 +510,21 @@ function enforceHardKernelInvariants({ role, baseRole, normFile, filePath, baseD
     }
   }
 
-  // 2. Raw Experimental Evidence Immutability Guard (`work/experiments/**/raw/**`)
+  // 2. Reverse Anti-Self-Review & Anti-Forged-Repro Isolation Guards (`work/reviews/**`, `work/repro-reports/**`)
+  if (globToRegExp('work/reviews/**', baseDir).test(normFile) && !isVerifierRole(role, baseRole)) {
+    return {
+      allowed: false,
+      reason: `[${slug}-lock] Zero-Trust Review Isolation Guard: Only independent reviewer roles may write under "work/reviews/" (blocked "@${role}" targeting "${filePath}").`,
+    };
+  }
+  if (globToRegExp('work/repro-reports/**', baseDir).test(normFile) && !isReproducerRole(role, baseRole)) {
+    return {
+      allowed: false,
+      reason: `[${slug}-lock] Zero-Trust Repro Isolation Guard: Only clean-room reproducer roles may write under "work/repro-reports/" (blocked "@${role}" targeting "${filePath}").`,
+    };
+  }
+
+  // 3. Raw Experimental Evidence Immutability Guard (`work/experiments/**/raw/**`)
   if (globToRegExp('work/experiments/**/raw/**', baseDir).test(normFile)) {
     if (baseRole !== 'res-specialist') {
       return {

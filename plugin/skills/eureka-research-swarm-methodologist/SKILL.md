@@ -13,11 +13,11 @@ description: >-
 
 ## 1. 读写边界与零信任铁律
 
-- **只读输入**：`work/plan/problem-sheet.md`、`work/literature/**`、`skills/eureka-research-swarm/references/cs-domain-playbooks.md`。
+- **只读输入**：`work/plan/problem-sheet.md`、`work/literature/**`、同级 `../eureka-research-swarm/references/cs-domain-playbooks.md`。
 - **独占写权限（Allow）**：`work/plan/**`（核心产出 `work/plan/method-protocol.md`）。
 - **内核硬禁区（Deny）**：内核 `planner-lead-no-raw-or-deliverable-edits` 不变量硬拦截你修改 `work/experiments/**`、`work/deliverables/**`、`work/drafts/**`、`work/reviews/**`、`work/repro-reports/**`。
 - **方法学防作弊铁律**：
-  - **预注册指标与阈值**：必须在实验开跑前锁死主评价指标、显著性阈值 `minSignificantDelta` 与证伪条件，严禁看到结果后改口径（HARKing）；
+  - **预注册指标、数据筛选标准与阈值**：必须在实验开跑前锁死主评价指标、显著性阈值 `minSignificantDelta`、数据/特征纳入排除取舍标准与证伪条件，严禁看到结果后改口径（HARKing）；
   - **算力与编译条件严格对齐**：对比基线必须与新方法享有完全同等的编译优化等级（如 `-O3`）、超参搜索预算、硬件拓扑与数据集切片。
 
 ## 2. 标准作业流程（SOP）

@@ -1,10 +1,10 @@
-# Eureka Research Swarm (`antigravity-eureka-research-swarm` v1.0)
+# Eureka Research Swarm (`antigravity-eureka-research-swarm` v1.0.1)
 
 > **Eureka Research · 面向计算机科学全领域的全自动零信任科研 `/swarm` 军团**  
 > *Autonomous, Zero-Trust Multi-Agent Computer Science Research Team on Google Antigravity 2.0*
 
 [![CI](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v1.0.0-2563EB.svg)](./plugin/plugin.json)
+[![Version](https://img.shields.io/badge/Version-v1.0.1-2563EB.svg)](./plugin/plugin.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-339933.svg)](https://nodejs.org/)
 [![Chassis](https://img.shields.io/badge/Chassis-antigravity--swarm--template-0F766E.svg)](https://github.com/cxbrucewayen/antigravity-swarm-template)
@@ -20,8 +20,8 @@
 Built for **full-spectrum Computer Science research** on Google Antigravity 2.0 native `/swarm`:
 - **Three Adaptive Entry Points (三类自适应入口)**: Seamlessly handles **Entry A** (Paper Replication & Extension), **Entry B** (Open-Ended Direction / Narrowest Falsifiable Wedge under Budget), and **Entry C** (Explicit Hypothesis / Evidence-First Inversion).
 - **13 + 1 Zero-Trust Role Architecture (14 角色科研编制与动态铸造)**: 1 Coordinator + 8 Core Research Workers (`res-*`) + 4 Framework Engineering Workers (`fw-*`) + **`role-foundry`** (`forge-agent-cli.mjs`) to dynamically mint sandboxed `ext-<slug>` specialists on demand.
-- **Dual-Track Loop & Evolution Ledger (双轨制循环与跨轮演化账本)**: Physically separates **Track 1** (`3-Strike` implementation/evidence repair) from **Track 2** (AIDE/BFTS hypothesis DAG in `.eureka-research-swarm/ledger.jsonl`, Smoke-Test gates, SHA-256 config fingerprint caching, and autonomous stopping criteria).
-- **Epistemic Honesty & First-Class Negative Deliverables (反例与负结果一等公民交付)**: Verified counterexamples (`COUNTEREXAMPLE_FOUND`), negative results (`NEGATIVE_RESULT_VERIFIED`), and bounded `INSUFFICIENT_EVIDENCE` reports are first-class scientific outcomes—enforced with a 5-element validity rubric and immutable `raw/` evidence locks.
+- **Dual-Track Loop, Stage 2 Slot Queue & 100+ Round Causal Ledger (双轨制循环、算力槽位排队与百轮因果账本)**: Physically separates **Track 1** (`3-Strike` defect repair) from **Track 2** (AIDE/BFTS causal DAG in `.eureka-research-swarm/ledger.jsonl` with `--rationale`, data/feature selection provenance, round costs, Stage 2 `maxActiveSlots` / `SCHEDULE_STATUS: QUEUED` / `slot-release` heterogeneous CPU+GPU pipelining, and SHA-256 fingerprint caching).
+- **8 Standalone Deliverables & Universal 3-Pillar Conclusions (8 类独立交付物与正/负结论三要素+五要素契约)**: Supports standalone delivery of Literature Surveys, Formal Proofs/Counterexamples, System Prototypes, User/Empirical Studies, Curated Datasets, Reproducible Experiment Packs, Independent Audit Reports, and Paper Drafts. Every conclusion states **(1) Evidence, (2) Applicable Conditions, and (3) Open Questions**, with bidirectional anti-self-review kernel locks (`work/reviews/**`, `work/repro-reports/**`, `raw/**`).
 - **Multi-Swarm Coexistence Safe (~1ms Fast-Path)**: Zero role-name collisions with `gstack-swarm` (`res-*` / `fw-*` / `ext-*` roster), `< 1 KB` domain-scoped `rules/AGENTS.md`, and `eureka-research-swarm-*` prefixed MCP servers.
 
 ---

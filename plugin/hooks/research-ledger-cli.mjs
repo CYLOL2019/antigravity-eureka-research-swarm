@@ -240,8 +240,9 @@ export function initResearchWorkspace({
   maxWallMinutes = 240,
   maxApiUsd = 20,
   maxTokens = 2000000,
+  maxActiveSlots = 2,
   minSignificantDelta = 0.005,
-  diminishingReturnsLimit = 2,
+  diminishingReturnsLimit = 3,
   overwrite = false,
 } = {}) {
   const slug = pluginSlug();
@@ -263,6 +264,7 @@ export function initResearchWorkspace({
   const numMaxWallMinutes = requireNonNegativeFinite(maxWallMinutes, 'maxWallMinutes');
   const numMaxApiUsd = requireNonNegativeFinite(maxApiUsd, 'maxApiUsd');
   const numMaxTokens = requireNonNegativeFinite(maxTokens, 'maxTokens');
+  const numMaxSlots = Math.floor(requireNonNegativeFinite(maxActiveSlots, 'maxActiveSlots'));
   const numMinDelta = requireNonNegativeFinite(minSignificantDelta, 'minSignificantDelta');
   const numDimLimit = requireNonNegativeFinite(diminishingReturnsLimit, 'diminishingReturnsLimit');
 
@@ -282,6 +284,7 @@ export function initResearchWorkspace({
       maxWallMinutes: numMaxWallMinutes,
       maxApiUsd: numMaxApiUsd,
       maxTokens: numMaxTokens,
+      maxActiveSlots: numMaxSlots,
     },
     consumed: {
       rounds: 0,
@@ -295,6 +298,8 @@ export function initResearchWorkspace({
       diminishingReturnsLimit: numDimLimit,
     },
     smokeGates: {},
+    activeRuns: {},
+    readyQueue: [],
     updatedAt: now,
   };
 
@@ -619,11 +624,67 @@ export function recordCacheFailure({
   };
 }
 
-export function approveSchedule({
+function normalizeBudgetConcurrency(budget) {
+  const rawMax = budget?.limits?.maxActiveSlots ?? budget?.maxActiveSlots ?? 2;
+  const maxActiveSlots = Number.isFinite(Number(rawMax)) && Number(rawMax) >= 0 ? Math.floor(Number(rawMax)) : 2;
+
+  const activeRuns = Object.create(null);
+  if (isPlainObject(budget?.activeRuns)) {
+    for (const [k, v] of Object.entries(budget.activeRuns)) {
+      if (!FORBIDDEN_OBJECT_KEYS.has(k) && isPlainObject(v)) {
+        activeRuns[k] = { ...v };
+      }
+    }
+  }
+
+  const readyQueue = [];
+  if (Array.isArray(budget?.readyQueue)) {
+    for (const item of budget.readyQueue) {
+      if (isPlainObject(item) && typeof item.key === 'string' && item.key && !FORBIDDEN_OBJECT_KEYS.has(item.key)) {
+        readyQueue.push({
+          key: item.key,
+          round: Number(item.round ?? 1),
+          route: String(item.route || 'main'),
+          priority: Number.isFinite(Number(item.priority)) ? Number(item.priority) : 0,
+          fingerprint: String(item.fingerprint || ''),
+          enqueuedAt: String(item.enqueuedAt || new Date(0).toISOString()),
+        });
+      }
+    }
+  }
+  sortReadyQueue(readyQueue);
+  return { maxActiveSlots, activeRuns, readyQueue };
+}
+
+function sortReadyQueue(queue) {
+  queue.sort((a, b) => {
+    const prioDiff = Number(b.priority || 0) - Number(a.priority || 0);
+    if (prioDiff !== 0) return prioDiff;
+    return String(a.enqueuedAt || '').localeCompare(String(b.enqueuedAt || ''));
+  });
+  return queue;
+}
+
+export function getQueueStatus({ cwd = process.cwd() } = {}) {
+  const resolvedCwd = path.resolve(cwd);
+  const budget = readBudgetOrThrow(resolvedCwd);
+  const { maxActiveSlots, activeRuns, readyQueue } = normalizeBudgetConcurrency(budget);
+  return {
+    ok: true,
+    maxActiveSlots,
+    activeSlotsUsed: Object.keys(activeRuns).length,
+    queueLength: readyQueue.length,
+    nextReady: readyQueue.length > 0 ? readyQueue[0] : null,
+    activeRuns,
+    readyQueue,
+  };
+}
+
+export function releaseSlot({
   cwd = process.cwd(),
   round = 1,
   route = 'main',
-  fingerprint = '',
+  promoteNext = false,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
   const numRound = requireNonNegativeFinite(round, 'round');
@@ -631,13 +692,91 @@ export function approveSchedule({
   if (!normRoute || FORBIDDEN_OBJECT_KEYS.has(normRoute)) {
     throw makeError('INVALID_ROUTE_KEY', `Invalid route key "${route}".`);
   }
+  const key = `${numRound}:${normRoute}`;
+  const budget = readBudgetOrThrow(resolvedCwd);
+  const { maxActiveSlots, activeRuns, readyQueue } = normalizeBudgetConcurrency(budget);
+
+  const released = Object.hasOwn(activeRuns, key);
+  if (released) {
+    delete activeRuns[key];
+  }
+
+  let promoted = false;
+  const nextReady = readyQueue.length > 0 ? { ...readyQueue[0] } : null;
+  if (
+    Boolean(promoteNext) &&
+    nextReady &&
+    (maxActiveSlots === 0 || Object.keys(activeRuns).length < maxActiveSlots)
+  ) {
+    readyQueue.shift();
+    activeRuns[nextReady.key] = {
+      round: nextReady.round,
+      route: nextReady.route,
+      priority: nextReady.priority,
+      startedAt: new Date().toISOString(),
+      slotCost: 1,
+    };
+    promoted = true;
+  }
+
+  budget.activeRuns = activeRuns;
+  budget.readyQueue = readyQueue;
+  budget.updatedAt = new Date().toISOString();
+  atomicWriteJson(budgetFilePath(resolvedCwd), budget);
+
+  return {
+    ok: true,
+    key,
+    released,
+    promoted,
+    nextReady,
+    activeSlotsUsed: Object.keys(activeRuns).length,
+    maxActiveSlots,
+    queueLength: readyQueue.length,
+    activeRuns,
+    readyQueue,
+  };
+}
+
+export function approveSchedule({
+  cwd = process.cwd(),
+  round = 1,
+  route = 'main',
+  fingerprint = '',
+  priority = 0,
+  slotCost = 1,
+} = {}) {
+  const resolvedCwd = path.resolve(cwd);
+  const numRound = requireNonNegativeFinite(round, 'round');
+  const numPriority = requireFiniteNumber(priority ?? 0, 'priority');
+  const numSlotCost = requireNonNegativeFinite(slotCost ?? 1, 'slotCost');
+  const normRoute = String(route || 'main').trim();
+  if (!normRoute || FORBIDDEN_OBJECT_KEYS.has(normRoute)) {
+    throw makeError('INVALID_ROUTE_KEY', `Invalid route key "${route}".`);
+  }
+  const key = `${numRound}:${normRoute}`;
+  if (FORBIDDEN_OBJECT_KEYS.has(key)) {
+    throw makeError('INVALID_ROUTE_KEY', `Forbidden schedule key "${key}".`);
+  }
 
   // 1. Check Stage 2 valid fingerprint cache hit first
   if (fingerprint && String(fingerprint).trim()) {
     const cacheCheck = lookupCache({ cwd: resolvedCwd, fingerprint });
     if (cacheCheck.hit) {
+      if (fs.existsSync(budgetFilePath(resolvedCwd))) {
+        const b = readBudgetOrThrow(resolvedCwd);
+        const conc = normalizeBudgetConcurrency(b);
+        const filtered = conc.readyQueue.filter((item) => item.key !== key);
+        if (filtered.length !== conc.readyQueue.length) {
+          b.activeRuns = conc.activeRuns;
+          b.readyQueue = filtered;
+          b.updatedAt = new Date().toISOString();
+          atomicWriteJson(budgetFilePath(resolvedCwd), b);
+        }
+      }
       return {
         ok: true,
+        status: 'CACHE_HIT',
         scheduleStatus: 'CACHE_HIT',
         statusLine: 'SCHEDULE_STATUS: CACHE_HIT',
         fingerprint: cacheCheck.entry.fingerprint,
@@ -653,6 +792,7 @@ export function approveSchedule({
   if (bStatus.status === 'BUDGET_EXHAUSTED') {
     return {
       ok: true,
+      status: 'BUDGET_EXHAUSTED',
       scheduleStatus: 'BUDGET_EXHAUSTED',
       statusLine: 'SCHEDULE_STATUS: BUDGET_EXHAUSTED',
       maxRatio: bStatus.maxRatio,
@@ -661,7 +801,6 @@ export function approveSchedule({
   }
 
   // 3. Enforce ARIS Smoke-Test Gate (`round:route` passed + non-empty in-workspace artifact on disk)
-  const key = `${numRound}:${normRoute}`;
   const gate = safeOwnGet(bStatus.budget?.smokeGates, key);
   let artifactAbs = '';
   if (isPlainObject(gate) && typeof gate.artifact === 'string' && gate.artifact.trim()) {
@@ -675,17 +814,105 @@ export function approveSchedule({
     return {
       ok: false,
       code: 'SMOKE_GATE_REQUIRED',
+      status: 'BLOCKED',
       scheduleStatus: 'BLOCKED',
       statusLine: 'SCHEDULE_STATUS: BLOCKED',
       reason: `SMOKE_GATE_REQUIRED: Round ${numRound} route "${normRoute}" has not passed smoke-gate with a verified non-empty artifact on disk.`,
     };
   }
 
-  // 4. Approved!
+  // 4. Stage 2 Concurrency Slot & Priority Ready-Queue Gate
+  const budget = bStatus.budget;
+  const { maxActiveSlots, activeRuns, readyQueue } = normalizeBudgetConcurrency(budget);
+  const now = new Date().toISOString();
+
+  if (Object.hasOwn(activeRuns, key)) {
+    const cleanedQueue = readyQueue.filter((item) => item.key !== key);
+    if (cleanedQueue.length !== readyQueue.length) {
+      budget.activeRuns = activeRuns;
+      budget.readyQueue = cleanedQueue;
+      budget.updatedAt = now;
+      atomicWriteJson(budgetFilePath(resolvedCwd), budget);
+    }
+    return {
+      ok: true,
+      status: 'APPROVED',
+      scheduleStatus: 'APPROVED',
+      statusLine: 'SCHEDULE_STATUS: APPROVED',
+      key,
+      activeSlotsUsed: Object.keys(activeRuns).length,
+      maxActiveSlots,
+      queueLength: cleanedQueue.length,
+      budgetStatus: bStatus.status,
+      maxRatio: bStatus.maxRatio,
+    };
+  }
+
+  if (maxActiveSlots > 0 && Object.keys(activeRuns).length >= maxActiveSlots) {
+    const existingIdx = readyQueue.findIndex((item) => item.key === key);
+    if (existingIdx >= 0) {
+      readyQueue[existingIdx] = {
+        ...readyQueue[existingIdx],
+        priority: Math.max(readyQueue[existingIdx].priority, numPriority),
+        fingerprint: String(fingerprint || readyQueue[existingIdx].fingerprint || '').trim(),
+      };
+    } else {
+      readyQueue.push({
+        key,
+        round: numRound,
+        route: normRoute,
+        priority: numPriority,
+        fingerprint: String(fingerprint || '').trim(),
+        enqueuedAt: now,
+      });
+    }
+    sortReadyQueue(readyQueue);
+    budget.activeRuns = activeRuns;
+    budget.readyQueue = readyQueue;
+    budget.updatedAt = now;
+    atomicWriteJson(budgetFilePath(resolvedCwd), budget);
+
+    const queuePosition = readyQueue.findIndex((item) => item.key === key) + 1;
+    return {
+      ok: true,
+      status: 'QUEUED',
+      scheduleStatus: 'QUEUED',
+      statusLine: 'SCHEDULE_STATUS: QUEUED',
+      key,
+      queuePosition,
+      queueLength: readyQueue.length,
+      activeSlotsUsed: Object.keys(activeRuns).length,
+      maxActiveSlots,
+      activeRuns,
+      readyQueue,
+      budgetStatus: bStatus.status,
+      maxRatio: bStatus.maxRatio,
+    };
+  }
+
+  // Slot is available -> dequeue if previously queued, allocate active slot, and approve!
+  const remainingQueue = readyQueue.filter((item) => item.key !== key);
+  activeRuns[key] = {
+    round: numRound,
+    route: normRoute,
+    priority: numPriority,
+    startedAt: now,
+    slotCost: numSlotCost,
+  };
+  budget.activeRuns = activeRuns;
+  budget.readyQueue = remainingQueue;
+  budget.updatedAt = now;
+  atomicWriteJson(budgetFilePath(resolvedCwd), budget);
+
   return {
     ok: true,
+    status: 'APPROVED',
     scheduleStatus: 'APPROVED',
     statusLine: 'SCHEDULE_STATUS: APPROVED',
+    key,
+    activeSlotsUsed: Object.keys(activeRuns).length,
+    maxActiveSlots,
+    queueLength: remainingQueue.length,
     budgetStatus: bStatus.status,
     maxRatio: bStatus.maxRatio,
   };
@@ -716,15 +943,35 @@ export function readLedgerEntries({ cwd = process.cwd() } = {}) {
   return entries;
 }
 
+function sanitizeMdCell(val, fallback = '-') {
+  const s = String(val ?? '')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\|/g, '\\|')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s || fallback;
+}
+
 export function appendLedgerEntry({
   cwd = process.cwd(),
   entryId,
   round = 1,
   parentId = null,
   routeId = 'main',
-  csDomain = 'ai-ml',
+  csDomain = 'general-cs',
   hypothesis = '',
+  rationaleFromPrev,
+  rationale = '',
   atomicChange = '',
+  dataVersion = '',
+  selectionRationale = '',
+  dataProvenance = null,
+  roundCost = null,
+  cost = null,
+  costGpuHours,
+  costWallMinutes,
+  costApiUsd,
+  costTokens,
   configFingerprint = '',
   smokePassed = true,
   metrics = {},
@@ -798,6 +1045,32 @@ export function appendLedgerEntry({
   }
 
   const parsedMetrics = typeof metrics === 'string' ? parseJsonParam(metrics, {}) : metrics;
+  const rawCostObj = roundCost ?? cost;
+  const parsedCost =
+    rawCostObj !== null && rawCostObj !== undefined && rawCostObj !== ''
+      ? typeof rawCostObj === 'string'
+        ? parseJsonParam(rawCostObj, {})
+        : isPlainObject(rawCostObj)
+          ? rawCostObj
+          : {}
+      : {};
+  const normCost = {
+    gpuHours: Number(
+      requireNonNegativeFinite(costGpuHours ?? parsedCost.gpuHours ?? 0, 'roundCost.gpuHours').toFixed(6)
+    ),
+    wallMinutes: Number(
+      requireNonNegativeFinite(costWallMinutes ?? parsedCost.wallMinutes ?? 0, 'roundCost.wallMinutes').toFixed(6)
+    ),
+    apiUsd: Number(requireNonNegativeFinite(costApiUsd ?? parsedCost.apiUsd ?? 0, 'roundCost.apiUsd').toFixed(6)),
+    tokens: Math.round(requireNonNegativeFinite(costTokens ?? parsedCost.tokens ?? 0, 'roundCost.tokens')),
+  };
+
+  const normRationale = String(rationaleFromPrev ?? rationale ?? '').trim();
+  const normDataProv = {
+    dataVersion: String(dataVersion || dataProvenance?.dataVersion || '').trim(),
+    selectionRationale: String(selectionRationale || dataProvenance?.selectionRationale || '').trim(),
+  };
+
   const normEvidence = Array.isArray(evidencePaths)
     ? evidencePaths.map((p) => String(p).trim()).filter(Boolean)
     : typeof evidencePaths === 'string' && evidencePaths.trim()
@@ -812,9 +1085,12 @@ export function appendLedgerEntry({
     round: numRound,
     parentId: normParent,
     routeId: normRoute,
-    csDomain: String(csDomain || 'ai-ml').trim(),
+    csDomain: String(csDomain || 'general-cs').trim(),
     hypothesis: String(hypothesis || '').trim(),
+    rationaleFromPrev: normRationale,
     atomicChange: String(atomicChange || '').trim(),
+    dataProvenance: normDataProv,
+    roundCost: normCost,
     configFingerprint: String(configFingerprint || '').trim(),
     smokePassed: typeof smokePassed === 'boolean' ? smokePassed : String(smokePassed).toLowerCase() !== 'false',
     metrics: parsedMetrics ?? {},
@@ -839,7 +1115,7 @@ export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
   const entries = readLedgerEntries({ cwd: resolvedCwd });
 
   let minDelta = 0.005;
-  let diminishingLimit = 2;
+  let diminishingLimit = 3;
   let budgetStatus = 'UNINITIALIZED';
   let maxBudgetRatio = 0;
 
@@ -848,7 +1124,7 @@ export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
     budgetStatus = b.status;
     maxBudgetRatio = b.maxRatio;
     minDelta = Number(b.budget?.convergence?.minSignificantDelta ?? 0.005);
-    diminishingLimit = Number(b.budget?.convergence?.diminishingReturnsLimit ?? 2);
+    diminishingLimit = Number(b.budget?.convergence?.diminishingReturnsLimit ?? 3);
   }
 
   const triggeredCriteria = [];
@@ -858,7 +1134,7 @@ export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
     triggeredCriteria.push('CONCLUDE_DECISION_RECORDED');
   }
 
-  // Criterion 2: Diminishing returns across consecutive PASS evolution steps on active main route
+  // Criterion 2: Diminishing returns across consecutive PASS evolution steps across ALL active routes
   const parentRefs = new Set(entries.map((e) => e.parentId).filter(Boolean));
   const unexploredBranches = entries.filter(
     (e) => (e.evolveDecision === 'BRANCH' || e.evolveDecision === 'DRAFT') && !parentRefs.has(e.entryId)
@@ -871,18 +1147,25 @@ export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
     byRoute.get(r).push({ ...e, _globalIdx: globalIdx });
   });
 
-  if (unexploredBranches.length === 0) {
-    const mainNodes = byRoute.get('main') || (byRoute.size > 0 ? [...byRoute.values()][0] : []);
-    const passEvoSteps = mainNodes.filter(
-      (e, idx) =>
-        e.reviewVerdict === 'PASS' &&
-        e.evolveDecision !== 'PRUNE' &&
-        typeof e.deltaFromParent === 'number' &&
-        !(idx === 0 && e.parentId === null && e.deltaFromParent === 0)
-    );
-    if (passEvoSteps.length >= diminishingLimit) {
-      const tail = passEvoSteps.slice(-diminishingLimit);
-      if (tail.every((e) => Math.abs(Number(e.deltaFromParent)) < minDelta)) {
+  if (unexploredBranches.length === 0 && diminishingLimit > 0) {
+    const activeRouteLists = [...byRoute.values()].filter((list) => {
+      const last = list[list.length - 1];
+      return last && last.evolveDecision !== 'PRUNE';
+    });
+    if (activeRouteLists.length > 0) {
+      const allActiveRoutesPlateaued = activeRouteLists.every((routeNodes) => {
+        const passEvoSteps = routeNodes.filter(
+          (e, idx) =>
+            e.reviewVerdict === 'PASS' &&
+            e.evolveDecision !== 'PRUNE' &&
+            typeof e.deltaFromParent === 'number' &&
+            !(idx === 0 && e.parentId === null && e.deltaFromParent === 0)
+        );
+        if (passEvoSteps.length < diminishingLimit) return false;
+        const tail = passEvoSteps.slice(-diminishingLimit);
+        return tail.every((e) => Math.abs(Number(e.deltaFromParent)) < minDelta);
+      });
+      if (allActiveRoutesPlateaued) {
         triggeredCriteria.push('DIMINISHING_RETURNS');
       }
     }
@@ -915,6 +1198,16 @@ export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
     };
   }
 
+  const formatCostCell = (rc) => {
+    if (!isPlainObject(rc)) return '-';
+    const parts = [];
+    if (Number(rc.gpuHours) > 0) parts.push(`${rc.gpuHours}gh`);
+    if (Number(rc.wallMinutes) > 0) parts.push(`${rc.wallMinutes}m`);
+    if (Number(rc.apiUsd) > 0) parts.push(`$${rc.apiUsd}`);
+    if (Number(rc.tokens) > 0) parts.push(`${rc.tokens}tok`);
+    return parts.length > 0 ? parts.join('/') : '-';
+  };
+
   const mdLines = [
     '# Eureka Cross-Round Evolution Ledger Summary',
     '',
@@ -922,13 +1215,28 @@ export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
     `- **Budget Status**: \`${budgetStatus}\` (max usage ratio: ${(maxBudgetRatio * 100).toFixed(1)}%)`,
     `- **Should Conclude**: \`${shouldConclude}\`${triggeredCriteria.length ? ` (Triggered: \`${triggeredCriteria.join('`, `')}\`)` : ''}`,
     '',
-    '| Entry ID | Round | Route | Outcome | Verdict | Decision | Delta |',
-    '| :--- | :---: | :--- | :--- | :---: | :---: | :---: |',
-    ...entries.map(
-      (e) =>
-        `| \`${e.entryId}\` | ${e.round} | \`${e.routeId}\` | \`${e.outcomeType}\` | \`${e.reviewVerdict}\` | \`${e.evolveDecision}\` | ${e.deltaFromParent} |`
-    ),
+    '| Entry ID | Round | Parent | Route | Outcome | Verdict | Decision | Delta | Rationale | Atomic Change | Data Version | Cost |',
+    '| :--- | :---: | :--- | :--- | :--- | :---: | :---: | :---: | :--- | :--- | :--- | :--- |',
+    ...entries.map((e) => {
+      const parentCell = e.parentId ? `\`${sanitizeMdCell(e.parentId)}\`` : '-';
+      const rationaleCell = sanitizeMdCell(e.rationaleFromPrev, '-');
+      const changeCell = sanitizeMdCell(e.atomicChange || e.hypothesis, '-');
+      const dataVerCell = sanitizeMdCell(e.dataProvenance?.dataVersion, '-');
+      const costCell = formatCostCell(e.roundCost);
+      return `| \`${e.entryId}\` | ${e.round} | ${parentCell} | \`${e.routeId}\` | \`${e.outcomeType}\` | \`${e.reviewVerdict}\` | \`${e.evolveDecision}\` | ${e.deltaFromParent} | ${rationaleCell} | ${changeCell} | ${dataVerCell} | ${costCell} |`;
+    }),
   ];
+  const dataSelections = entries.filter((e) => e.dataProvenance?.selectionRationale);
+  if (dataSelections.length > 0) {
+    mdLines.push(
+      '',
+      '## Data & Feature Selection Provenance',
+      ...dataSelections.map(
+        (e) =>
+          `- \`${e.entryId}\` (\`${sanitizeMdCell(e.dataProvenance?.dataVersion, 'unspecified')}\`): ${sanitizeMdCell(e.dataProvenance.selectionRationale)}`
+      )
+    );
+  }
   if (prunedDeadEnds.length > 0) {
     mdLines.push('', '## Pruned Dead-Ends (Do Not Repeat)', ...prunedDeadEnds.map((d) => `- \`${d.entryId}\`: ${d.hypothesis} (${d.outcomeType})`));
   }
@@ -970,8 +1278,9 @@ if (isMain) {
         maxWallMinutes: flags['max-wall-minutes'] ?? 240,
         maxApiUsd: flags['max-api-usd'] ?? 20,
         maxTokens: flags['max-tokens'] ?? 2000000,
+        maxActiveSlots: flags['max-active-slots'] ?? 2,
         minSignificantDelta: flags['min-delta'] ?? 0.005,
-        diminishingReturnsLimit: flags['diminishing-limit'] ?? 2,
+        diminishingReturnsLimit: flags['diminishing-limit'] ?? 3,
         overwrite: Boolean(flags.force),
       });
       console.log(asJson ? JSON.stringify(res, null, 2) : `LEDGER_INIT: ${res.budgetPath}`);
@@ -1011,9 +1320,30 @@ if (isMain) {
         round: flags.round ?? 1,
         route: flags.route || 'main',
         fingerprint: flags.fingerprint || '',
+        priority: flags.priority ?? 0,
+        slotCost: flags['slot-cost'] ?? 1,
       });
       console.log(asJson ? JSON.stringify(res, null, 2) : res.statusLine + (res.reason ? ` (${res.reason})` : ''));
       process.exit(res.ok ? 0 : 3);
+    } else if (cmd === 'slot-release') {
+      const res = releaseSlot({
+        cwd,
+        round: flags.round ?? 1,
+        route: flags.route || 'main',
+        promoteNext: Boolean(flags['promote-next']),
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `SLOT_RELEASED: ${res.key} (released=${res.released}, nextReady=${res.nextReady ? res.nextReady.key : 'none'})`
+      );
+    } else if (cmd === 'queue-status') {
+      const res = getQueueStatus({ cwd });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `QUEUE_STATUS: active=${res.activeSlotsUsed}/${res.maxActiveSlots === 0 ? 'unlimited' : res.maxActiveSlots}, queued=${res.queueLength}, nextReady=${res.nextReady ? res.nextReady.key : 'none'}`
+      );
     } else if (cmd === 'ledger' && sub === 'append') {
       const res = appendLedgerEntry({
         cwd,
@@ -1021,9 +1351,17 @@ if (isMain) {
         round: flags.round ?? 1,
         parentId: flags.parent ?? null,
         routeId: flags.route || 'main',
-        csDomain: flags.domain || 'ai-ml',
+        csDomain: flags.domain || 'general-cs',
         hypothesis: flags.hypothesis || '',
+        rationale: flags.rationale || '',
         atomicChange: flags.change || '',
+        dataVersion: flags['data-version'] || '',
+        selectionRationale: flags['selection-rationale'] || '',
+        cost: flags.cost ?? null,
+        costGpuHours: flags['cost-gpu-hours'],
+        costWallMinutes: flags['cost-wall-minutes'],
+        costApiUsd: flags['cost-api-usd'],
+        costTokens: flags['cost-tokens'],
         configFingerprint: flags.fingerprint || '',
         smokePassed: flags['smoke-passed'] ?? true,
         metrics: flags.metrics || '{}',
@@ -1072,7 +1410,7 @@ if (isMain) {
       console.log(asJson ? JSON.stringify(res, null, 2) : `CACHE_FAILURE_ACTION: ${res.action}`);
     } else {
       console.log(
-        'Commands: init | budget <status|consume> | smoke-gate | schedule-approve | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
+        'Commands: init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
       );
       process.exit(cmd ? 2 : 0);
     }

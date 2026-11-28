@@ -21,8 +21,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   FORBIDDEN_OBJECT_KEYS,
+  baseShardRole,
   detectSwarmWorkerRole,
   isPlainObject,
+  isReproducerRole,
+  isVerifierRole,
   ownershipFilePath,
   pluginRoot,
   pluginSlug,
@@ -540,6 +543,29 @@ function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function expectedSuffixesForWorkerRole(workerRole) {
+  const role = String(workerRole || '').toLowerCase();
+  const base = baseShardRole(role);
+  if (!role) return [];
+  if (isVerifierRole(role, base)) return ['reviewer', 'verifier'];
+  if (isReproducerRole(role, base)) return ['reproducer'];
+  if (base === 'res-lead') return ['lead', 'planner'];
+  if (base === 'lead-planner' || base.endsWith('-planner') || base === 'planner') return ['planner', 'lead'];
+  if (base === 'res-librarian') return ['librarian'];
+  if (base === 'res-methodologist') return ['methodologist'];
+  if (base === 'res-specialist') return ['specialist'];
+  if (base === 'producer' || base.endsWith('-producer')) return ['producer'];
+  if (base === 'res-synthesizer') return ['synthesizer'];
+  if (base === 'res-evolver') return ['evolver'];
+  if (base === 'res-scheduler') return ['scheduler'];
+  if (base === 'fw-architect') return ['arch'];
+  if (base === 'fw-developer') return ['dev'];
+  if (base === 'fw-integrator') return ['integrator'];
+  if (base === 'role-foundry') return ['foundry'];
+  if (base.startsWith('ext-')) return [base];
+  return [];
+}
+
 export function evaluateStopContract(payload) {
   if (
     payload?.continuationActive === true ||
@@ -597,8 +623,7 @@ export function evaluateStopContract(payload) {
 
   // 1. Scan full session history for THIS plugin's built-in or dynamic `ext-*` role skill,
   //    mid-session Coordinator markers, + latest wakeup boundary
-  let loadedSkill = null;
-  let loadedRoleSuffix = null;
+  const loadedSkillHistory = [];
   let lastWakeIdx = -1;
   let isCoordinator = false;
 
@@ -636,13 +661,17 @@ export function evaluateStopContract(payload) {
           }
           const m = skillPathRe.exec(p);
           if (m) {
-            loadedSkill = m[1].toLowerCase();
-            loadedRoleSuffix = m[2].toLowerCase();
+            loadedSkillHistory.push({
+              skill: m[1].toLowerCase(),
+              suffix: m[2].toLowerCase(),
+            });
           } else {
             const cm = customExtSkillRe.exec(p);
             if (cm) {
-              loadedSkill = cm[1].toLowerCase();
-              loadedRoleSuffix = cm[1].toLowerCase();
+              loadedSkillHistory.push({
+                skill: cm[1].toLowerCase(),
+                suffix: cm[1].toLowerCase(),
+              });
             }
           }
         }
@@ -654,6 +683,24 @@ export function evaluateStopContract(payload) {
     return {};
   }
 
+  // Prefer the skill matching the worker's own roster identity when multiple skills were inspected
+  const workerBaseRole = baseShardRole(workerRole);
+  const expectedSuffixes = expectedSuffixesForWorkerRole(workerRole);
+  let loadedSkill = null;
+  let loadedRoleSuffix = null;
+
+  for (const item of loadedSkillHistory) {
+    if (expectedSuffixes.includes(item.suffix)) {
+      loadedSkill = item.skill;
+      loadedRoleSuffix = item.suffix;
+    }
+  }
+  if (!loadedSkill && loadedSkillHistory.length > 0) {
+    const latest = loadedSkillHistory[loadedSkillHistory.length - 1];
+    loadedSkill = latest.skill;
+    loadedRoleSuffix = latest.suffix;
+  }
+
   // (c) Confirm session belongs to THIS plugin before enforcing role delivery contracts
   const belongsToPlugin =
     transcriptMatchesThisPlugin(rawTranscript, slug) || Boolean(loadedSkill && loadedRoleSuffix);
@@ -661,8 +708,31 @@ export function evaluateStopContract(payload) {
     return {};
   }
 
+  // Zero-Trust Anti-Self-Review & Anti-Impersonation Guard:
+  // Non-verifier workers can NEVER pass Stop Gate using reviewer/verifier contracts,
+  // and non-reproducer workers can NEVER pass Stop Gate using reproducer contracts.
+  const impersonatingVerifier =
+    (loadedRoleSuffix === 'reviewer' || loadedRoleSuffix === 'verifier') &&
+    !isVerifierRole(workerRole, workerBaseRole);
+  const impersonatingReproducer =
+    loadedRoleSuffix === 'reproducer' && !isReproducerRole(workerRole, workerBaseRole);
+
   let contract = null;
-  if (loadedRoleSuffix.startsWith('ext-')) {
+  if (impersonatingVerifier || impersonatingReproducer) {
+    const ownPrimarySuffix = expectedSuffixes[0] || '';
+    const ownSkillHint = ownPrimarySuffix.startsWith('ext-')
+      ? `.${slug}/custom-skills/${ownPrimarySuffix}/SKILL.md`
+      : ownPrimarySuffix
+        ? `${slug}-${ownPrimarySuffix}`
+        : `your assigned role skill`;
+    contract = {
+      check: () => ({
+        ok: false,
+        detail: `Zero-Trust Anti-Self-Review Guard: worker "@${workerRole}" cannot impersonate or satisfy Stop Gate via "${loadedSkill}". Load "${ownSkillHint}" and fulfill your own role's delivery contract instead of self-issuing review/repro verdicts`,
+      }),
+      missingReason: (skillName, detail) => `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail}`,
+    };
+  } else if (loadedRoleSuffix.startsWith('ext-')) {
     contract = buildExtRoleContract(loadedRoleSuffix);
   } else if (Object.hasOwn(ROLE_CONTRACTS, loadedRoleSuffix)) {
     contract = ROLE_CONTRACTS[loadedRoleSuffix];

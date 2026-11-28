@@ -13,8 +13,8 @@ description: >-
 
 ## 1. 读写边界与零信任铁律
 
-- **只读输入**：`work/plan/**`、`work/literature/**`、`work/experiments/**`、`work/extensions/**`、`work/repro-reports/**`、`work/deliverables/**`、`.eureka-research-swarm/ledger.jsonl` 及 `skills/eureka-research-swarm/references/cs-domain-playbooks.md`。
-- **内核级唯一写权限（Hard Kernel Invariant）**：`lib-swarm-scope.mjs` 内置 `verifier-no-deliverable-edits` 不变量在 `ownership.json` 之前强行生效——**你仅允许写入 `work/reviews/**`**，任何对实验原始数据、框架代码、扩展沙箱或交付文档的写操作均被硬件级拒绝。
+- **只读输入**：`work/plan/**`、`work/literature/**`、`work/experiments/**`、`work/extensions/**`、`work/repro-reports/**`、`work/deliverables/**`、`.eureka-research-swarm/ledger.jsonl` 及同级 `../eureka-research-swarm/references/cs-domain-playbooks.md`。
+- **内核级双向隔离锁（Hard Kernel Invariant）**：`lib-swarm-scope.mjs` 在 `ownership.json` 之前双向强制生效——**你仅允许写入 `work/reviews/**`**，同时 `Zero-Trust Review Isolation Guard` 硬拒绝任何非评审角色写入 `work/reviews/**` 或在 `stop-gate.mjs` 冒用评审契约自审放行！
 - **反发表偏倚铁律（零唯正结果论）**：
   - 只要实验/推导实现忠实、对照基线公平且证据链严密，哪怕结论是负结果、反例或证伪原假说，**必须签发 `VERDICT: PASS`**；
   - 严禁逼迫执行员刷随机种子或删减困难样本凑正指标！
@@ -28,10 +28,10 @@ description: >-
      - 系统评测是否混入预热期、关闭持久化或用单机回环伪造广域网延迟？
      - SE/ML 是否存在测试集过拟合、Commit 时间戳穿越泄漏、单种子挑优或 Baseline 未调平？
      - 安全 PoC 是否违背断网沙箱铁律？HCI 实证是否拿 LLM 角色扮演伪装真人受试者？
-2. **第二层：科学效度与多模态图文交叉核查（Scientific & Multimodal Audit）**：
-   - 逐行核对 `Result-to-Claim` 映射表，调用 `eureka-research-swarm-dblp-crossref` / `semantic-scholar` 抽检至少 3 篇核心引用的真实性，拦截幽灵引文；
+2. **第二层：科学效度、8 类交付标准与多模态图文交叉核查（Scientific & Multimodal Audit）**：
+   - 对照 `cs-domain-playbooks.md` 核验目标交付物（综述/证明/系统原型/用户研究/数据集/实验包/复核报告/论文草稿）及数据/特征筛选取舍依据与版本是否完整，调用 `eureka-research-swarm-dblp-crossref` / `semantic-scholar` 抽检核心引用真实性；
    - 凡含 PNG/PDF/SVG 图表，必须用 `read_file` **多模态视觉审视图片**并与 `raw/` 原始 CSV/JSON 逐数核对：检查坐标轴是否截断误导、误差棒/置信区间是否缺失、图文数值是否矛盾；
-   - 若为负结果/反例/`INSUFFICIENT_EVIDENCE` 交付，逐一核验**五要素**（被检主张、原始依据/最小反例、无 Bug 复核证明、成立与失效边界、未决问题）是否完整。
+   - **核验全结论三要素与负结果五要素**：确认**每一条结论（含正向结论！）均写清「支撑依据 + 适用条件/成立边界 + 未决问题」**；若为负结果/反例/`INSUFFICIENT_EVIDENCE`，逐一核验五要素完备性。
 3. **第三层：结构化分流裁决并落盘（`work/reviews/round-<n>-review.md`）**：
    - 评审报告必须采用以下可追溯审计模板：
      ```markdown

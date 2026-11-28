@@ -1,7 +1,7 @@
 {
   "name": "eureka-research-swarm",
   "displayName": "Eureka Research Swarm",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Autonomous multi-agent /swarm plugin for full-spectrum Computer Science research (Theory & Algorithms, Systems & Networking, SE & PL, AI/ML, Security & Privacy, HCI & Empirical CS) on Google Antigravity 2.0, with 13+1 zero-trust roles, dynamic role-foundry, cross-round evolution ledger, and first-class negative/counterexample deliverables.",
   "logo": "assets/logo.svg",
   "author": {
