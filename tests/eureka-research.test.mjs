@@ -1820,3 +1820,175 @@ test('T33. [Security · ISSUE-003 & MEDIUM-4] swarm-lock-cli cleanup-session, un
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('T34. [Live Dogfood Regression] Stop gate exempts ordinary developer chats and mid-session /swarm coordinators while still blocking real workers missing VERDICT', () => {
+  const tmp = makeTmpDir('eureka-t34-dogfood-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  const reviewerSkillPath = path.join(PLUGIN_DIR, 'skills', `${SLUG}-reviewer`, 'SKILL.md');
+  const verifierSkillPath = path.join(PLUGIN_DIR, 'skills', `${SLUG}-verifier`, 'SKILL.md');
+  const orchSkillPath = path.join(PLUGIN_DIR, 'skills', SLUG, 'SKILL.md');
+  const nativeSwarmSkillPath = 'C:\\Users\\dev\\.gemini\\antigravity\\builtin\\skills\\native_swarm\\SKILL.md';
+
+  try {
+    // 1. Ordinary developer chat ("先读一下当前的项目") inspecting role SKILL.md files -> NEVER blocked
+    const devChatTx = path.join(tmp, 'dev-chat.jsonl');
+    fs.writeFileSync(
+      devChatTx,
+      [
+        JSON.stringify({ type: 'USER_INPUT', content: '先读一下当前的项目' }),
+        JSON.stringify({
+          type: 'TOOL_CALL',
+          tool_calls: [
+            { name: 'read_file', args: { Path: reviewerSkillPath } },
+            { name: 'read_file', args: { Path: verifierSkillPath } },
+          ],
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          content: '我已经读完当前项目：这是一个面向计算机科学全领域的全自动科研 Swarm 插件，包含 13+1 岗位技能。',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const devChatRes = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't34-dev-chat',
+        transcriptPath: devChatTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.deepEqual(devChatRes, {});
+
+    // 2a. Mid-session `/swarm` coordinator (>24KB into chat, after inspecting role SKILL.md, loads orchestrator SKILL.md) -> NEVER blocked
+    const padding28k = 'x'.repeat(28000);
+    const midCoordOrchTx = path.join(tmp, 'mid-coord-orch.jsonl');
+    fs.writeFileSync(
+      midCoordOrchTx,
+      [
+        // Even if step 0 happened to start with an @mention example before >24KB of history, step-level coordinator markers win
+        JSON.stringify({ type: 'USER_INPUT', content: `@res-reviewer [swarm:${SLUG}] draft note ${padding28k}` }),
+        JSON.stringify({
+          type: 'TOOL_CALL',
+          tool_calls: [{ name: 'read_file', args: { Path: verifierSkillPath } }],
+        }),
+        JSON.stringify({
+          type: 'TOOL_CALL',
+          tool_calls: [{ name: 'read_file', args: { Path: orchSkillPath } }],
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          content: '已作为科研总控完成编排规划，等待首轮 Worker 汇报。',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    assert.deepEqual(
+      runHook(
+        STOP_HOOK,
+        {
+          conversationId: 't34-mid-coord-orch',
+          transcriptPath: midCoordOrchTx,
+          cwd: tmp,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          continuationActive: false,
+        },
+        { PLUGIN_DATA: stateDir }
+      ),
+      {}
+    );
+
+    // 2b. Mid-session `/swarm` coordinator (>24KB into chat, loads native_swarm/SKILL.md and/or calls swarm{action:"title"}) -> NEVER blocked
+    for (const [id, coordStep] of [
+      [
+        't34-mid-coord-native',
+        { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: nativeSwarmSkillPath } }] },
+      ],
+      [
+        't34-mid-coord-title',
+        { type: 'TOOL_CALL', tool_calls: [{ name: 'swarm', args: { action: 'title', title: 'CS Research Verification' } }] },
+      ],
+    ]) {
+      const txPath = path.join(tmp, `${id}.jsonl`);
+      fs.writeFileSync(
+        txPath,
+        [
+          JSON.stringify({ type: 'USER_INPUT', content: `@auditor [swarm:${SLUG}] sample ${padding28k}` }),
+          JSON.stringify({
+            type: 'TOOL_CALL',
+            tool_calls: [{ name: 'read_file', args: { Path: reviewerSkillPath } }],
+          }),
+          JSON.stringify(coordStep),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            content: 'Swarm 总控已就绪并完成标题设置。',
+          }),
+        ].join('\n') + '\n',
+        'utf8'
+      );
+      assert.deepEqual(
+        runHook(
+          STOP_HOOK,
+          {
+            conversationId: id,
+            transcriptPath: txPath,
+            cwd: tmp,
+            terminationReason: 'NO_TOOL_CALL',
+            fullyIdle: true,
+            continuationActive: false,
+          },
+          { PLUGIN_DATA: stateDir }
+        ),
+        {}
+      );
+    }
+
+    // 3. Genuine `@res-reviewer` and `@auditor` Swarm workers omitting VERDICT are STILL 100% blocked!
+    const realReviewerTx = writeWorkerTranscript(tmp, 'real-res-reviewer.jsonl', 'res-reviewer', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: reviewerSkillPath } }] },
+      { type: 'PLANNER_RESPONSE', content: '我已经检查完本轮实验报告，整体结论合理但忘了写状态码。' },
+    ]);
+    const blockedReviewer = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't34-real-reviewer',
+        transcriptPath: realReviewerTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(blockedReviewer.decision, 'continue');
+    assert.match(blockedReviewer.reason, /DELIVERY_CONTRACT_UNMET/);
+    assert.match(blockedReviewer.reason, /VERDICT/);
+
+    const realAuditorTx = writeWorkerTranscript(tmp, 'real-auditor.jsonl', 'auditor', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: verifierSkillPath } }] },
+      { type: 'PLANNER_RESPONSE', content: 'Audit finished without explicit verdict token.' },
+    ]);
+    const blockedAuditor = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't34-real-auditor',
+        transcriptPath: realAuditorTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(blockedAuditor.decision, 'continue');
+    assert.match(blockedAuditor.reason, /DELIVERY_CONTRACT_UNMET/);
+    assert.match(blockedAuditor.reason, /VERDICT/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

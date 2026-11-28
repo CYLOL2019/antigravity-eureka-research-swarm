@@ -12,11 +12,16 @@
  *   3. Inspects BOTH `PLANNER_RESPONSE` text AND `post_message` board arguments.
  *   4. Anti-hallucination filesystem checks verify physical artifacts exist and are non-empty on disk.
  *   5. Blocks AT MOST ONCE per `(lastWakeIdx, loadedSkill)` turn.
+ *   6. Coordinator & Developer Chat Immunity: strictly verifies the conversation is an active
+ *      `@<role>` Swarm worker belonging to THIS plugin and exempts initial/mid-session `/swarm`
+ *      coordinators (`swarm{action:"title"}`, `native_swarm/SKILL.md`, `skills/<slug>/SKILL.md`)
+ *      as well as ordinary developer chats that merely view role `SKILL.md` files in the repo.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   FORBIDDEN_OBJECT_KEYS,
+  detectSwarmWorkerRole,
   isPlainObject,
   ownershipFilePath,
   pluginRoot,
@@ -25,6 +30,7 @@ import {
   safeOwnGet,
   sanitizeId,
   stateRoot,
+  transcriptMatchesThisPlugin,
 } from './lib-swarm-scope.mjs';
 
 function hasNonEmptyFile(filePath) {
@@ -549,7 +555,17 @@ export function evaluateStopContract(payload) {
     return {};
   }
 
-  const rawLines = fs.readFileSync(transcriptPath, 'utf8').trim().split('\n').filter(Boolean);
+  // (a) Non-Worker / Developer Chat & Initial Coordinator Immunity:
+  // Ordinary user chats (e.g. inspecting repo SKILL.md files) and initial `/swarm` coordinators
+  // do not have an `@<role>` Swarm worker dispatch as their first input.
+  const roleLookupId = payload?.conversationId ? convId : transcriptPath;
+  const workerRole = detectSwarmWorkerRole(roleLookupId, transcriptPath);
+  if (!workerRole) {
+    return {};
+  }
+
+  const rawTranscript = fs.readFileSync(transcriptPath, 'utf8');
+  const rawLines = rawTranscript.trim().split('\n').filter(Boolean);
   const steps = [];
   for (const line of rawLines) {
     try {
@@ -561,31 +577,63 @@ export function evaluateStopContract(payload) {
   if (steps.length === 0) return {};
 
   const slug = pluginSlug();
-  const skillPathRe = new RegExp(`[/\\\\]skills[/\\\\](${escapeRegExp(slug)}-([a-z0-9-]+))[/\\\\]SKILL\\.md$`, 'i');
+  const escapedSlug = escapeRegExp(slug);
+  const skillPathRe = new RegExp(`[/\\\\]skills[/\\\\](${escapedSlug}-([a-z0-9-]+))[/\\\\]SKILL\\.md$`, 'i');
   const customExtSkillRe = new RegExp(
-    `\\.${escapeRegExp(slug)}[/\\\\]custom-skills[/\\\\](ext-[a-z0-9][a-z0-9-]{1,19})[/\\\\]SKILL\\.md$`,
+    `\\.${escapedSlug}[/\\\\]custom-skills[/\\\\](ext-[a-z0-9][a-z0-9-]{1,19})[/\\\\]SKILL\\.md$`,
     'i'
   );
+  const orchSkillPathRe = new RegExp(`[/\\\\]skills[/\\\\]${escapedSlug}[/\\\\]SKILL\\.md$`, 'i');
+  const nativeSwarmSkillRe = /[/\\]native_swarm[/\\]SKILL\.md$/i;
 
-  // 1. Scan full session history for THIS plugin's built-in or dynamic `ext-*` role skill + latest wakeup boundary
+  // Foreign Swarm Guard: never intercept workers explicitly belonging to another Swarm plugin
+  const firstInputStep = steps.find((s) => typeof s?.content === 'string' && s.content.trim());
+  if (firstInputStep) {
+    const swarmTagMatch = /\[swarm:([a-z0-9-]+)\]/i.exec(firstInputStep.content);
+    if (swarmTagMatch && swarmTagMatch[1].toLowerCase() !== slug.toLowerCase()) {
+      return {};
+    }
+  }
+
+  // 1. Scan full session history for THIS plugin's built-in or dynamic `ext-*` role skill,
+  //    mid-session Coordinator markers, + latest wakeup boundary
   let loadedSkill = null;
   let loadedRoleSuffix = null;
   let lastWakeIdx = -1;
+  let isCoordinator = false;
 
   for (let i = 0; i < steps.length; i++) {
     const st = steps[i];
     if (st.type === 'USER_INPUT' || st.type === 'SYSTEM_MESSAGE' || st.type === 'WAKEUP') {
       lastWakeIdx = i;
     }
+    if (
+      st.type === 'USER_INPUT' &&
+      typeof st.content === 'string' &&
+      /^\s*(?:<[^>]+>\s*)*\/swarm\b/i.test(st.content)
+    ) {
+      isCoordinator = true;
+    }
     if (Array.isArray(st.tool_calls)) {
       for (const tc of st.tool_calls) {
         const tName = tc?.name || '';
+        const action = tc?.args?.action || tc?.arguments?.action || '';
+        // (b) Mid-session Coordinator Immunity: `swarm{action:"title"}` is strictly coordinator-only
+        if (tName === 'swarm' && action === 'title') {
+          isCoordinator = true;
+        }
         // An earlier completed `swarm_wait` marks the end of the previous Swarm turn
         if (tName === 'swarm_wait' && i < steps.length - 1) {
           lastWakeIdx = Math.max(lastWakeIdx, i);
         }
         const p = tc?.args?.Path || tc?.arguments?.Path || '';
-        if (typeof p === 'string') {
+        if (typeof p === 'string' && p) {
+          if (
+            (tName === 'read_file' || tName === 'view_file' || !tName) &&
+            (nativeSwarmSkillRe.test(p) || orchSkillPathRe.test(p))
+          ) {
+            isCoordinator = true;
+          }
           const m = skillPathRe.exec(p);
           if (m) {
             loadedSkill = m[1].toLowerCase();
@@ -602,7 +650,14 @@ export function evaluateStopContract(payload) {
     }
   }
 
-  if (!loadedSkill || !loadedRoleSuffix) {
+  if (isCoordinator) {
+    return {};
+  }
+
+  // (c) Confirm session belongs to THIS plugin before enforcing role delivery contracts
+  const belongsToPlugin =
+    transcriptMatchesThisPlugin(rawTranscript, slug) || Boolean(loadedSkill && loadedRoleSuffix);
+  if (!belongsToPlugin || !loadedSkill || !loadedRoleSuffix) {
     return {};
   }
 
