@@ -31,6 +31,10 @@ function parseArgs(argv) {
 const EXCLUDE_TOP = new Set(['.git', 'node_modules']);
 const TEXT_EXT_RE = /\.(md|json|mjs|js|ps1|sh|yml|yaml|svg)$/i;
 
+function isReplacableTextFile(name) {
+  return TEXT_EXT_RE.test(name) || name === '.gitignore';
+}
+
 function copyTree(src, dst, isTop = true) {
   fs.mkdirSync(dst, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
@@ -48,7 +52,7 @@ function replaceInTree(dir, replacer, isTop = true) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       replaceInTree(full, replacer, false);
-    } else if (TEXT_EXT_RE.test(entry.name)) {
+    } else if (isReplacableTextFile(entry.name)) {
       const before = fs.readFileSync(full, 'utf8');
       const after = replacer(before, full);
       if (after !== before) fs.writeFileSync(full, after, 'utf8');
@@ -102,7 +106,7 @@ export function scaffoldSwarm({ sourceRoot, targetRoot, slug: rawSlug, title, do
     }
   }
 
-  // 2. Replace identifiers cleanly across template files (skipping scaffold.mjs itself)
+  // 2. Replace identifiers cleanly across template files (including .gitignore, skipping scaffold.mjs itself)
   const scaffoldSelf = path.join(resolvedTarget, 'scripts', 'scaffold.mjs');
   replaceInTree(resolvedTarget, (content, filePath) => {
     if (path.resolve(filePath) === path.resolve(scaffoldSelf)) return content;
@@ -112,6 +116,7 @@ export function scaffoldSwarm({ sourceRoot, targetRoot, slug: rawSlug, title, do
       .replaceAll('<REPLACE_WITH_YOUR_DOMAIN_KEYWORDS>', domainDesc)
       .replaceAll('antigravity-swarm-template', `antigravity-${slug}`)
       .replaceAll(`antigravity-${currentSlug}`, `antigravity-${slug}`)
+      .replaceAll(`.${currentSlug}/`, `.${slug}/`)
       .replaceAll(currentSlug, slug);
     if (author) {
       out = out.replaceAll('cxbrucewayen', author);

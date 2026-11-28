@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Antigravity `PreToolUse` hook (`write_file|edit_file`):
- * Enforces coexistence-safe Swarm file-ownership boundaries and session-scoped freeze
- * strictly for sessions belonging to THIS plugin.
+ * Enforces coexistence-safe Swarm file-ownership boundaries, Hard Kernel Invariants,
+ * raw experimental evidence immutability, and session-scoped freeze strictly for
+ * sessions belonging to THIS plugin.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -26,8 +27,17 @@ process.stdin.on('end', () => {
     const cwd = payload?.cwd || process.cwd();
     const conversationId = payload?.conversationId || '';
     const transcriptPath = payload?.transcriptPath || '';
+    const toolName = String(payload?.toolCall?.name || '');
+    const appendMode = Boolean(payload?.toolCall?.args?.Append);
 
-    const res = checkSwarmOwnership({ conversationId, transcriptPath, filePath, cwd });
+    const res = checkSwarmOwnership({
+      conversationId,
+      transcriptPath,
+      filePath,
+      cwd,
+      toolName,
+      appendMode,
+    });
     if (!res.allowed) {
       process.stdout.write(JSON.stringify({ decision: 'deny', reason: res.reason }) + '\n');
       return;

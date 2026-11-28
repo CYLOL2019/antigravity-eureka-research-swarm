@@ -316,9 +316,22 @@ test('7. Scaffold generator produces a valid, self-contained new domain Swarm pl
   assert.equal(res.validation.ok, true);
   assert.equal(res.slug, targetSlug);
   assert.equal(fs.existsSync(path.join(outDir, 'plugin', 'skills', targetSlug, 'SKILL.md')), true);
-  assert.equal(fs.existsSync(path.join(outDir, 'plugin', 'skills', `${targetSlug}-planner`, 'SKILL.md')), true);
-  assert.equal(fs.existsSync(path.join(outDir, 'plugin', 'skills', `${targetSlug}-producer`, 'SKILL.md')), true);
-  assert.equal(fs.existsSync(path.join(outDir, 'plugin', 'skills', `${targetSlug}-verifier`, 'SKILL.md')), true);
+
+  const srcSkillDirs = fs
+    .readdirSync(path.join(PLUGIN_DIR, 'skills'), { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name.startsWith(`${currentSlug}-`))
+    .map((d) => d.name.slice(currentSlug.length));
+  assert.ok(srcSkillDirs.length > 0, 'Expected at least one role skill directory in source plugin');
+  for (const suffix of srcSkillDirs) {
+    assert.equal(
+      fs.existsSync(path.join(outDir, 'plugin', 'skills', `${targetSlug}${suffix}`, 'SKILL.md')),
+      true,
+      `Missing renamed role skill ${targetSlug}${suffix}/SKILL.md`
+    );
+  }
+
+  const gitignoreText = fs.readFileSync(path.join(outDir, '.gitignore'), 'utf8');
+  assert.equal(gitignoreText.includes(`.${targetSlug}/`), true);
 
   const manifest = JSON.parse(fs.readFileSync(path.join(outDir, 'plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, targetSlug);

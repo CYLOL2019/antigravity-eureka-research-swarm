@@ -1,50 +1,114 @@
 /**
- * Coexistence-safe Swarm Scope, Role Detection & File-Ownership Engine for Antigravity Plugins.
+ * Coexistence-safe Swarm Scope, Role Detection & Zero-Trust File-Ownership Engine (v1.0).
  *
  * Key architectural guarantees (zero external dependencies, Node.js >= 20):
  *   1. Uses Antigravity's injected `PLUGIN_ROOT` and `PLUGIN_DATA` environment variables.
  *   2. Fast-path isolation: returns `{ allowed: true, skipped: true }` in ~1ms for any
  *      conversation or workspace not belonging to THIS plugin (never blocks other Swarms!).
  *   3. Automatic `@role` extraction from Antigravity's `transcriptPath` with native shard
- *      normalization (`producer-1` -> falls back to `producer` in ownership.json).
- *   4. Supports session-scoped freeze, explicit conversation locks, declarative project
- *      `.<plugin-slug>/ownership.json`, and domain-customizable Zero-Trust role invariants.
+ *      normalization (`res-specialist-2` -> `res-specialist`, `producer-1` -> `producer`).
+ *   4. Hard Kernel Invariants execute BEFORE `.eureka-research-swarm/ownership.json` so
+ *      misconfigured ownership manifests can never grant reviewers/reproducers write access
+ *      to deliverables or allow overwriting immutable raw experimental logs.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+function isVerifierRole(role, baseRole) {
+  return (
+    role === 'res-reviewer' ||
+    baseRole === 'res-reviewer' ||
+    role === 'auditor' ||
+    baseRole === 'auditor' ||
+    role === 'reviewer' ||
+    baseRole === 'reviewer' ||
+    role.endsWith('-reviewer') ||
+    role.endsWith('-auditor') ||
+    role.endsWith('-verifier') ||
+    baseRole.endsWith('-reviewer') ||
+    baseRole.endsWith('-auditor') ||
+    baseRole.endsWith('-verifier')
+  );
+}
+
+function isReproducerRole(role, baseRole) {
+  return (
+    role === 'fw-reproducer' ||
+    baseRole === 'fw-reproducer' ||
+    role.endsWith('-reproducer') ||
+    baseRole.endsWith('-reproducer')
+  );
+}
+
+function isPlannerOrLeadRole(role, baseRole) {
+  return (
+    role === 'res-lead' ||
+    baseRole === 'res-lead' ||
+    role === 'res-methodologist' ||
+    baseRole === 'res-methodologist' ||
+    role === 'res-scheduler' ||
+    baseRole === 'res-scheduler' ||
+    role === 'lead-planner' ||
+    baseRole === 'lead-planner' ||
+    role.endsWith('-planner') ||
+    baseRole.endsWith('-planner')
+  );
+}
+
 /**
- * Built-in Zero-Trust role invariants (ONLY enforced when THIS swarm plugin is active).
- * Customize these patterns when adapting this template to your own domain!
+ * Built-in Zero-Trust role invariants (enforced BEFORE ownership.json when THIS plugin is active).
  */
 export const BUILT_IN_INVARIANTS = [
   {
     name: 'verifier-no-deliverable-edits',
-    matchRole: (role, baseRole) =>
-      role === 'auditor' ||
-      baseRole === 'auditor' ||
-      role.endsWith('-auditor') ||
-      role.endsWith('-verifier') ||
-      baseRole.endsWith('-auditor') ||
-      baseRole.endsWith('-verifier'),
-    denyGlobs: ['work/drafts/**', 'work/deliverables/**'],
+    matchRole: isVerifierRole,
+    allowOnlyGlobs: ['work/reviews/**'],
+    denyGlobs: [
+      'work/deliverables/**',
+      'work/drafts/**',
+      'work/experiments/**',
+      'work/framework/**',
+      'work/extensions/**',
+      'work/plan/**',
+      'work/literature/**',
+      'work/repro-reports/**',
+    ],
     message: (role, filePath) =>
-      `Zero-Trust Verifier Guard: "@${role}" is an independent verifier and cannot edit "${filePath}". Report defects on the swarm board and @mention the owning producer.`,
+      `Zero-Trust Verifier Guard: "@${role}" is an independent verifier/reviewer and cannot edit "${filePath}". Write review reports under work/reviews/ only and @mention the owning worker on the swarm board.`,
   },
   {
-    name: 'planner-no-deliverable-edits',
-    matchRole: (role, baseRole) =>
-      role === 'lead-planner' ||
-      baseRole === 'lead-planner' ||
-      role.endsWith('-planner') ||
-      baseRole.endsWith('-planner'),
-    denyGlobs: ['work/deliverables/**'],
+    name: 'reproducer-cleanroom-isolation',
+    matchRole: isReproducerRole,
+    allowOnlyGlobs: ['work/repro-reports/**'],
+    denyGlobs: [
+      'work/framework/**',
+      'work/experiments/**',
+      'work/deliverables/**',
+      'work/drafts/**',
+      'work/extensions/**',
+      'work/reviews/**',
+      'work/plan/**',
+    ],
     message: (role, filePath) =>
-      `Zero-Trust Planner Guard: "@${role}" owns planning specs only and cannot edit final deliverable "${filePath}". Hand off to @producer on the swarm board.`,
+      `Zero-Trust Reproducer Guard: "@${role}" is a clean-room reproducer and cannot modify "${filePath}". Write reproduction reports under work/repro-reports/ only.`,
+  },
+  {
+    name: 'planner-lead-no-raw-or-deliverable-edits',
+    matchRole: isPlannerOrLeadRole,
+    denyGlobs: [
+      'work/experiments/**',
+      'work/deliverables/**',
+      'work/drafts/**',
+      'work/reviews/**',
+      'work/repro-reports/**',
+    ],
+    message: (role, filePath) =>
+      `Zero-Trust Planner/Lead Guard: "@${role}" cannot directly edit raw experiments or final deliverables ("${filePath}").`,
   },
 ];
 
+let cachedPluginSlugRoot = null;
 let cachedPluginSlug = null;
 
 export function pluginRoot() {
@@ -53,23 +117,47 @@ export function pluginRoot() {
 
 export function pluginSlug() {
   if (process.env.SWARM_PLUGIN_SLUG) return process.env.SWARM_PLUGIN_SLUG.trim();
-  if (cachedPluginSlug) return cachedPluginSlug;
+  const root = pluginRoot();
+  if (cachedPluginSlug && cachedPluginSlugRoot === root) return cachedPluginSlug;
   try {
-    const manifestPath = path.join(pluginRoot(), 'plugin.json');
+    const manifestPath = path.join(root, 'plugin.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     if (typeof manifest?.name === 'string' && manifest.name.trim()) {
+      cachedPluginSlugRoot = root;
       cachedPluginSlug = manifest.name.trim();
       return cachedPluginSlug;
     }
   } catch {
     /* fallback below */
   }
-  cachedPluginSlug = path.basename(pluginRoot()) || 'eureka-research-swarm';
+  cachedPluginSlugRoot = root;
+  cachedPluginSlug = path.basename(root) || 'eureka-research-swarm';
   return cachedPluginSlug;
 }
 
 export function homeDir() {
   return process.env.USERPROFILE || process.env.HOME || os.homedir();
+}
+
+/**
+ * Cross-platform atomic JSON writer (`tmp + rename` with copy+unlink fallback).
+ */
+export function atomicWriteJson(targetPath, data) {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  const serialized = JSON.stringify(data, null, 2) + '\n';
+  fs.writeFileSync(tmpPath, serialized, 'utf8');
+  try {
+    fs.renameSync(tmpPath, targetPath);
+  } catch {
+    fs.copyFileSync(tmpPath, targetPath);
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 /**
@@ -117,9 +205,11 @@ export function globToRegExp(globPattern, baseDir) {
   if (g.endsWith('/')) g += '**';
   const escaped = g
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\/\*\*\//g, '___GLOBSTAR_SLASH___')
     .replace(/\*\*/g, '___GLOBSTAR___')
     .replace(/\*/g, '[^/]*')
     .replace(/\?/g, '[^/]')
+    .replace(/___GLOBSTAR_SLASH___/g, '/(?:.+/)?')
     .replace(/___GLOBSTAR___/g, '.*');
   return new RegExp(`^${escaped}$`);
 }
@@ -143,7 +233,7 @@ function escapeRegExp(str) {
 
 /**
  * Checks whether a transcript explicitly belongs to THIS swarm plugin
- * (via `[swarm:<slug>]` brief marker or loading `skills/<slug>` / `skills/<slug>-*`).
+ * (via `[swarm:<slug>]` brief marker, built-in `skills/<slug>*`, or `.${slug}/custom-skills/ext-*`).
  */
 export function transcriptMatchesThisPlugin(head, slug = pluginSlug()) {
   if (!head) return false;
@@ -151,13 +241,13 @@ export function transcriptMatchesThisPlugin(head, slug = pluginSlug()) {
   const markerRe = new RegExp(`\\[swarm:${escaped}\\]`, 'i');
   if (markerRe.test(head)) return true;
   const skillRe = new RegExp(`[/\\\\]skills[/\\\\]${escaped}(?:-[a-z0-9-]+)?[/\\\\]SKILL\\.md`, 'i');
-  return skillRe.test(head);
+  if (skillRe.test(head)) return true;
+  const customSkillRe = new RegExp(`\\.${escaped}[/\\\\]custom-skills[/\\\\]ext-[a-z0-9-]+[/\\\\]SKILL\\.md`, 'i');
+  return customSkillRe.test(head);
 }
 
 /**
  * Checks whether a transcript belongs to the Swarm Coordinator rather than a spawned worker.
- * Coordinators either start from a `/swarm` user command, receive `# You are the swarm coordinator`,
- * or load the top-level orchestrator skill `skills/<slug>/SKILL.md` (no `-role` suffix).
  */
 export function isCoordinatorTranscript(head, slug = pluginSlug()) {
   if (!head) return false;
@@ -210,7 +300,7 @@ export function detectSwarmWorkerRole(conversationId, transcriptPath, preloadedH
     cache = {};
   }
 
-  // Coordinator safeguard always wins (even if an earlier partial step preceded reading SKILL.md)
+  // Coordinator safeguard always wins
   if (isCoordinatorTranscript(head, slug)) {
     if (cache[conversationId] !== null) {
       cache[conversationId] = null;
@@ -237,7 +327,9 @@ export function detectSwarmWorkerRole(conversationId, transcriptPath, preloadedH
   }
 
   let detected = null;
-  const m = /(?:^|\n)\s*(?:<[^>]+>\s*)*@([a-z0-9][a-z0-9_-]{1,23})\b/i.exec(firstContent);
+  const lineMention = /(?:^|\n)\s*(?:<[^>]+>\s*)*@([a-z0-9][a-z0-9_-]{1,23})\b/i.exec(firstContent);
+  const boardHeaderMention = /recorded on the board as #\d+ for @([a-z0-9][a-z0-9_-]{1,23})\b/i.exec(firstContent);
+  const m = lineMention || boardHeaderMention;
   if (m) {
     const candidate = m[1].toLowerCase();
     if (!['coordinator', 'all', 'narrator', 'monitor'].includes(candidate)) {
@@ -292,11 +384,96 @@ function applyRule(rule, workerLabel, normFile, rawPath, baseDir, slug) {
   return { allowed: true };
 }
 
+function enforceHardKernelInvariants({ role, baseRole, normFile, filePath, baseDir, slug, toolName, appendMode }) {
+  // 1. Role-specific allowOnly / deny invariants (Verifier, Reproducer, Lead/Planner)
+  for (const inv of BUILT_IN_INVARIANTS) {
+    if (!inv.matchRole(role, baseRole)) continue;
+    if (Array.isArray(inv.allowOnlyGlobs) && inv.allowOnlyGlobs.length > 0) {
+      const allowedByOnly = inv.allowOnlyGlobs.some((g) => globToRegExp(g, baseDir).test(normFile));
+      if (!allowedByOnly) {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] ${inv.message(role, filePath)}`,
+        };
+      }
+    }
+    if (Array.isArray(inv.denyGlobs) && inv.denyGlobs.length > 0) {
+      const hitDeny = inv.denyGlobs.some((g) => globToRegExp(g, baseDir).test(normFile));
+      if (hitDeny) {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] ${inv.message(role, filePath)}`,
+        };
+      }
+    }
+  }
+
+  // 2. Raw Experimental Evidence Immutability Guard (`work/experiments/**/raw/**`)
+  if (globToRegExp('work/experiments/**/raw/**', baseDir).test(normFile)) {
+    if (baseRole !== 'res-specialist') {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Raw experimental record "${filePath}" is immutable once written and restricted exclusively to "@res-specialist" (blocked "@${role}").`,
+      };
+    }
+    const normalizedTool = String(toolName || '').toLowerCase();
+    if (normalizedTool === 'edit_file') {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Raw experimental record "${filePath}" is immutable once written ("edit_file" is forbidden under raw/; create a new run file or use write_file with Append: true).`,
+      };
+    }
+    const resolvedTarget = path.resolve(baseDir, filePath);
+    if (fs.existsSync(resolvedTarget)) {
+      try {
+        const st = fs.statSync(resolvedTarget);
+        if (st.isFile() && st.size > 0 && !appendMode) {
+          return {
+            allowed: false,
+            reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Raw experimental record "${filePath}" is immutable once written (cannot overwrite existing non-empty raw log without Append: true).`,
+          };
+        }
+      } catch {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Unable to verify raw experimental record "${filePath}" (fail closed).`,
+        };
+      }
+    }
+  }
+
+  // 3. Dynamic Extension Role (`ext-*`) Mandatory Protected-Path Blacklist
+  if (role.startsWith('ext-') || baseRole.startsWith('ext-')) {
+    const extForbidden = [
+      `.${slug}/**`,
+      'work/reviews/**',
+      'work/repro-reports/**',
+      'work/experiments/**/raw/**',
+      'work/deliverables/**',
+    ];
+    if (extForbidden.some((g) => globToRegExp(g, baseDir).test(normFile))) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Zero-Trust Extension Guard: Dynamic role "@${role}" is unregistered in ownership.json or outside its sandbox ("${filePath}" is a protected kernel path).`,
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
  * Evaluates whether a `write_file` / `edit_file` target is allowed under THIS plugin's rules.
  * Strictly fast-path allows unrelated conversations so multiple Swarm plugins coexist safely.
  */
-export function checkSwarmOwnership({ conversationId, transcriptPath, filePath, cwd }) {
+export function checkSwarmOwnership({
+  conversationId,
+  transcriptPath,
+  filePath,
+  cwd,
+  toolName = '',
+  appendMode = false,
+}) {
   if (!filePath) return { allowed: true, skipped: true };
   const slug = pluginSlug();
   const baseDir = cwd || process.cwd();
@@ -355,7 +532,21 @@ export function checkSwarmOwnership({ conversationId, transcriptPath, filePath, 
   if (!role) return { allowed: true };
   const baseRole = baseShardRole(role);
 
-  // 4. Declarative project-level ownership matrix (`.<slug>/ownership.json`)
+  // 4. Hard Kernel Invariants BEFORE `ownership.json` (cannot be overridden by declarative config)
+  const hardViolation = enforceHardKernelInvariants({
+    role,
+    baseRole,
+    normFile,
+    filePath,
+    baseDir,
+    slug,
+    toolName,
+    appendMode,
+  });
+  if (hardViolation) return hardViolation;
+
+  // 5. Declarative project-level ownership matrix (`.<slug>/ownership.json`)
+  const isExtRole = role.startsWith('ext-') || baseRole.startsWith('ext-');
   if (hasOwnershipFile) {
     let map;
     try {
@@ -366,25 +557,24 @@ export function checkSwarmOwnership({ conversationId, transcriptPath, filePath, 
         reason: `[${slug}-lock] Corrupt ownership manifest ${repoOwnership} (fail closed).`,
       };
     }
-    const roleRule = map[role] || map[`@${role}`] || map[baseRole] || map[`@${baseRole}`];
+    const roleRule = map?.[role] || map?.[`@${role}`] || map?.[baseRole] || map?.[`@${baseRole}`];
     if (roleRule) {
+      if (isExtRole && (!Array.isArray(roleRule.allow) || roleRule.allow.length === 0)) {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] Zero-Trust Extension Guard: Dynamic role "@${role}" is unregistered in ownership.json or outside its sandbox (missing explicit allow list).`,
+        };
+      }
       return applyRule(roleRule, role, normFile, filePath, baseDir, slug);
     }
   }
 
-  // 5. Built-in Zero-Trust role invariants (ONLY when explicitly in THIS plugin's swarm)
-  if (inThisTranscript || hasOwnershipFile) {
-    for (const inv of BUILT_IN_INVARIANTS) {
-      if (inv.matchRole(role, baseRole)) {
-        const hit = inv.denyGlobs.some((g) => globToRegExp(g, baseDir).test(normFile));
-        if (hit) {
-          return {
-            allowed: false,
-            reason: `[${slug}-lock] ${inv.message(role, filePath)}`,
-          };
-        }
-      }
-    }
+  // 6. Dynamic `ext-*` roles MUST be registered in `ownership.json` (Fail-Closed)
+  if (isExtRole) {
+    return {
+      allowed: false,
+      reason: `[${slug}-lock] Zero-Trust Extension Guard: Dynamic role "@${role}" is unregistered in ownership.json or outside its sandbox. Ask @role-foundry to register it via forge-agent-cli.mjs.`,
+    };
   }
 
   return { allowed: true };

@@ -1,25 +1,37 @@
 #!/usr/bin/env node
 /**
- * Antigravity `Stop` hook -> Scoped Skill Delivery & Artifact Contract Gate (v0.2.0).
+ * Antigravity `Stop` hook -> Scoped Skill Delivery & Artifact Contract Gate (v1.0).
  *
  * Guarantees:
- *   1. Scoped strictly to THIS plugin's role skills (`<slug>-planner`, `<slug>-producer`, `<slug>-verifier`, etc.).
+ *   1. Scoped strictly to THIS plugin's 13 built-in CS research role skills, 3 legacy template
+ *      aliases (`planner`, `producer`, `verifier`), and dynamic `ext-<slug>` foundry skills
+ *      (`.<slug>/custom-skills/ext-<slug>/SKILL.md` or `skills/<slug>-ext-<slug>/SKILL.md`).
  *      Unrelated conversations and other Swarm plugins exit immediately with `{}`.
- *   2. Multi-turn safe: detects the worker's loaded `SKILL.md` across full session history (so Turn 2+ revise
- *      loops remain protected even when the worker does not re-read `SKILL.md`), while evaluating ONLY the
- *      current turn's outputs after the latest user input or `swarm_wait` wakeup.
+ *   2. Multi-turn safe: detects the worker's loaded `SKILL.md` across full session history,
+ *      while evaluating ONLY the current turn's outputs after the latest wakeup.
  *   3. Inspects BOTH `PLANNER_RESPONSE` text AND `post_message` board arguments.
- *   4. Anti-hallucination filesystem checks: when `payload.cwd` is provided, verifies that required artifacts
- *      (`.<slug>/ownership.json`, `work/plan/`, `work/drafts|deliverables/`, `work/reviews/`) actually exist on disk.
- *   5. Blocks AT MOST ONCE per turn (`continuationActive` check + per-wakeup turn key).
+ *   4. Anti-hallucination filesystem checks verify physical artifacts exist and are non-empty on disk.
+ *   5. Blocks AT MOST ONCE per `(lastWakeIdx, loadedSkill)` turn.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ownershipFilePath, pluginSlug, sanitizeId, stateRoot } from './lib-swarm-scope.mjs';
+import { ownershipFilePath, pluginRoot, pluginSlug, sanitizeId, stateRoot } from './lib-swarm-scope.mjs';
+
+function hasNonEmptyFile(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return false;
+  try {
+    const st = fs.statSync(filePath);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
 
 function hasNonEmptyFileIn(dirPath) {
   if (!dirPath || !fs.existsSync(dirPath)) return false;
   try {
+    const st = fs.statSync(dirPath);
+    if (st.isFile()) return st.size > 0;
     for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
       const full = path.join(dirPath, entry.name);
       if (entry.isDirectory()) {
@@ -34,11 +46,382 @@ function hasNonEmptyFileIn(dirPath) {
   return false;
 }
 
+function hasPluginExtSkill(slug) {
+  const skillsDir = path.join(pluginRoot(), 'skills');
+  if (!fs.existsSync(skillsDir)) return false;
+  try {
+    for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name.toLowerCase().startsWith(`${slug.toLowerCase()}-ext-`)) {
+        if (hasNonEmptyFile(path.join(skillsDir, entry.name, 'SKILL.md'))) return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function buildExtRoleContract(extRoleName) {
+  return {
+    check: (text, ctx) => {
+      const m = /EXT_DELIVERABLE_STATUS:\s*(READY_FOR_REVIEW|READY|REVISED|BLOCKED)/i.exec(text);
+      if (!m) {
+        return {
+          ok: false,
+          detail: `missing "EXT_DELIVERABLE_STATUS: READY_FOR_REVIEW" (or READY/REVISED/BLOCKED) for dynamic role "${extRoleName}"`,
+        };
+      }
+      if (m[1].toUpperCase() === 'BLOCKED') return { ok: true };
+      if (ctx.hasExplicitCwd) {
+        const defaultSandbox = path.join(ctx.cwd, 'work', 'extensions', extRoleName);
+        if (hasNonEmptyFileIn(defaultSandbox)) return { ok: true };
+
+        const ownPath = ownershipFilePath(ctx.cwd);
+        if (fs.existsSync(ownPath)) {
+          try {
+            const map = JSON.parse(fs.readFileSync(ownPath, 'utf8'));
+            const rule = map?.[extRoleName] || map?.[`@${extRoleName}`];
+            const firstAllow = Array.isArray(rule?.allow) && rule.allow.length > 0 ? String(rule.allow[0]) : '';
+            if (firstAllow) {
+              const stripped = firstAllow.replace(/(?:\/\*\*|\/\*|\*\*|\*)+$/, '');
+              if (stripped && hasNonEmptyFileIn(path.resolve(ctx.cwd, stripped))) {
+                return { ok: true };
+              }
+            }
+          } catch {
+            /* fall through to unmet */
+          }
+        }
+        return {
+          ok: false,
+          detail: `claimed EXT_DELIVERABLE_STATUS is ready, but no non-empty artifact file exists under "work/extensions/${extRoleName}/" on disk`,
+        };
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || `Before finishing, write your artifact under work/extensions/${extRoleName}/ and include "EXT_DELIVERABLE_STATUS: READY_FOR_REVIEW" (or REVISED/BLOCKED).`}`,
+  };
+}
+
 /**
  * Delivery contract checks keyed by role suffix (`<plugin-slug>-<suffix>`).
- * Each `check(text, ctx)` may return either a boolean or `{ ok: boolean, detail?: string }`.
+ * Covers all 13 Eureka CS research roles + 3 legacy template aliases (`planner`, `producer`, `verifier`).
  */
 export const ROLE_CONTRACTS = {
+  // --- 13 Built-in CS Research Roles ---
+  lead: {
+    check: (text, ctx) => {
+      const m = /(?:LEAD_STATUS|PLAN_STATUS):\s*(READY|CONCLUDE|NEEDS_INPUT)/i.exec(text);
+      if (!m) {
+        return { ok: false, detail: 'missing "LEAD_STATUS: READY" (or CONCLUDE / NEEDS_INPUT)' };
+      }
+      const status = m[1].toUpperCase();
+      if (status === 'NEEDS_INPUT') return { ok: true };
+      if (ctx.hasExplicitCwd) {
+        if (status === 'READY') {
+          const ownPath = ownershipFilePath(ctx.cwd);
+          if (!fs.existsSync(ownPath)) {
+            return {
+              ok: false,
+              detail: `claimed LEAD_STATUS: READY, but "${ownPath}" was not found on disk — write ownership.json before finishing`,
+            };
+          }
+          if (!hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'plan'))) {
+            return {
+              ok: false,
+              detail: 'claimed LEAD_STATUS: READY, but no non-empty planning file exists under "work/plan/" on disk',
+            };
+          }
+        } else if (status === 'CONCLUDE') {
+          const hasPlan = hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'plan'));
+          const hasLedger = fs.existsSync(path.join(ctx.cwd, `.${ctx.slug}`, 'ledger.jsonl'));
+          if (!hasPlan && !hasLedger) {
+            return {
+              ok: false,
+              detail: `claimed LEAD_STATUS: CONCLUDE, but neither "work/plan/" artifacts nor ".${ctx.slug}/ledger.jsonl" exist on disk`,
+            };
+          }
+        }
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write work/plan/ artifacts and ownership.json, and include "LEAD_STATUS: READY" (or CONCLUDE/NEEDS_INPUT).'}`,
+  },
+
+  librarian: {
+    check: (text, ctx) => {
+      const m = /LIT_STATUS:\s*(READY|BLOCKED)/i.exec(text);
+      if (!m) {
+        return { ok: false, detail: 'missing "LIT_STATUS: READY" (or BLOCKED)' };
+      }
+      if (m[1].toUpperCase() === 'BLOCKED') return { ok: true };
+      if (ctx.hasExplicitCwd && !hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'literature'))) {
+        return {
+          ok: false,
+          detail: 'claimed LIT_STATUS: READY, but no non-empty literature synthesis file exists under "work/literature/" on disk',
+        };
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write cited literature notes under work/literature/ and include "LIT_STATUS: READY" (or BLOCKED).'}`,
+  },
+
+  methodologist: {
+    check: (text, ctx) => {
+      const m = /METHOD_STATUS:\s*(READY|BLOCKED)/i.exec(text);
+      if (!m) {
+        return { ok: false, detail: 'missing "METHOD_STATUS: READY" (or BLOCKED)' };
+      }
+      if (m[1].toUpperCase() === 'BLOCKED') return { ok: true };
+      if (ctx.hasExplicitCwd && !hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'plan'))) {
+        return {
+          ok: false,
+          detail: 'claimed METHOD_STATUS: READY, but no non-empty methodology protocol exists under "work/plan/" on disk',
+        };
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write work/plan/method-protocol.md and include "METHOD_STATUS: READY" (or BLOCKED).'}`,
+  },
+
+  specialist: {
+    check: (text, ctx) => {
+      const m = /(?:EXPERIMENT_STATUS|DELIVERABLE_STATUS):\s*(READY_FOR_REVIEW|READY_FOR_AUDIT|REVISED|BLOCKED)/i.exec(text);
+      if (!m) {
+        return {
+          ok: false,
+          detail: 'missing "EXPERIMENT_STATUS: READY_FOR_REVIEW" (or REVISED/BLOCKED)',
+        };
+      }
+      if (m[1].toUpperCase() === 'BLOCKED') return { ok: true };
+      if (ctx.hasExplicitCwd) {
+        const hasArtifact =
+          hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'experiments')) ||
+          hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'deliverables'));
+        if (!hasArtifact) {
+          return {
+            ok: false,
+            detail: 'claimed EXPERIMENT_STATUS ready, but no non-empty artifact exists under "work/experiments/" or "work/deliverables/" on disk',
+          };
+        }
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write experimental artifacts under work/experiments/ and include "EXPERIMENT_STATUS: READY_FOR_REVIEW" (or REVISED/BLOCKED).'}`,
+  },
+
+  synthesizer: {
+    check: (text, ctx) => {
+      const m = /(?:SYNTHESIS_STATUS|DELIVERABLE_STATUS):\s*(READY_FOR_REVIEW|READY_FOR_AUDIT|REVISED|BLOCKED)/i.exec(text);
+      if (!m) {
+        return {
+          ok: false,
+          detail: 'missing "SYNTHESIS_STATUS: READY_FOR_REVIEW" (or REVISED/BLOCKED)',
+        };
+      }
+      if (m[1].toUpperCase() === 'BLOCKED') return { ok: true };
+      if (ctx.hasExplicitCwd) {
+        const hasOut =
+          hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'deliverables')) ||
+          hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'drafts'));
+        if (!hasOut) {
+          return {
+            ok: false,
+            detail: 'claimed SYNTHESIS_STATUS ready, but no non-empty deliverable exists under "work/deliverables/" or "work/drafts/" on disk',
+          };
+        }
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write synthesis deliverables under work/deliverables/ and include "SYNTHESIS_STATUS: READY_FOR_REVIEW" (or REVISED/BLOCKED).'}`,
+  },
+
+  reviewer: {
+    check: (text, ctx) => {
+      if (!/(?:RES_REVIEW_)?VERDICT:\s*(PASS|REVISE|NEEDS_MORE_EVIDENCE|REWORK_IMPL|DOWNGRADE_CLAIM)/i.test(text)) {
+        return {
+          ok: false,
+          detail: 'missing explicit "VERDICT: PASS" or "VERDICT: REVISE" (or NEEDS_MORE_EVIDENCE / REWORK_IMPL / DOWNGRADE_CLAIM)',
+        };
+      }
+      if (ctx.hasExplicitCwd && !hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'reviews'))) {
+        return {
+          ok: false,
+          detail: 'declared VERDICT in text, but no non-empty review report file exists under "work/reviews/" on disk',
+        };
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write your review report under work/reviews/ and include "VERDICT: PASS" or "VERDICT: REVISE".'}`,
+  },
+
+  evolver: {
+    check: (text, ctx) => {
+      if (!/(?:RES_)?EVOLVE_DECISION:\s*(KEEP|MODIFY|BRANCH|PRUNE|CONCLUDE)/i.test(text)) {
+        return {
+          ok: false,
+          detail: 'missing explicit "EVOLVE_DECISION: KEEP|MODIFY|BRANCH|PRUNE|CONCLUDE"',
+        };
+      }
+      if (ctx.hasExplicitCwd) {
+        const hasLedger = hasNonEmptyFile(path.join(ctx.cwd, `.${ctx.slug}`, 'ledger.jsonl'));
+        const hasEvoDoc = hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'plan', 'evolution'));
+        if (!hasLedger && !hasEvoDoc) {
+          return {
+            ok: false,
+            detail: `declared EVOLVE_DECISION, but neither ".${ctx.slug}/ledger.jsonl" nor "work/plan/evolution/" has non-empty content on disk`,
+          };
+        }
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, append to ledger.jsonl or work/plan/evolution/ and include "EVOLVE_DECISION: KEEP|MODIFY|BRANCH|PRUNE|CONCLUDE".'}`,
+  },
+
+  scheduler: {
+    check: (text, ctx) => {
+      const m = /SCHEDULE_STATUS:\s*(APPROVED|QUEUED|CACHE_HIT|BUDGET_EXHAUSTED|BLOCKED)/i.exec(text);
+      if (!m) {
+        return {
+          ok: false,
+          detail: 'missing "SCHEDULE_STATUS: APPROVED|QUEUED|CACHE_HIT|BUDGET_EXHAUSTED|BLOCKED"',
+        };
+      }
+      if (m[1].toUpperCase() === 'BLOCKED') return { ok: true };
+      if (ctx.hasExplicitCwd && !fs.existsSync(path.join(ctx.cwd, `.${ctx.slug}`, 'budget.json'))) {
+        return {
+          ok: false,
+          detail: `declared SCHEDULE_STATUS, but ".${ctx.slug}/budget.json" does not exist on disk`,
+        };
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, ensure budget.json exists via research-ledger-cli.mjs and include "SCHEDULE_STATUS: APPROVED|QUEUED|CACHE_HIT|BUDGET_EXHAUSTED".'}`,
+  },
+
+  arch: {
+    check: (text, ctx) => {
+      const m = /ARCH_STATUS:\s*(READY|BLOCKED)/i.exec(text);
+      if (!m) {
+        return { ok: false, detail: 'missing "ARCH_STATUS: READY" (or BLOCKED)' };
+      }
+      if (m[1].toUpperCase() === 'BLOCKED') return { ok: true };
+      if (ctx.hasExplicitCwd) {
+        const hasArch =
+          hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'plan', 'framework')) ||
+          hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'framework'));
+        if (!hasArch) {
+          return {
+            ok: false,
+            detail: 'claimed ARCH_STATUS: READY, but no non-empty interface/spec file exists under "work/plan/framework/" or "work/framework/" on disk',
+          };
+        }
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write framework specs/interfaces under work/plan/framework/ or work/framework/ and include "ARCH_STATUS: READY".'}`,
+  },
+
+  dev: {
+    check: (text, ctx) => {
+      const m = /DEV_STATUS:\s*(READY_FOR_INTEGRATION|REVISED|BLOCKED)/i.exec(text);
+      if (!m) {
+        return { ok: false, detail: 'missing "DEV_STATUS: READY_FOR_INTEGRATION" (or REVISED/BLOCKED)' };
+      }
+      if (m[1].toUpperCase() === 'BLOCKED') return { ok: true };
+      if (ctx.hasExplicitCwd && !hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'framework'))) {
+        return {
+          ok: false,
+          detail: 'claimed DEV_STATUS ready, but no non-empty module file exists under "work/framework/" on disk',
+        };
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write framework code under work/framework/ and include "DEV_STATUS: READY_FOR_INTEGRATION" (or REVISED/BLOCKED).'}`,
+  },
+
+  integrator: {
+    check: (text, ctx) => {
+      const m = /INTEGRATION_STATUS:\s*(PIPELINE_READY|REVISED|BLOCKED)/i.exec(text);
+      if (!m) {
+        return { ok: false, detail: 'missing "INTEGRATION_STATUS: PIPELINE_READY" (or REVISED/BLOCKED)' };
+      }
+      if (m[1].toUpperCase() === 'BLOCKED') return { ok: true };
+      if (ctx.hasExplicitCwd && !hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'framework'))) {
+        return {
+          ok: false,
+          detail: 'claimed INTEGRATION_STATUS ready, but no non-empty pipeline file exists under "work/framework/" on disk',
+        };
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, assemble the smoke pipeline under work/framework/ and include "INTEGRATION_STATUS: PIPELINE_READY" (or REVISED/BLOCKED).'}`,
+  },
+
+  reproducer: {
+    check: (text, ctx) => {
+      if (!/REPRO_VERDICT:\s*(REPRODUCIBLE|NON_REPRODUCIBLE)/i.test(text)) {
+        return {
+          ok: false,
+          detail: 'missing explicit "REPRO_VERDICT: REPRODUCIBLE" or "REPRO_VERDICT: NON_REPRODUCIBLE"',
+        };
+      }
+      if (ctx.hasExplicitCwd && !hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'repro-reports'))) {
+        return {
+          ok: false,
+          detail: 'declared REPRO_VERDICT in text, but no non-empty reproduction report exists under "work/repro-reports/" on disk',
+        };
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write your clean-room verification report under work/repro-reports/ and include "REPRO_VERDICT: REPRODUCIBLE" or "NON_REPRODUCIBLE".'}`,
+  },
+
+  foundry: {
+    check: (text, ctx) => {
+      const m = /FOUNDRY_STATUS:\s*(FORGED|REUSED_EXISTING|BLOCKED)/i.exec(text);
+      if (!m) {
+        return { ok: false, detail: 'missing "FOUNDRY_STATUS: FORGED|REUSED_EXISTING|BLOCKED"' };
+      }
+      const status = m[1].toUpperCase();
+      if (status === 'REUSED_EXISTING' || status === 'BLOCKED') return { ok: true };
+      if (ctx.hasExplicitCwd) {
+        const ownPath = ownershipFilePath(ctx.cwd);
+        if (!fs.existsSync(ownPath)) {
+          return {
+            ok: false,
+            detail: `claimed FOUNDRY_STATUS: FORGED, but "${ownPath}" was not found on disk — run forge-agent-cli.mjs to register ownership`,
+          };
+        }
+        const hasWorkspaceSkill = hasNonEmptyFileIn(path.join(ctx.cwd, `.${ctx.slug}`, 'custom-skills'));
+        const hasPkgSkill = hasPluginExtSkill(ctx.slug);
+        if (!hasWorkspaceSkill && !hasPkgSkill) {
+          return {
+            ok: false,
+            detail: `claimed FOUNDRY_STATUS: FORGED, but no forged SKILL.md was found under ".${ctx.slug}/custom-skills/" or plugin skills/`,
+          };
+        }
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, run forge-agent-cli.mjs and include "FOUNDRY_STATUS: FORGED" or "FOUNDRY_STATUS: REUSED_EXISTING".'}`,
+  },
+
+  // --- 3 Legacy v0.2.0 Aliases (100% Backward Compatible) ---
   planner: {
     check: (text, ctx) => {
       const m = /PLAN_STATUS:\s*(READY|NEEDS_INPUT)/i.exec(text);
@@ -69,6 +452,7 @@ export const ROLE_CONTRACTS = {
     missingReason: (skillName, detail) =>
       `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, include explicit "PLAN_STATUS: READY" (or NEEDS_INPUT) and write both work/plan/spec.md and ownership.json to disk.'}`,
   },
+
   producer: {
     check: (text, ctx) => {
       const m = /DELIVERABLE_STATUS:\s*(READY_FOR_AUDIT|REVISED|BLOCKED)/i.exec(text);
@@ -95,6 +479,7 @@ export const ROLE_CONTRACTS = {
     missingReason: (skillName, detail) =>
       `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write your deliverable file and include "DELIVERABLE_STATUS: READY_FOR_AUDIT" (or REVISED/BLOCKED).'}`,
   },
+
   verifier: {
     check: (text, ctx) => {
       if (!/VERDICT:\s*(PASS|REVISE)/i.test(text)) {
@@ -150,8 +535,12 @@ export function evaluateStopContract(payload) {
 
   const slug = pluginSlug();
   const skillPathRe = new RegExp(`[/\\\\]skills[/\\\\](${escapeRegExp(slug)}-([a-z0-9-]+))[/\\\\]SKILL\\.md$`, 'i');
+  const customExtSkillRe = new RegExp(
+    `\\.${escapeRegExp(slug)}[/\\\\]custom-skills[/\\\\](ext-[a-z0-9][a-z0-9-]{1,19})[/\\\\]SKILL\\.md$`,
+    'i'
+  );
 
-  // 1. Scan full session history for THIS plugin's role skill + find latest wakeup boundary
+  // 1. Scan full session history for THIS plugin's built-in or dynamic `ext-*` role skill + latest wakeup boundary
   let loadedSkill = null;
   let loadedRoleSuffix = null;
   let lastWakeIdx = -1;
@@ -174,13 +563,29 @@ export function evaluateStopContract(payload) {
           if (m) {
             loadedSkill = m[1].toLowerCase();
             loadedRoleSuffix = m[2].toLowerCase();
+          } else {
+            const cm = customExtSkillRe.exec(p);
+            if (cm) {
+              loadedSkill = cm[1].toLowerCase();
+              loadedRoleSuffix = cm[1].toLowerCase();
+            }
           }
         }
       }
     }
   }
 
-  if (!loadedSkill || !loadedRoleSuffix || !Object.hasOwn(ROLE_CONTRACTS, loadedRoleSuffix)) {
+  if (!loadedSkill || !loadedRoleSuffix) {
+    return {};
+  }
+
+  let contract = null;
+  if (loadedRoleSuffix.startsWith('ext-')) {
+    contract = buildExtRoleContract(loadedRoleSuffix);
+  } else if (Object.hasOwn(ROLE_CONTRACTS, loadedRoleSuffix)) {
+    contract = ROLE_CONTRACTS[loadedRoleSuffix];
+  }
+  if (!contract) {
     return {};
   }
 
@@ -244,7 +649,6 @@ export function evaluateStopContract(payload) {
     slug,
   };
 
-  const contract = ROLE_CONTRACTS[loadedRoleSuffix];
   const rawEval = contract.check(combined, ctx);
   const normalized = typeof rawEval === 'boolean' ? { ok: rawEval } : rawEval;
 

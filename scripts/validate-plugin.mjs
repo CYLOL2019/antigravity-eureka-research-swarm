@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Antigravity Swarm Plugin Spec & Coexistence Validator.
- * Verifies official Antigravity 2.0 plugin constraints + multi-swarm coexistence best practices.
+ * Antigravity Swarm Plugin Spec & Coexistence Validator (v1.0).
+ * Verifies official Antigravity 2.0 plugin constraints + multi-swarm coexistence & CS role skill invariants.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -22,6 +22,7 @@ const ALLOWED_PLUGIN_FIELDS = new Set([
 const GROUPED_HOOK_EVENTS = new Set(['PreToolUse', 'PostToolUse']);
 const FLAT_HOOK_EVENTS = new Set(['SessionStart', 'PreInvocation', 'PostInvocation', 'Stop']);
 const GSTACK_COLLISION_RE = /^(pm-|qa-|reviewer)/i;
+const RESERVED_SWARM_ROLE_RE = /^(coordinator|all|narrator|monitor)$/i;
 
 function parseArgs(argv) {
   const out = {};
@@ -47,6 +48,20 @@ function walkFiles(dir, acc = []) {
     else acc.push(full);
   }
   return acc;
+}
+
+function validateMcpManifestFile(mcpFilePath, label, pluginName, errors, warnings) {
+  if (!fs.existsSync(mcpFilePath)) return;
+  try {
+    const mcp = JSON.parse(fs.readFileSync(mcpFilePath, 'utf8'));
+    for (const srvName of Object.keys(mcp?.mcpServers || {})) {
+      if (pluginName && !srvName.startsWith(`${pluginName}-`)) {
+        warnings.push(`${label} server "${srvName}" should be prefixed with "${pluginName}-" (MCP server names are global).`);
+      }
+    }
+  } catch (err) {
+    errors.push(`Invalid JSON in ${label}: ${err.message}`);
+  }
 }
 
 export function validatePlugin(pluginDir) {
@@ -178,7 +193,7 @@ export function validatePlugin(pluginDir) {
     }
   }
 
-  // 4. Validate skills/*/SKILL.md
+  // 4. Validate skills/*/SKILL.md (frontmatter + role skill line-count health check)
   const skillsDir = path.join(root, 'skills');
   if (!fs.existsSync(skillsDir)) {
     errors.push('Missing skills/ directory.');
@@ -215,6 +230,16 @@ export function validatePlugin(pluginDir) {
       if (!descMatch) {
         errors.push(`skills/${dir.name}/SKILL.md frontmatter is missing "description".`);
       }
+
+      // Role skill line-count health check (excludes top-level orchestrator `skills/<pluginName>/SKILL.md`)
+      if (pluginName && dir.name.startsWith(`${pluginName}-`)) {
+        const lineCount = text.trimEnd().split(/\r?\n/).length;
+        if (lineCount < 30 || lineCount > 120) {
+          warnings.push(
+            `skills/${dir.name}/SKILL.md has ${lineCount} lines; keep role skills within 30..120 lines (target 60..95 lines).`
+          );
+        }
+      }
     }
 
     if (pluginName) {
@@ -232,20 +257,15 @@ export function validatePlugin(pluginDir) {
     }
   }
 
-  // 5. Validate mcp_config.json (if present)
-  const mcpPath = path.join(root, 'mcp_config.json');
-  if (fs.existsSync(mcpPath)) {
-    try {
-      const mcp = JSON.parse(fs.readFileSync(mcpPath, 'utf8'));
-      for (const srvName of Object.keys(mcp?.mcpServers || {})) {
-        if (pluginName && !srvName.startsWith(`${pluginName}-`)) {
-          warnings.push(`mcp_config.json server "${srvName}" should be prefixed with "${pluginName}-" (MCP server names are global).`);
-        }
-      }
-    } catch (err) {
-      errors.push(`Invalid JSON in mcp_config.json: ${err.message}`);
-    }
-  }
+  // 5. Validate mcp_config.json AND mcp_config.example.json (if present)
+  validateMcpManifestFile(path.join(root, 'mcp_config.json'), 'mcp_config.json', pluginName, errors, warnings);
+  validateMcpManifestFile(
+    path.join(root, 'mcp_config.example.json'),
+    'mcp_config.example.json',
+    pluginName,
+    errors,
+    warnings
+  );
 
   // 6. Check zero hardcoded personal paths inside plugin/
   const personalPathRe = /(?:C:\\\\Users\\\\[a-zA-Z0-9._-]+|C:\\Users\\[a-zA-Z0-9._-]+|\/Users\/[a-zA-Z0-9._-]+\/|\/home\/[a-zA-Z0-9._-]+\/)/;
@@ -257,7 +277,7 @@ export function validatePlugin(pluginDir) {
     }
   }
 
-  // 7. Check repo-level ownership example for gstack-swarm role collisions (advisory)
+  // 7. Check repo-level ownership example for gstack-swarm & native Swarm reserved role collisions
   const ownershipExample = path.resolve(root, '..', 'examples', 'swarm-ownership.example.json');
   if (fs.existsSync(ownershipExample)) {
     try {
@@ -266,7 +286,11 @@ export function validatePlugin(pluginDir) {
         const clean = roleName.replace(/^@/, '');
         if (GSTACK_COLLISION_RE.test(clean)) {
           warnings.push(
-            `Role "${clean}" in examples/swarm-ownership.example.json matches gstack-swarm's built-in role regex (pm-*/qa-*/reviewer*). Rename it (e.g. "${pluginName}-${clean}") to avoid cross-plugin collisions.`
+            `Role "${clean}" in examples/swarm-ownership.example.json matches gstack-swarm's built-in role regex (pm-*/qa-*/reviewer*). Rename it (e.g. "res-${clean}") to avoid cross-plugin collisions.`
+          );
+        } else if (RESERVED_SWARM_ROLE_RE.test(clean)) {
+          warnings.push(
+            `Role "${clean}" in examples/swarm-ownership.example.json collides with reserved Antigravity /swarm roster identifier (${clean}).`
           );
         }
       }

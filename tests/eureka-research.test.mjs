@@ -1,0 +1,1419 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { test } from 'node:test';
+import {
+  checkRoleReuse,
+  forgeAgent,
+  listForgedAgents,
+  validateExtRoleName,
+  validateForgedAgent,
+} from '../plugin/hooks/forge-agent-cli.mjs';
+import { atomicWriteJson, checkSwarmOwnership } from '../plugin/hooks/lib-swarm-scope.mjs';
+import {
+  appendLedgerEntry,
+  approveSchedule,
+  computeConfigFingerprint,
+  consumeBudget,
+  getBudgetStatus,
+  initResearchWorkspace,
+  lookupCache,
+  recordCacheFailure,
+  recordCacheSuccess,
+  recordSmokeGate,
+  summarizeLedger,
+} from '../plugin/hooks/research-ledger-cli.mjs';
+import { evaluateStopContract } from '../plugin/hooks/stop-gate.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..');
+const PLUGIN_DIR = path.join(REPO_ROOT, 'plugin');
+const SLUG = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8')).name;
+const PRE_TOOL_HOOK = path.join(PLUGIN_DIR, 'hooks', 'pre-tool-write.mjs');
+const STOP_HOOK = path.join(PLUGIN_DIR, 'hooks', 'stop-gate.mjs');
+const FORGE_CLI = path.join(PLUGIN_DIR, 'hooks', 'forge-agent-cli.mjs');
+const LEDGER_CLI = path.join(PLUGIN_DIR, 'hooks', 'research-ledger-cli.mjs');
+
+function makeTmpDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeWorkerTranscript(dir, filename, role, extraSteps = []) {
+  const file = path.join(dir, filename);
+  const lines = [
+    JSON.stringify({
+      type: 'USER_INPUT',
+      content: `@${role} [swarm:${SLUG}] Execute assigned CS research task.`,
+    }),
+    ...extraSteps.map((s) => JSON.stringify(s)),
+  ];
+  fs.writeFileSync(file, lines.join('\n') + '\n', 'utf8');
+  return file;
+}
+
+function runHook(scriptPath, stdinObj, envExtra = {}) {
+  const r = spawnSync(process.execPath, [scriptPath], {
+    input: JSON.stringify(stdinObj),
+    encoding: 'utf8',
+    env: { ...process.env, PLUGIN_ROOT: PLUGIN_DIR, ...envExtra },
+  });
+  assert.equal(r.status, 0, `Hook exited ${r.status}: ${r.stderr}`);
+  return JSON.parse((r.stdout || '{}').trim());
+}
+
+function runCli(scriptPath, args, envExtra = {}) {
+  return spawnSync(process.execPath, [scriptPath, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, PLUGIN_ROOT: PLUGIN_DIR, ...envExtra },
+  });
+}
+
+test('T14. Hard Kernel Invariants override misconfigured ownership.json for reviewers, reproducers, and leads', () => {
+  const tmp = makeTmpDir('eureka-t14-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    // Deliberately misconfigure ownership.json to grant overly broad `work/**` to restricted roles
+    atomicWriteJson(path.join(tmp, `.${SLUG}`, 'ownership.json'), {
+      'res-reviewer': { allow: ['work/**'] },
+      'fw-reproducer': { allow: ['work/**'] },
+      'res-lead': { allow: ['work/**'] },
+      'res-methodologist': { allow: ['work/**'] },
+      'res-scheduler': { allow: ['work/**'] },
+    });
+
+    const reviewerTx = writeWorkerTranscript(tmp, 'reviewer.jsonl', 'res-reviewer');
+    const reproTx = writeWorkerTranscript(tmp, 'repro.jsonl', 'fw-reproducer');
+    const leadTx = writeWorkerTranscript(tmp, 'lead.jsonl', 'res-lead');
+    const methodTx = writeWorkerTranscript(tmp, 'method.jsonl', 'res-methodologist');
+
+    // @res-reviewer blocked outside work/reviews/** despite ownership.json allowing work/**
+    const revBad1 = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't14-rev',
+        transcriptPath: reviewerTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'deliverables', 'paper.md') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(revBad1.decision, 'deny');
+    assert.match(revBad1.reason, /Zero-Trust Verifier Guard/);
+
+    const revBad2 = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't14-rev',
+        transcriptPath: reviewerTx,
+        cwd: tmp,
+        toolCall: { name: 'edit_file', args: { Path: path.join(tmp, 'work', 'experiments', 'runs', 'r1', 'analysis.md') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(revBad2.decision, 'deny');
+
+    const revGood = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't14-rev',
+        transcriptPath: reviewerTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'reviews', 'r1-audit.md') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(revGood.decision, 'allow');
+
+    // @fw-reproducer blocked outside work/repro-reports/**
+    const reproBad = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't14-repro',
+        transcriptPath: reproTx,
+        cwd: tmp,
+        toolCall: { name: 'edit_file', args: { Path: path.join(tmp, 'work', 'framework', 'runner.mjs') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(reproBad.decision, 'deny');
+    assert.match(reproBad.reason, /Zero-Trust Reproducer Guard/);
+
+    const reproGood = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't14-repro',
+        transcriptPath: reproTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'repro-reports', 'r1-repro.md') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(reproGood.decision, 'allow');
+
+    // @res-lead & @res-methodologist blocked from experiments/deliverables/reviews, allowed on plan/literature
+    for (const [id, tx] of [
+      ['t14-lead', leadTx],
+      ['t14-method', methodTx],
+    ]) {
+      const badExp = runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: id,
+          transcriptPath: tx,
+          cwd: tmp,
+          toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'experiments', 'r1', 'out.json') } },
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(badExp.decision, 'deny');
+      assert.match(badExp.reason, /Zero-Trust Planner\/Lead Guard/);
+
+      const badDeliv = runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: id,
+          transcriptPath: tx,
+          cwd: tmp,
+          toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'deliverables', 'final.md') } },
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(badDeliv.decision, 'deny');
+    }
+
+    const leadPlanOk = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't14-lead',
+        transcriptPath: leadTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'plan', 'problem-sheet.md') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(leadPlanOk.decision, 'allow');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T15. Raw experimental evidence immutability guard allows create/append by specialist and blocks overwrite/edit', () => {
+  const tmp = makeTmpDir('eureka-t15-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    const specTx = writeWorkerTranscript(tmp, 'spec1.jsonl', 'res-specialist-1');
+    const synthTx = writeWorkerTranscript(tmp, 'synth.jsonl', 'res-synthesizer');
+    const rawLog = path.join(tmp, 'work', 'experiments', 'runs', 'r1', 'raw', 'log.json');
+
+    // 1. Initial creation of non-existent raw log by @res-specialist-1 -> ALLOWED
+    const createRes = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't15-spec1',
+        transcriptPath: specTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: rawLog } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(createRes.decision, 'allow');
+
+    // Materialize non-empty raw log on disk
+    fs.mkdirSync(path.dirname(rawLog), { recursive: true });
+    fs.writeFileSync(rawLog, '{"step":1,"p99_us":310.4}\n', 'utf8');
+
+    // 2. Append: true on existing non-empty raw log -> ALLOWED
+    const appendRes = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't15-spec1',
+        transcriptPath: specTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: rawLog, Append: true } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(appendRes.decision, 'allow');
+
+    // 3. edit_file on raw log -> DENIED
+    const editRes = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't15-spec1',
+        transcriptPath: specTx,
+        cwd: tmp,
+        toolCall: { name: 'edit_file', args: { Path: rawLog } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(editRes.decision, 'deny');
+    assert.match(editRes.reason, /Zero-Trust Raw Evidence Guard/);
+
+    // 4. Overwrite without Append: true on existing non-empty raw log -> DENIED
+    const overwriteRes = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't15-spec1',
+        transcriptPath: specTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: rawLog, Overwrite: true } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(overwriteRes.decision, 'deny');
+    assert.match(overwriteRes.reason, /Zero-Trust Raw Evidence Guard/);
+
+    // 5. Non-specialist (@res-synthesizer) writing to raw/ -> DENIED even for a new file
+    const synthRaw = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't15-synth',
+        transcriptPath: synthTx,
+        cwd: tmp,
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(tmp, 'work', 'experiments', 'raw', 'tampered.json') },
+        },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(synthRaw.decision, 'deny');
+    assert.match(synthRaw.reason, /Zero-Trust Raw Evidence Guard/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T16. Sharded worker inheritance (`res-specialist-3`, `fw-developer-2`) and fail-closed unregistered `ext-*` guard', () => {
+  const tmp = makeTmpDir('eureka-t16-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  const prevData = process.env.PLUGIN_DATA;
+  process.env.PLUGIN_DATA = stateDir;
+  try {
+    atomicWriteJson(path.join(tmp, `.${SLUG}`, 'ownership.json'), {
+      'res-specialist': { allow: ['work/experiments/**'], deny: ['work/framework/**'] },
+      'fw-developer': { allow: ['work/framework/modules/**'], deny: ['work/experiments/**'] },
+    });
+
+    const spec3Tx = writeWorkerTranscript(tmp, 'spec3.jsonl', 'res-specialist-3');
+    const dev2Tx = writeWorkerTranscript(tmp, 'dev2.jsonl', 'fw-developer-2');
+    const rogueTx = writeWorkerTranscript(tmp, 'rogue.jsonl', 'ext-rogue');
+
+    assert.equal(
+      checkSwarmOwnership({
+        conversationId: 't16-s3',
+        transcriptPath: spec3Tx,
+        filePath: path.join(tmp, 'work', 'experiments', 'runs', 's3', 'analysis', 'table.md'),
+        cwd: tmp,
+      }).allowed,
+      true
+    );
+    assert.equal(
+      checkSwarmOwnership({
+        conversationId: 't16-s3',
+        transcriptPath: spec3Tx,
+        filePath: path.join(tmp, 'work', 'framework', 'modules', 'core.mjs'),
+        cwd: tmp,
+      }).allowed,
+      false
+    );
+
+    assert.equal(
+      checkSwarmOwnership({
+        conversationId: 't16-d2',
+        transcriptPath: dev2Tx,
+        filePath: path.join(tmp, 'work', 'framework', 'modules', 'adapter.mjs'),
+        cwd: tmp,
+      }).allowed,
+      true
+    );
+    assert.equal(
+      checkSwarmOwnership({
+        conversationId: 't16-d2',
+        transcriptPath: dev2Tx,
+        filePath: path.join(tmp, 'work', 'experiments', 'runs', 's3', 'analysis', 'table.md'),
+        cwd: tmp,
+      }).allowed,
+      false
+    );
+
+    // Unregistered @ext-rogue is denied everywhere (fail closed)
+    const rogueAttempt = checkSwarmOwnership({
+      conversationId: 't16-rogue',
+      transcriptPath: rogueTx,
+      filePath: path.join(tmp, 'work', 'extensions', 'ext-rogue', 'payload.md'),
+      cwd: tmp,
+    });
+    assert.equal(rogueAttempt.allowed, false);
+    assert.match(rogueAttempt.reason, /Zero-Trust Extension Guard/);
+  } finally {
+    if (prevData === undefined) delete process.env.PLUGIN_DATA;
+    else process.env.PLUGIN_DATA = prevData;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T17. All 13 built-in CS research roles enforce Stop gate status codes and physical artifact anti-hallucination checks', () => {
+  const cases = [
+    {
+      suffix: 'lead',
+      role: 'res-lead',
+      validText: 'LEAD_STATUS: READY — problem sheet & ownership locked.',
+      setupFiles: (cwd) => {
+        atomicWriteJson(path.join(cwd, `.${SLUG}`, 'ownership.json'), {});
+        fs.mkdirSync(path.join(cwd, 'work', 'plan'), { recursive: true });
+        fs.writeFileSync(path.join(cwd, 'work', 'plan', 'problem-sheet.md'), '# Problem\n');
+      },
+    },
+    {
+      suffix: 'librarian',
+      role: 'res-librarian',
+      validText: 'LIT_STATUS: READY — verified 12 primary arXiv sources.',
+      setupFiles: (cwd) => {
+        fs.mkdirSync(path.join(cwd, 'work', 'literature'), { recursive: true });
+        fs.writeFileSync(path.join(cwd, 'work', 'literature', 'matrix.md'), '# Citations\n');
+      },
+    },
+    {
+      suffix: 'methodologist',
+      role: 'res-methodologist',
+      validText: 'METHOD_STATUS: READY — baseline & ablation matrix frozen.',
+      setupFiles: (cwd) => {
+        fs.mkdirSync(path.join(cwd, 'work', 'plan'), { recursive: true });
+        fs.writeFileSync(path.join(cwd, 'work', 'plan', 'method-protocol.md'), '# Method\n');
+      },
+    },
+    {
+      suffix: 'specialist',
+      role: 'res-specialist-1',
+      validText: 'EXPERIMENT_STATUS: READY_FOR_REVIEW — YCSB benchmark finished.',
+      setupFiles: (cwd) => {
+        fs.mkdirSync(path.join(cwd, 'work', 'experiments', 'r1'), { recursive: true });
+        fs.writeFileSync(path.join(cwd, 'work', 'experiments', 'r1', 'metrics.json'), '{"p99":210}\n');
+      },
+    },
+    {
+      suffix: 'synthesizer',
+      role: 'res-synthesizer',
+      validText: 'SYNTHESIS_STATUS: READY_FOR_REVIEW — claim-evidence report complete.',
+      setupFiles: (cwd) => {
+        fs.mkdirSync(path.join(cwd, 'work', 'deliverables'), { recursive: true });
+        fs.writeFileSync(path.join(cwd, 'work', 'deliverables', 'report.md'), '# Report\n');
+      },
+    },
+    {
+      suffix: 'reviewer',
+      role: 'res-reviewer',
+      validText: 'VERDICT: NEEDS_MORE_EVIDENCE — run 3 additional random seeds.',
+      setupFiles: (cwd) => {
+        fs.mkdirSync(path.join(cwd, 'work', 'reviews'), { recursive: true });
+        fs.writeFileSync(path.join(cwd, 'work', 'reviews', 'r1-review.md'), '# Review\n');
+      },
+    },
+    {
+      suffix: 'evolver',
+      role: 'res-evolver',
+      validText: 'EVOLVE_DECISION: MODIFY — isolate lock contention bottleneck.',
+      setupFiles: (cwd) => {
+        fs.mkdirSync(path.join(cwd, `.${SLUG}`), { recursive: true });
+        fs.writeFileSync(path.join(cwd, `.${SLUG}`, 'ledger.jsonl'), '{"entryId":"R1"}\n');
+      },
+    },
+    {
+      suffix: 'scheduler',
+      role: 'res-scheduler',
+      validText: 'SCHEDULE_STATUS: APPROVED — smoke test verified.',
+      setupFiles: (cwd) => {
+        atomicWriteJson(path.join(cwd, `.${SLUG}`, 'budget.json'), { schemaVersion: 1 });
+      },
+    },
+    {
+      suffix: 'arch',
+      role: 'fw-architect',
+      validText: 'ARCH_STATUS: READY — runner plugin contract defined.',
+      setupFiles: (cwd) => {
+        fs.mkdirSync(path.join(cwd, 'work', 'plan', 'framework'), { recursive: true });
+        fs.writeFileSync(path.join(cwd, 'work', 'plan', 'framework', 'interfaces.md'), '# API\n');
+      },
+    },
+    {
+      suffix: 'dev',
+      role: 'fw-developer-1',
+      validText: 'DEV_STATUS: READY_FOR_INTEGRATION — dataset loader & unit tests green.',
+      setupFiles: (cwd) => {
+        fs.mkdirSync(path.join(cwd, 'work', 'framework', 'modules'), { recursive: true });
+        fs.writeFileSync(path.join(cwd, 'work', 'framework', 'modules', 'loader.mjs'), 'export const ok = true;\n');
+      },
+    },
+    {
+      suffix: 'integrator',
+      role: 'fw-integrator',
+      validText: 'INTEGRATION_STATUS: PIPELINE_READY — end-to-end smoke script verified.',
+      setupFiles: (cwd) => {
+        fs.mkdirSync(path.join(cwd, 'work', 'framework'), { recursive: true });
+        fs.writeFileSync(path.join(cwd, 'work', 'framework', 'smoke.mjs'), 'console.log("ok");\n');
+      },
+    },
+    {
+      suffix: 'reproducer',
+      role: 'fw-reproducer',
+      validText: 'REPRO_VERDICT: REPRODUCIBLE — clean-room metrics within 0.2% tolerance.',
+      setupFiles: (cwd) => {
+        fs.mkdirSync(path.join(cwd, 'work', 'repro-reports'), { recursive: true });
+        fs.writeFileSync(path.join(cwd, 'work', 'repro-reports', 'repro.md'), '# Repro\n');
+      },
+    },
+    {
+      suffix: 'foundry',
+      role: 'role-foundry',
+      validText: 'FOUNDRY_STATUS: FORGED — created ext-lean-prover.',
+      setupFiles: (cwd) => {
+        atomicWriteJson(path.join(cwd, `.${SLUG}`, 'ownership.json'), {});
+        const skDir = path.join(cwd, `.${SLUG}`, 'custom-skills', 'ext-lean-prover');
+        fs.mkdirSync(skDir, { recursive: true });
+        fs.writeFileSync(path.join(skDir, 'SKILL.md'), '---\nname: ext-lean-prover\ndescription: test\n---\n');
+      },
+    },
+  ];
+
+  const rootTmp = makeTmpDir('eureka-t17-');
+  const prevData = process.env.PLUGIN_DATA;
+  process.env.PLUGIN_DATA = path.join(rootTmp, 'plugin-data');
+  try {
+    for (const c of cases) {
+      const roleDir = path.join(rootTmp, c.suffix);
+      fs.mkdirSync(roleDir, { recursive: true });
+      const skillVirtualPath = `/plugins/${SLUG}/skills/${SLUG}-${c.suffix}/SKILL.md`;
+
+      // 1. Missing status code -> blocked
+      const missingTx = writeWorkerTranscript(roleDir, 'missing.jsonl', c.role, [
+        { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: skillVirtualPath } }] },
+        { type: 'PLANNER_RESPONSE', content: 'Finished my work without status tag.' },
+      ]);
+      const resMissing = evaluateStopContract({
+        conversationId: `t17-missing-${c.suffix}`,
+        transcriptPath: missingTx,
+        cwd: roleDir,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      });
+      assert.equal(resMissing.decision, 'continue', `Expected missing status block for role suffix "${c.suffix}"`);
+      assert.match(resMissing.reason, /DELIVERY_CONTRACT_UNMET/);
+
+      // 2. Status code present, but disk artifact missing -> blocked (anti-hallucination)
+      const hallucTx = writeWorkerTranscript(roleDir, 'halluc.jsonl', c.role, [
+        { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: skillVirtualPath } }] },
+        { type: 'PLANNER_RESPONSE', content: c.validText },
+      ]);
+      const resHalluc = evaluateStopContract({
+        conversationId: `t17-halluc-${c.suffix}`,
+        transcriptPath: hallucTx,
+        cwd: roleDir,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      });
+      assert.equal(resHalluc.decision, 'continue', `Expected hallucinated file block for role suffix "${c.suffix}"`);
+
+      // 3. Write real non-empty artifact on disk -> passes cleanly
+      c.setupFiles(roleDir);
+      const resValid = evaluateStopContract({
+        conversationId: `t17-valid-${c.suffix}`,
+        transcriptPath: hallucTx,
+        cwd: roleDir,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      });
+      assert.deepEqual(resValid, {}, `Expected valid contract pass for role suffix "${c.suffix}"`);
+    }
+  } finally {
+    if (prevData === undefined) delete process.env.PLUGIN_DATA;
+    else process.env.PLUGIN_DATA = prevData;
+    fs.rmSync(rootTmp, { recursive: true, force: true });
+  }
+});
+
+test('T18. Dynamic forged role loading `.eureka-research-swarm/custom-skills/ext-<slug>/SKILL.md` enforces Stop gate', () => {
+  const tmp = makeTmpDir('eureka-t18-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    const customSkillPath = path.join(tmp, `.${SLUG}`, 'custom-skills', 'ext-lean-prover', 'SKILL.md');
+    fs.mkdirSync(path.dirname(customSkillPath), { recursive: true });
+    fs.writeFileSync(customSkillPath, '---\nname: ext-lean-prover\ndescription: Lean4\n---\n', 'utf8');
+
+    // 1. Missing EXT_DELIVERABLE_STATUS -> blocked once with ext-lean-prover skill name
+    const txNoStatus = writeWorkerTranscript(tmp, 'ext-nostatus.jsonl', 'ext-lean-prover', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: customSkillPath } }] },
+      { type: 'PLANNER_RESPONSE', content: 'Proved lemma 1.' },
+    ]);
+    const blockNoStatus = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't18-nostatus',
+        transcriptPath: txNoStatus,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(blockNoStatus.decision, 'continue');
+    assert.match(blockNoStatus.reason, /DELIVERY_CONTRACT_UNMET \(ext-lean-prover\)/);
+
+    // 2. Status present in post_message, but work/extensions/ext-lean-prover/ is empty -> blocked once
+    const txEmptyDir = writeWorkerTranscript(tmp, 'ext-emptydir.jsonl', 'ext-lean-prover', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: customSkillPath } }] },
+      {
+        type: 'TOOL_CALL',
+        tool_calls: [{ name: 'post_message', args: { text: '@res-reviewer EXT_DELIVERABLE_STATUS: READY_FOR_REVIEW' } }],
+      },
+      { type: 'PLANNER_RESPONSE', content: 'Submitted for review.' },
+    ]);
+    const blockEmpty = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't18-emptydir',
+        transcriptPath: txEmptyDir,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(blockEmpty.decision, 'continue');
+    assert.match(blockEmpty.reason, /work\/extensions\/ext-lean-prover\//);
+
+    // 3. Non-empty proof file written under work/extensions/ext-lean-prover/ -> passes!
+    const outDir = path.join(tmp, 'work', 'extensions', 'ext-lean-prover');
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, 'Lemma1.lean'), 'theorem t1 : 1 + 1 = 2 := rfl\n', 'utf8');
+
+    const passRes = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't18-valid',
+        transcriptPath: txEmptyDir,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.deepEqual(passRes, {});
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T19. forge-agent-cli enforces Reuse-Before-Forge gate, role collision blocks, and MCP prefix validation', () => {
+  const tmp = makeTmpDir('eureka-t19-');
+  try {
+    // 1. Routine literature comparison triggers REUSE_EXISTING (exit 3)
+    const reuseCli = runCli(FORGE_CLI, [
+      'check-reuse',
+      '--capability',
+      '检索对比 5 篇分布式一致性论文',
+      '--json',
+    ]);
+    assert.equal(reuseCli.status, 3);
+    const reuseJson = JSON.parse(reuseCli.stdout);
+    assert.equal(reuseJson.decision, 'REUSE_EXISTING');
+    assert.equal(reuseJson.suggestedRole, 'res-librarian');
+
+    // 2. Specialized toolchain task returns FORGE_ELIGIBLE (exit 0)
+    const elig = checkRoleReuse({
+      capability: 'Mechanize consensus safety invariants in Lean 4',
+      hasUniqueToolchain: true,
+      hasDistinctArtifact: true,
+    });
+    assert.equal(elig.decision, 'FORGE_ELIGIBLE');
+
+    // 3. Collision & reserved names rejected
+    for (const badName of [
+      'pm-helper',
+      'qa-bot',
+      'reviewer-2',
+      'res-hack',
+      'fw-custom',
+      'coordinator',
+      'role-foundry',
+      'ext-reviewer',
+      'ext-pm-lead',
+    ]) {
+      const check = validateExtRoleName(badName);
+      assert.equal(check.ok, false, `Expected "${badName}" to be rejected`);
+      assert.equal(check.code, 'COLLISION_OR_RESERVED_ROLE_NAME');
+    }
+
+    // 4. Unprefixed MCP server name rejected via CLI with exit 2
+    const badMcpCli = runCli(FORGE_CLI, [
+      'forge',
+      '--name',
+      'ext-lean-prover',
+      '--mcps',
+      'lean-lsp-unprefixed',
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(badMcpCli.status, 2);
+    assert.match(badMcpCli.stdout, /UNPREFIXED_MCP_NAME/);
+
+    // 5. Protected output directory rejected with exit 2
+    const badDirCli = runCli(FORGE_CLI, [
+      'forge',
+      '--name',
+      'ext-lean-prover',
+      '--output-dir',
+      'work/reviews/ext-lean-prover',
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(badDirCli.status, 2);
+    assert.match(badDirCli.stdout, /FORBIDDEN_OUTPUT_SANDBOX/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T20. forge-agent-cli end-to-end role forging, 65~85 line SKILL.md, atomic ownership.json, and corrupt manifest fail-closed', () => {
+  const tmp = makeTmpDir('eureka-t20-');
+  try {
+    // Seed existing ownership rule to verify atomic merge preserves existing roles
+    const ownPath = path.join(tmp, `.${SLUG}`, 'ownership.json');
+    atomicWriteJson(ownPath, {
+      'res-lead': { allow: ['work/plan/**'], deny: ['work/deliverables/**'] },
+    });
+
+    const forged = forgeAgent({
+      name: 'ext-figure-stylist',
+      title: 'Publication Figure Stylist',
+      goal: 'Render vector PDF/SVG plots with error bars from verified CSV tables',
+      inputs: ['work/experiments/runs/r1/analysis/summary.csv'],
+      mcps: [`${SLUG}-playwright`],
+      tools: ['python3'],
+      rubric: 'Zero truncated axes, explicit error bars, exact numeric match with summary.csv',
+      needsReproducer: true,
+      cwd: tmp,
+    });
+
+    assert.equal(forged.ok, true);
+    assert.ok(
+      forged.lineCount >= 65 && forged.lineCount <= 85,
+      `Expected SKILL.md lineCount in 65..85, got ${forged.lineCount}`
+    );
+    assert.equal(fs.existsSync(forged.skillPath), true);
+    assert.equal(fs.existsSync(forged.specPath), true);
+
+    // Brief starts with [swarm:<slug>] and mandates @res-reviewer & @fw-reproducer
+    const firstBriefLine = forged.brief.split('\n')[0];
+    assert.equal(firstBriefLine.startsWith(`[swarm:${SLUG}]`), true);
+    assert.match(forged.brief, /@res-reviewer/);
+    assert.match(forged.brief, /@fw-reproducer/);
+
+    // Ownership preserves res-lead and injects mandatory deny list for ext-figure-stylist
+    const ownMap = JSON.parse(fs.readFileSync(ownPath, 'utf8'));
+    assert.ok(ownMap['res-lead']);
+    assert.deepEqual(ownMap['ext-figure-stylist'].allow, ['work/extensions/ext-figure-stylist/**']);
+    assert.ok(ownMap['ext-figure-stylist'].deny.includes('work/reviews/**'));
+    assert.ok(ownMap['ext-figure-stylist'].deny.includes('work/experiments/**/raw/**'));
+
+    const listed = listForgedAgents({ cwd: tmp });
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].roleName, 'ext-figure-stylist');
+    assert.equal(listed[0].registeredInOwnership, true);
+
+    const valRes = validateForgedAgent({ roleName: 'ext-figure-stylist', cwd: tmp });
+    assert.equal(valRes.ok, true, valRes.errors.join('; '));
+
+    // Corrupt ownership.json -> forge MUST fail closed with CORRUPT_OWNERSHIP_MANIFEST without clobbering
+    fs.writeFileSync(ownPath, '{ broken json !!!', 'utf8');
+    const corruptRun = runCli(FORGE_CLI, ['forge', '--name', 'ext-latex-polish', '--cwd', tmp, '--json']);
+    assert.equal(corruptRun.status, 2);
+    assert.match(corruptRun.stdout, /CORRUPT_OWNERSHIP_MANIFEST/);
+    assert.equal(fs.readFileSync(ownPath, 'utf8'), '{ broken json !!!');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T21. research-ledger-cli enforces ARIS smoke-gate before schedule approval and 80% soft / 100% hard budget gates', () => {
+  const tmp = makeTmpDir('eureka-t21-');
+  try {
+    initResearchWorkspace({
+      cwd: tmp,
+      entryType: 'C',
+      preset: 'standard',
+      maxRounds: 5,
+      maxGpuHours: 10,
+      maxWallMinutes: 100,
+    });
+
+    // 1. Approve before smoke-gate -> exit 3 (SMOKE_GATE_REQUIRED)
+    const noSmokeCli = runCli(LEDGER_CLI, ['schedule-approve', '--round', '1', '--route', 'main', '--cwd', tmp, '--json']);
+    assert.equal(noSmokeCli.status, 3);
+    assert.match(noSmokeCli.stdout, /SMOKE_GATE_REQUIRED/);
+
+    // 2. Smoke-gate recorded, but artifact file missing on disk -> still blocked!
+    const smokeRel = 'work/experiments/runs/r1/raw/smoke.json';
+    recordSmokeGate({ cwd: tmp, round: 1, route: 'main', passed: true, artifact: smokeRel });
+    const missingFileApprove = approveSchedule({ cwd: tmp, round: 1, route: 'main' });
+    assert.equal(missingFileApprove.ok, false);
+    assert.equal(missingFileApprove.code, 'SMOKE_GATE_REQUIRED');
+
+    // 3. Write non-empty smoke artifact -> APPROVED!
+    const smokeAbs = path.join(tmp, smokeRel);
+    fs.mkdirSync(path.dirname(smokeAbs), { recursive: true });
+    fs.writeFileSync(smokeAbs, '{"smoke_ok":true}\n', 'utf8');
+    const approved = approveSchedule({ cwd: tmp, round: 1, route: 'main' });
+    assert.equal(approved.ok, true);
+    assert.equal(approved.scheduleStatus, 'APPROVED');
+
+    // 4. Consume 80% GPU budget -> SOFT_WARN_80
+    const warn80 = consumeBudget({ cwd: tmp, gpuHours: 8 });
+    assert.equal(warn80.status, 'SOFT_WARN_80');
+    assert.equal(warn80.maxRatio, 0.8);
+
+    // 5. Consume remaining 20% GPU budget -> BUDGET_EXHAUSTED & schedule-approve blocks new full runs
+    const hard100 = consumeBudget({ cwd: tmp, gpuHours: 2 });
+    assert.equal(hard100.status, 'BUDGET_EXHAUSTED');
+    const exhaustedApprove = approveSchedule({ cwd: tmp, round: 1, route: 'main' });
+    assert.equal(exhaustedApprove.scheduleStatus, 'BUDGET_EXHAUSTED');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T22. research-ledger-cli enforces AIDE debugDepth <= 3 and forbids recording IMPL_ERROR / TRANSIENT_INFRA as PASS', () => {
+  const tmp = makeTmpDir('eureka-t22-');
+  try {
+    initResearchWorkspace({ cwd: tmp });
+
+    // 1. IMPL_ERROR + PASS -> forbidden
+    assert.throws(
+      () =>
+        appendLedgerEntry({
+          cwd: tmp,
+          entryId: 'R1-bad-impl',
+          round: 1,
+          outcomeType: 'IMPL_ERROR',
+          reviewVerdict: 'PASS',
+          evolveDecision: 'KEEP',
+        }),
+      /FORBIDDEN_PASS_ON_FAULT/
+    );
+
+    // 2. TRANSIENT_INFRA + PASS -> forbidden via CLI too
+    const badInfraCli = runCli(LEDGER_CLI, [
+      'ledger',
+      'append',
+      '--id',
+      'R1-bad-infra',
+      '--round',
+      '1',
+      '--outcome',
+      'TRANSIENT_INFRA',
+      '--verdict',
+      'PASS',
+      '--decision',
+      'KEEP',
+      '--cwd',
+      tmp,
+    ]);
+    assert.equal(badInfraCli.status, 2);
+    assert.match(badInfraCli.stderr, /FORBIDDEN_PASS_ON_FAULT/);
+
+    // 3. Valid baseline + 3 chained DEBUG attempts succeed (depths 1, 2, 3), 4th DEBUG fails!
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R1-base',
+      round: 1,
+      outcomeType: 'POSITIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'KEEP',
+    });
+
+    let parent = 'R1-base';
+    for (let d = 1; d <= 3; d++) {
+      const id = `R2-dbg-${d}`;
+      const res = appendLedgerEntry({
+        cwd: tmp,
+        entryId: id,
+        round: 2,
+        parentId: parent,
+        outcomeType: 'IMPL_ERROR',
+        reviewVerdict: 'REVISE',
+        evolveDecision: 'DEBUG',
+      });
+      assert.equal(res.entry.debugDepth, d);
+      parent = id;
+    }
+
+    assert.throws(
+      () =>
+        appendLedgerEntry({
+          cwd: tmp,
+          entryId: 'R2-dbg-4',
+          round: 2,
+          parentId: parent,
+          outcomeType: 'IMPL_ERROR',
+          reviewVerdict: 'REVISE',
+          evolveDecision: 'DEBUG',
+        }),
+      /MAX_DEBUG_DEPTH_EXCEEDED/
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T23. Autonomous stopping criteria trigger DIMINISHING_RETURNS and export compact cross-round Markdown summary', () => {
+  const tmp = makeTmpDir('eureka-t23-');
+  try {
+    initResearchWorkspace({
+      cwd: tmp,
+      minSignificantDelta: 0.01,
+      diminishingReturnsLimit: 2,
+    });
+
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R1-baseline',
+      round: 1,
+      parentId: null,
+      deltaFromParent: 0,
+      outcomeType: 'POSITIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'KEEP',
+      hypothesis: 'Baseline B-Tree throughput',
+    });
+
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R2-deadend',
+      round: 2,
+      parentId: 'R1-baseline',
+      routeId: 'alt-hash',
+      deltaFromParent: -0.15,
+      outcomeType: 'NEGATIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'PRUNE',
+      hypothesis: 'Unbounded Robin Hood table degrades cache locality',
+    });
+
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R2-mod1',
+      round: 2,
+      parentId: 'R1-baseline',
+      routeId: 'main',
+      deltaFromParent: 0.004,
+      outcomeType: 'POSITIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'MODIFY',
+      hypothesis: 'Prefetch hint distance 2',
+    });
+
+    // Only 1 small-delta step after baseline -> should NOT conclude yet
+    const midSummary = summarizeLedger({ cwd: tmp });
+    assert.equal(midSummary.shouldConclude, false);
+
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R3-mod2',
+      round: 3,
+      parentId: 'R2-mod1',
+      routeId: 'main',
+      deltaFromParent: -0.002,
+      outcomeType: 'NEGATIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'MODIFY',
+      hypothesis: 'Prefetch hint distance 4',
+    });
+
+    // 2 consecutive PASS evolution steps on main with |delta| < 0.01 -> DIMINISHING_RETURNS!
+    const finalSummary = summarizeLedger({ cwd: tmp });
+    assert.equal(finalSummary.shouldConclude, true);
+    assert.ok(finalSummary.triggeredCriteria.includes('DIMINISHING_RETURNS'));
+    assert.equal(finalSummary.prunedDeadEnds.length, 1);
+    assert.match(finalSummary.markdown, /Pruned Dead-Ends/);
+    assert.match(finalSummary.markdown, /R2-deadend/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T24. Stage 2 canonical SHA-256 fingerprint is key-order invariant and delivers O(1) schedule CACHE_HIT', () => {
+  const tmp = makeTmpDir('eureka-t24-');
+  try {
+    initResearchWorkspace({ cwd: tmp });
+
+    const fpA = computeConfigFingerprint({
+      codeHash: 'deadbeef',
+      datasetVersion: 'ycsb-v1',
+      methodParams: { threads: 16, batchSize: 64, nested: { z: 9, a: 1 } },
+      envSpec: 'linux-x64-release',
+      seed: '42',
+    });
+    const fpB = computeConfigFingerprint({
+      codeHash: 'deadbeef',
+      datasetVersion: 'ycsb-v1',
+      methodParams: '{"batchSize":64,"nested":{"a":1,"z":9},"threads":16}',
+      envSpec: 'linux-x64-release',
+      seed: '42',
+    });
+    assert.equal(fpA.fingerprint, fpB.fingerprint);
+    assert.match(fpA.fingerprint, /^sha256:[0-9a-f]{64}$/);
+
+    const rawDir = 'work/experiments/runs/r1-baseline/raw';
+    fs.mkdirSync(path.join(tmp, rawDir), { recursive: true });
+    fs.writeFileSync(path.join(tmp, rawDir, 'result.json'), '{"ops":195000}\n', 'utf8');
+
+    recordCacheSuccess({
+      cwd: tmp,
+      fingerprint: fpA.fingerprint,
+      normalizedSpec: fpA.normalizedSpec,
+      artifactDir: rawDir,
+      metrics: { ops: 195000 },
+      round: 1,
+    });
+
+    // Round 2 branch requesting identical config gets immediate CACHE_HIT without needing a new smoke test!
+    const schedHit = approveSchedule({
+      cwd: tmp,
+      round: 2,
+      route: 'branch-verify',
+      fingerprint: fpB.fingerprint,
+    });
+    assert.equal(schedHit.ok, true);
+    assert.equal(schedHit.scheduleStatus, 'CACHE_HIT');
+    assert.equal(schedHit.hitCount, 1);
+
+    const secondLookup = lookupCache({ cwd: tmp, fingerprint: fpA.fingerprint });
+    assert.equal(secondLookup.hit, true);
+    assert.equal(secondLookup.entry.hitCount, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T25. Stage 2 anti-stale disk check invalidates missing artifacts and 3-way fault retry routes accurately', () => {
+  const tmp = makeTmpDir('eureka-t25-');
+  try {
+    initResearchWorkspace({ cwd: tmp });
+    const fp = 'sha256:1111111111111111111111111111111111111111111111111111111111111111';
+    const rawDir = path.join(tmp, 'work', 'experiments', 'runs', 'r1', 'raw');
+    fs.mkdirSync(rawDir, { recursive: true });
+    fs.writeFileSync(path.join(rawDir, 'out.json'), '{"ok":true}\n', 'utf8');
+
+    recordCacheSuccess({
+      cwd: tmp,
+      fingerprint: fp,
+      artifactDir: 'work/experiments/runs/r1/raw',
+      round: 1,
+    });
+
+    // Delete underlying raw artifact directory -> lookupCache downgrades to STALE_MISSING
+    fs.rmSync(rawDir, { recursive: true, force: true });
+    const stale = lookupCache({ cwd: tmp, fingerprint: fp });
+    assert.equal(stale.hit, false);
+    assert.equal(stale.reason, 'STALE_ARTIFACT_MISSING');
+    assert.equal(stale.entry.status, 'STALE_MISSING');
+
+    // 3-Way Fault Retry State Machine
+    const fpTransient = 'sha256:2222222222222222222222222222222222222222222222222222222222222222';
+    const r1 = recordCacheFailure({ cwd: tmp, fingerprint: fpTransient, failureKind: 'TRANSIENT', error: 'HTTP 429', maxRetries: 2 });
+    assert.equal(r1.action, 'RETRY_ALLOWED');
+    assert.equal(r1.backoffMs, 1000);
+
+    const r2 = recordCacheFailure({ cwd: tmp, fingerprint: fpTransient, failureKind: 'TRANSIENT', error: 'CUDA OOM', maxRetries: 2 });
+    assert.equal(r2.action, 'RETRY_ALLOWED');
+    assert.equal(r2.backoffMs, 2000);
+
+    const r3 = recordCacheFailure({ cwd: tmp, fingerprint: fpTransient, failureKind: 'TRANSIENT', error: 'CUDA OOM', maxRetries: 2 });
+    assert.equal(r3.action, 'RETRY_EXHAUSTED_ESCALATE');
+    assert.equal(r3.backoffMs, 0);
+
+    const bugRes = recordCacheFailure({ cwd: tmp, fingerprint: 'sha256:3333', failureKind: 'IMPL_BUG', error: 'TypeError' });
+    assert.equal(bugRes.action, 'ROUTE_TO_3_STRIKE_FIX');
+
+    const negRes = recordCacheFailure({ cwd: tmp, fingerprint: 'sha256:4444', failureKind: 'SCIENTIFIC_NEGATIVE' });
+    assert.equal(negRes.action, 'SEAL_AS_VALID_EVIDENCE');
+    assert.equal(negRes.transientRetries, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T26. [CS Prototype 1 · Theory & Algorithms] Formal counterexample construction (`COUNTEREXAMPLE_FOUND`) full contract loop', () => {
+  const tmp = makeTmpDir('eureka-t26-theory-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initResearchWorkspace({ cwd: tmp, entryType: 'C', preset: 'full', maxRounds: 3 });
+
+    // Forge specialized SMT counterexample hunter
+    const forged = forgeAgent({
+      name: 'ext-smt-hunter',
+      title: 'Z3 Counterexample Hunter',
+      goal: 'Search small-graph counterexamples to conjectured 3/2-approximation bound',
+      inputs: ['work/plan/problem-sheet.md'],
+      mcps: [`${SLUG}-smt-solver`],
+      tools: ['z3'],
+      cwd: tmp,
+    });
+    assert.equal(forged.ok, true);
+
+    // Verify @ext-smt-hunter can write its counterexample inside sandbox, blocked from deliverables/
+    const hunterTx = writeWorkerTranscript(tmp, 'hunter.jsonl', 'ext-smt-hunter', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: forged.skillPath } }] },
+      {
+        type: 'TOOL_CALL',
+        tool_calls: [{ name: 'post_message', args: { text: '@res-reviewer EXT_DELIVERABLE_STATUS: READY_FOR_REVIEW' } }],
+      },
+      { type: 'PLANNER_RESPONSE', content: 'Constructed 6-vertex counterexample.' },
+    ]);
+
+    const cePath = path.join(tmp, 'work', 'extensions', 'ext-smt-hunter', 'counterexample_k6.smt2');
+    assert.equal(
+      runHook(
+        PRE_TOOL_HOOK,
+        { conversationId: 't26-h', transcriptPath: hunterTx, cwd: tmp, toolCall: { name: 'write_file', args: { Path: cePath } } },
+        { PLUGIN_DATA: stateDir }
+      ).decision,
+      'allow'
+    );
+    fs.mkdirSync(path.dirname(cePath), { recursive: true });
+    fs.writeFileSync(cePath, '(declare-const v0 Int)\n(check-sat)\n', 'utf8');
+
+    assert.deepEqual(
+      runHook(
+        STOP_HOOK,
+        {
+          conversationId: 't26-h',
+          transcriptPath: hunterTx,
+          cwd: tmp,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          continuationActive: false,
+        },
+        { PLUGIN_DATA: stateDir }
+      ),
+      {}
+    );
+
+    // @res-evolver seals verified COUNTEREXAMPLE with CONCLUDE -> triggers autonomous conclusion
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R1-counterexample',
+      round: 1,
+      csDomain: 'theory-algo',
+      hypothesis: 'Greedy k-center variant achieves <= 1.5 approximation on unweighted planar graphs',
+      outcomeType: 'COUNTEREXAMPLE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'CONCLUDE',
+      evidencePaths: ['work/extensions/ext-smt-hunter/counterexample_k6.smt2'],
+    });
+    const summary = summarizeLedger({ cwd: tmp });
+    assert.equal(summary.shouldConclude, true);
+    assert.ok(summary.triggeredCriteria.includes('CONCLUDE_DECISION_RECORDED'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T27. [CS Prototype 2 · Systems & SE] Smoke-gated benchmark + Clean-Room `@fw-reproducer` verification loop', () => {
+  const tmp = makeTmpDir('eureka-t27-sys-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initResearchWorkspace({ cwd: tmp, entryType: 'C', preset: 'full' });
+
+    // Smoke run lands first -> scheduler approves full benchmark
+    const smokeFile = path.join(tmp, 'work', 'experiments', 'runs', 'r1-ringbuf', 'raw', 'smoke.json');
+    fs.mkdirSync(path.dirname(smokeFile), { recursive: true });
+    fs.writeFileSync(smokeFile, '{"warmup_s":5,"p99_us":245.0}\n', 'utf8');
+    recordSmokeGate({
+      cwd: tmp,
+      round: 1,
+      route: 'main',
+      passed: true,
+      artifact: 'work/experiments/runs/r1-ringbuf/raw/smoke.json',
+    });
+    assert.equal(approveSchedule({ cwd: tmp, round: 1, route: 'main' }).scheduleStatus, 'APPROVED');
+
+    // @fw-reproducer verifies reproducibility in clean room; cannot modify framework code or raw logs
+    const reproTx = writeWorkerTranscript(tmp, 'repro.jsonl', 'fw-reproducer', [
+      {
+        type: 'TOOL_CALL',
+        tool_calls: [{ name: 'read_file', args: { Path: `/plugins/${SLUG}/skills/${SLUG}-reproducer/SKILL.md` } }],
+      },
+      { type: 'PLANNER_RESPONSE', content: 'REPRO_VERDICT: REPRODUCIBLE — p99 delta 0.4% within 1% tolerance.' },
+    ]);
+
+    assert.equal(
+      runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: 't27-repro',
+          transcriptPath: reproTx,
+          cwd: tmp,
+          toolCall: { name: 'edit_file', args: { Path: smokeFile } },
+        },
+        { PLUGIN_DATA: stateDir }
+      ).decision,
+      'deny'
+    );
+
+    const reproReport = path.join(tmp, 'work', 'repro-reports', 'r1-cleanroom.md');
+    fs.mkdirSync(path.dirname(reproReport), { recursive: true });
+    fs.writeFileSync(reproReport, '# Clean-Room Verification: REPRODUCIBLE\n', 'utf8');
+
+    assert.deepEqual(
+      runHook(
+        STOP_HOOK,
+        {
+          conversationId: 't27-repro',
+          transcriptPath: reproTx,
+          cwd: tmp,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          continuationActive: false,
+        },
+        { PLUGIN_DATA: stateDir }
+      ),
+      {}
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T28. [CS Prototype 3 · AI/ML] Multi-round compute-matched ablation hits diminishing returns and seals `NEGATIVE_RESULT_VERIFIED`', () => {
+  const tmp = makeTmpDir('eureka-t28-aiml-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initResearchWorkspace({ cwd: tmp, entryType: 'C', preset: 'standard', minSignificantDelta: 0.005, diminishingReturnsLimit: 2 });
+
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R1-matched-baseline',
+      round: 1,
+      csDomain: 'ai-ml',
+      metrics: { acc_mean: 0.842, acc_std: 0.003, seeds: 5 },
+      deltaFromParent: 0,
+      outcomeType: 'POSITIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'KEEP',
+    });
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R2-sparse-gate',
+      round: 2,
+      parentId: 'R1-matched-baseline',
+      csDomain: 'ai-ml',
+      metrics: { acc_mean: 0.840, acc_std: 0.004, seeds: 5 },
+      deltaFromParent: -0.002,
+      outcomeType: 'NEGATIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'MODIFY',
+    });
+    appendLedgerEntry({
+      cwd: tmp,
+      entryId: 'R3-temp-anneal',
+      round: 3,
+      parentId: 'R2-sparse-gate',
+      csDomain: 'ai-ml',
+      metrics: { acc_mean: 0.843, acc_std: 0.003, seeds: 5 },
+      deltaFromParent: 0.003,
+      outcomeType: 'NEGATIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'MODIFY',
+    });
+
+    const summary = summarizeLedger({ cwd: tmp });
+    assert.equal(summary.shouldConclude, true);
+    assert.ok(summary.triggeredCriteria.includes('DIMINISHING_RETURNS'));
+
+    // @res-synthesizer delivers 5-element first-class negative result report
+    const synthTx = writeWorkerTranscript(tmp, 'synth.jsonl', 'res-synthesizer', [
+      {
+        type: 'TOOL_CALL',
+        tool_calls: [{ name: 'read_file', args: { Path: `/plugins/${SLUG}/skills/${SLUG}-synthesizer/SKILL.md` } }],
+      },
+      {
+        type: 'PLANNER_RESPONSE',
+        content: 'SYNTHESIS_STATUS: READY_FOR_REVIEW — NEGATIVE_RESULT_VERIFIED with 5-element boundary disclosure.',
+      },
+    ]);
+    const deliv = path.join(tmp, 'work', 'deliverables', 'negative-result-report.md');
+    fs.mkdirSync(path.dirname(deliv), { recursive: true });
+    fs.writeFileSync(
+      deliv,
+      [
+        '# NEGATIVE_RESULT_VERIFIED',
+        '1. Tested Claim: Sparse gating improves validation accuracy by >= 1% at equal FLOPs.',
+        '2. Evidence Ref: work/experiments/runs/r2/raw/seeds_1_5.json',
+        '3. Fidelity Check: Verified gradient flow & matched FLOP budget.',
+        '4. Boundary Conditions: Holds for hidden_dim <= 1024 on tabular/medium-scale regimes.',
+        '5. Open Questions: Evaluate hardware sparsity speedups at >= 7B scale.',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    assert.deepEqual(
+      runHook(
+        STOP_HOOK,
+        {
+          conversationId: 't28-synth',
+          transcriptPath: synthTx,
+          cwd: tmp,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          continuationActive: false,
+        },
+        { PLUGIN_DATA: stateDir }
+      ),
+      {}
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T29. [CS Prototype 4 · Entry A Paper Replication + Lite 3-Worker Preset] Consolidated lead/specialist + independent reviewer', () => {
+  const tmp = makeTmpDir('eureka-t29-lite-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initResearchWorkspace({ cwd: tmp, entryType: 'A', preset: 'lite', maxRounds: 2 });
+
+    // Lite ownership matrix: res-lead consolidates librarian+methodologist; res-specialist consolidates specialist+synthesizer; res-reviewer stays strictly isolated
+    const ownPath = path.join(tmp, `.${SLUG}`, 'ownership.json');
+    atomicWriteJson(ownPath, {
+      'res-lead': {
+        allow: ['work/plan/**', 'work/literature/**', `.${SLUG}/**`],
+        deny: ['work/experiments/**', 'work/deliverables/**', 'work/reviews/**'],
+      },
+      'res-specialist': {
+        allow: ['work/experiments/**', 'work/deliverables/**'],
+        deny: ['work/reviews/**', `.${SLUG}/**`],
+      },
+      'res-reviewer': {
+        allow: ['work/reviews/**'],
+        deny: ['work/experiments/**', 'work/deliverables/**', 'work/plan/**'],
+      },
+    });
+
+    // 1. @res-lead writes claim-matrix.md + literature notes and passes Stop gate
+    fs.mkdirSync(path.join(tmp, 'work', 'plan'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'work', 'literature'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'work', 'plan', 'claim-matrix.md'), '# Claim 1: Theorem 3 holds under p < 0.5\n');
+    fs.writeFileSync(path.join(tmp, 'work', 'literature', 'paper-source.md'), '# Extracted from arXiv LaTeX\n');
+
+    const leadTx = writeWorkerTranscript(tmp, 'lite-lead.jsonl', 'res-lead', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: `/plugins/${SLUG}/skills/${SLUG}-lead/SKILL.md` } }] },
+      { type: 'PLANNER_RESPONSE', content: 'LEAD_STATUS: READY — Entry A replication protocol locked.' },
+    ]);
+    assert.deepEqual(
+      runHook(
+        STOP_HOOK,
+        {
+          conversationId: 't29-lead',
+          transcriptPath: leadTx,
+          cwd: tmp,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          continuationActive: false,
+        },
+        { PLUGIN_DATA: stateDir }
+      ),
+      {}
+    );
+
+    // 2. @res-specialist writes both raw replication log and deliverables/replication.md in Lite mode
+    const specTx = writeWorkerTranscript(tmp, 'lite-spec.jsonl', 'res-specialist', [
+      {
+        type: 'TOOL_CALL',
+        tool_calls: [{ name: 'read_file', args: { Path: `/plugins/${SLUG}/skills/${SLUG}-specialist/SKILL.md` } }],
+      },
+      { type: 'PLANNER_RESPONSE', content: 'EXPERIMENT_STATUS: READY_FOR_REVIEW — replication report written.' },
+    ]);
+    const delivPath = path.join(tmp, 'work', 'deliverables', 'replication.md');
+    assert.equal(
+      runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: 't29-spec',
+          transcriptPath: specTx,
+          cwd: tmp,
+          toolCall: { name: 'write_file', args: { Path: delivPath } },
+        },
+        { PLUGIN_DATA: stateDir }
+      ).decision,
+      'allow'
+    );
+    fs.mkdirSync(path.dirname(delivPath), { recursive: true });
+    fs.writeFileSync(delivPath, '# Replication Findings\n', 'utf8');
+    assert.deepEqual(
+      runHook(
+        STOP_HOOK,
+        {
+          conversationId: 't29-spec',
+          transcriptPath: specTx,
+          cwd: tmp,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          continuationActive: false,
+        },
+        { PLUGIN_DATA: stateDir }
+      ),
+      {}
+    );
+
+    // 3. @res-reviewer cannot edit deliverables/replication.md, writes work/reviews/audit.md, passes Stop gate
+    const revTx = writeWorkerTranscript(tmp, 'lite-rev.jsonl', 'res-reviewer', [
+      {
+        type: 'TOOL_CALL',
+        tool_calls: [{ name: 'read_file', args: { Path: `/plugins/${SLUG}/skills/${SLUG}-reviewer/SKILL.md` } }],
+      },
+      { type: 'PLANNER_RESPONSE', content: 'VERDICT: PASS — replication verified against primary equations.' },
+    ]);
+    assert.equal(
+      runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: 't29-rev',
+          transcriptPath: revTx,
+          cwd: tmp,
+          toolCall: { name: 'edit_file', args: { Path: delivPath } },
+        },
+        { PLUGIN_DATA: stateDir }
+      ).decision,
+      'deny'
+    );
+    fs.mkdirSync(path.join(tmp, 'work', 'reviews'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'work', 'reviews', 'audit.md'), '# Independent Audit: PASS\n', 'utf8');
+    assert.deepEqual(
+      runHook(
+        STOP_HOOK,
+        {
+          conversationId: 't29-rev',
+          transcriptPath: revTx,
+          cwd: tmp,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          continuationActive: false,
+        },
+        { PLUGIN_DATA: stateDir }
+      ),
+      {}
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
