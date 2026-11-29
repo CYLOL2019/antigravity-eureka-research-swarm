@@ -1,96 +1,78 @@
-# 顶会源码解剖、纯开源 SOTA 校准、瓶颈归因方法生成与五通道查重手册（Eval, Method & Novelty）
+# 顶会源码解剖、`R0` 脏数据体检、开源 SOTA 校准、双轴方法生成与五通道查重手册（Eval, Method & Novelty · v1.2）
 
-本手册供 `@res-librarian`、`@res-methodologist`、`@fw-*`、`@res-specialist` 与 `@res-reviewer` 协同执行 **`R0` 顶会级裁判底座搭建、纯开源 SOTA 15 分钟冒烟筛选与保瓶颈缩尺校准、开发集瓶颈/`Oracle` 归因新方法合成、以及五通道去黑话防撞车审查**。
+本手册供 `@res-librarian`、`@res-methodologist`、`@fw-*`、`@res-specialist` 与 `@res-reviewer` 协同执行 **`1+2+1` 顶会级裁判搭建、`R0` 原始脏数据体检与 `base_pipeline` 零泄漏基线、纯开源 SOTA 15 分钟冒烟立斩、`R01~R10` 算法×数据双轴创新与五通道去黑话防撞车审查**。
 *（路径约定：`<plugin-root>` 为当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
 ---
 
 ## 一、`1+2+1` 细分顶会原文/AE 源码实验解剖（驱动 `work/framework/`）
 
-告别泛读摘要套用通用 `train.py / eval.py` 死板模板。在 `R0` 阶段由 `@res-librarian` 精确抽取同切口一手文献执行 **`1 + 2 + 1` 源码级解剖**：
-- **`1` 篇基准定义奠基作（Anchor）**：锁定该子问题标准输入输出边界与官方打分口径；
-- **`2~3` 篇近 24 个月同切口顶会代表作（Recent Venue SOTA）**：**优先通过 `eureka-research-swarm-arxiv` 读取原始 LaTeX `.tex` 源码**（精准提取实验小节、`\begin{table}` 列定义、脚注约束与 `Appendix` 超参/硬件设置）及 **顶会 Artifact Evaluation（AE）官方仓库评测脚本**；
-- **`1` 篇复现审视或 `OpenReview` 公开审稿意见（Critique）**：直接提取小圈子审稿人“一票否决雷区”。
+告别泛读摘要套用死板模板。在 `R0` 阶段由 `@res-librarian` 抽取同切口一手文献执行 **`1 + 2 + 1` 源码级解剖**：
+- **`1` 篇基准定义奠基作（Anchor）**：锁定标准输入输出边界与官方打分口径；
+- **`2~3` 篇近 24 个月同切口顶会代表作（Recent Venue SOTA）**：**优先通过 `eureka-research-swarm-arxiv` 读取原始 LaTeX `.tex` 源码**（解析实验小节、`\begin{table}` 列定义、脚注约束与 `Appendix` 超参/硬件设置）及顶会 Artifact Evaluation（AE）官方评测脚本；
+- **`1` 篇复现审视或 `OpenReview` 公开审稿意见（Critique）**：提取审稿人“一票否决雷区”写入 `work/literature/eval-conventions.md`。
 
-### CS 六大方向「必读三元组与隐性行规提取表」 -> 写入 `work/literature/eval-conventions.md`
-
-| CS 子领域 (`--domain`) | 原文必读解剖部位（禁只看摘要！） | 强制扒取并固化进 `work/framework/evaluator/` 的领域行规 |
+| CS 子领域 (`--domain`) | 原文必读解剖部位（禁只看摘要！） | 强制固化进 `work/framework/evaluator/` 的领域行规 |
 | :--- | :--- | :--- |
-| **`ai-ml`**<br>*(NeurIPS/ICML/ICLR/CVPR/ACL)* | `Problem Setup` + `Experiments & Ablations` + `Appendix Compute/Hyperparams` | 严格 `train/dev/test` 切分、同算力/同上下文/同延迟公平对齐、`>=3` 随机种子 `均值 ± 标准差`、长尾/分布外（OOD）退化子集、正交消融表与超参敏感度曲线 |
-| **`systems-net`**<br>*(OSDI/SOSP/NSDI/FAST/SIGMOD)* | `System/Fault Model` + `Macro/Micro Setup` + `Tail & Breakdown` | **缓存与活跃工作集容量比（Cache-to-WorkingSet Ratio）**、偏斜负载轨迹（如 YCSB Zipfian）、预热与稳态物理剥离、持久化开关（`fsync`/WAL 禁偷关）、**吞吐—`p99` 尾延迟拐点图 + 耗时拆解栈图** |
-| **`se-pl`**<br>*(PLDI/POPL/ICSE/FSE/ISSTA)* | `Semantics/Soundness` + `Subject Funnel & RQs` + `Threats to Validity` | 真实仓库筛选漏斗与**缺陷修复前 Commit 时间戳锁**、强制「通过测试集 + 语义等价（如 `Alive2`/差分测试）」双层校验防过拟合补丁、误报/漏报根因分类 |
-| **`sec-privacy`**<br>*(S&P/USENIX Sec/CCS/NDSS)* | **`Threat Model & TCB`（首读！）** + `Security Proof` + `Adaptive Eval` | 攻击者能力与先验知识边界、**完全知晓防御机制后的白盒自适应绕过攻击（Adaptive Attacker）**、极低误报率工作点（如 `TPR@FPR=0.1%`）、运行时损耗红线与 $(\varepsilon,\delta)$ 核算 |
-| **`theory-algo`**<br>*(STOC/FOCS/SODA/LICS/CAV)* | `Model & Preliminaries` + `Lower Bound / Tightness` + `Solver Eval` | 计算模型原语（字长、在线对手类型）、紧界病态极值实例族、退化边界（$n=0,1$、空图、零负权）、Lean4/Coq 零 `sorry`/`admit` 目标或求解器仙人掌图（Cactus Plot） |
-| **`hci-empirical`**<br>*(CHI/UIST/CSCW/EMSE)* | `RQs & Study Design` + `Sampling/Tasks` + `Statistical & Coding Plan` | 无真人受试审批时严禁伪造用户评分，自动路由至**开源软件仓挖掘（MSR）**或显式标注的认知按键模型仿真（`Synthetic Heuristic`）；强制效应量（Cohen's $d$/Cliff's $\delta$）与 BH/Bonferroni 多重校正 |
+| **`ai-ml`** *(NeurIPS/ICML/ICLR/CVPR/ACL)* | `Problem Setup` + `Experiments & Ablations` + `Appendix` | 严格 `train/dev/test` 切分、同算力/同上下文公平对齐、`>=3` 种子 `均值 ± 标准差`、长尾/OOD 退化子集、模块与数据变体消融表 |
+| **`systems-net`** *(OSDI/SOSP/NSDI/FAST/SIGMOD)* | `System/Fault Model` + `Macro/Micro Setup` + `Tail & Breakdown` | **缓存与活跃工作集容量比（如 `1:10`）**、偏斜轨迹（YCSB Zipfian）、预热与稳态物理剥离、`fsync`/WAL 禁偷关、吞吐—`p99` 拐点图 |
+| **`se-pl`** *(PLDI/POPL/ICSE/FSE/ISSTA)* | `Semantics/Soundness` + `Subject Funnel & RQs` + `Validity` | 真实仓库筛选漏斗与**缺陷修复前 Commit 时间戳锁**、「通过测试集 + 语义等价（`Alive2`/差分测试）」双层校验防过拟合补丁 |
+| **`sec-privacy`** *(S&P/USENIX Sec/CCS/NDSS)* | **`Threat Model & TCB`（首读！）** + `Proof` + `Adaptive Eval` | 攻击者能力边界、**完全知晓防御机制后的白盒自适应攻击（Adaptive Attacker）**、极低误报率工作点（如 `TPR@FPR=0.1%`）与 $(\varepsilon,\delta)$ 核算 |
+| **`theory-algo`** *(STOC/FOCS/SODA/LICS/CAV)* | `Model & Preliminaries` + `Lower Bound / Tightness` | 计算模型原语、紧界病态极值实例族、退化边界（$n=0,1$、空图、零负权）、Lean4/Coq 零 `sorry`/`admit` 或求解器仙人掌图 |
+| **`hci-empirical`** *(CHI/UIST/CSCW/EMSE)* | `RQs & Study Design` + `Sampling` + `Statistical Plan` | 无真人审批自动路由**开源仓挖掘（MSR）**或显式标注的认知按键模型仿真（`Synthetic Heuristic`）；强制效应量与 BH/Bonferroni 多重校正 |
 
 ---
 
-## 二、纯开源 SOTA 基线极简务实铁律（`R0` 校准与锁死）
+## 二、`R0` 脏 `RAW` 数据强制体检、`canonicalTestCount` 硬锁与 `base_pipeline` 金丝雀自检
 
-彻底废除“无代码时按论文伪代码手搓复现”的高耗时失真分支，严格执行三条硬规则：
+任何真实 CS 原始输入一开始都是脏的 `RAW` 数据。在喂给开源 SOTA 之前，必须完成**原位只读三步地基流水线**：
 
-1. **铁律一：好方法必开源，零手搓闭源基线（`UPSTREAM_LOCK.json` 强校验）**
-   - 凡无官方开源仓库、无顶会 AE 认证代码、也无主流基准库内置实现的闭源论文，或缺失核心代码的空壳仓库，**一律直接跳过**（记入 `open-sota-catalog.md` 与 `skippedBaselines[]`，仅在报告相关工作中文字提及）。
-   - 基线目录统一采用无内部代号前缀的对称命名 `work/baselines/<slug>/`（与 `work/experiments/baselines/<slug>/raw/` 1:1 对齐），每个目录必须落盘 `UPSTREAM_LOCK.json`（`layout-check` 强校验非空开源 `repoUrl` 与 `commit`）：
-     ```json
-     {
-       "slug": "s3fifo",
-       "role": "open-sota",
-       "venue": "SOSP 2023",
-       "repoUrl": "https://github.com/Thesys-lab/sOSP23-S3FIFO",
-       "commit": "a1b2c3d4e5f6",
-       "license": "MIT",
-       "smokeVerifiedAt": "2026-11-29T12:00:00Z"
-     }
-     ```
-2. **铁律二：15 分钟冒烟立斩与顺延递补**
-   - 初选 `1` 个经典基础方法（`role: "anchor"`，检验底座无 Bug 的金丝雀）+ `2~3` 个跨主流技术流派的近两年顶会开源 SOTA（`role: "open-sota"`）。
-   - 拉取代码后执行 **「15 分钟墙钟 / 最多 2 次环境排障」最小冒烟测试（`--smoke`）**。若因陈旧依赖死锁或代码残缺跑不通，**当场淘汰记入 `skippedBaselines[]`，立即顺延选用同流派下一个官方开源顶会 SOTA**。（*唯一特例：起点 A 用户明确点名复核某特定论文时，跑不通则如实出具不可复现审计报告结题*）。
-3. **铁律三：本地同底座「保瓶颈等比缩尺」校准锁分**
-   - 严禁照抄外部论文跨硬件数字比大小！若原论文用 64 卡集群而本地仅单卡/单机，执行**锁死瓶颈比例维、等比压缩正交规模维**：
-     - 系统存储：`1TB 数据 + 100GB 缓存` 缩为 `10GB 数据 + 1GB 缓存`，**保持 `1:10` 缓存淘汰压力与偏斜度不变**；
-     - 大模型长文本：**保持触发退化的 `16K~32K` 上下文长度不变**，换用同家族 `7B / 1.5B` 开源权重与固定分层评测子集；
-     - 程序分析/安全：保持真实项目复杂语义与自适应攻击步数不变，按项目分层固定抽样代表性样本集。
-   - **仅在 `splits/dev` 开发集**给予开源 SOTA 对称的基础超参适配（严禁触碰 `splits/test`），核验本地实测满足正常排序 `理想上界 (Oracle) > 开源 SOTA >= 经典基础方法` 后，立即运行 `memory lock-baselines` 锁死裁判与基线只读！
+### 1. Step R0-1：全 CS 六大原始数据形态只读探查 -> `work/data/DATA_PROFILE.md`（`<=80` 行）
+
+| 原始数据形态 | `R0` 自动化体检必查异常（Data Profiling Checklist） | 防训练/测试同源污染（De-Contamination）切分铁律 |
+| :--- | :--- | :--- |
+| **1. 表格 / 时序 CSV / Parquet** | 列类型漂移、`NaN`/`±Inf`/缺失率、零方差死列、`p0.1/p99.9` 毛刺、时间戳乱序、类别极端不平衡比 | 时序数据启用**严格时间轴切分（$t_{\text{train}} < t_{\text{dev}} < t_{\text{test}}$）**；多采样点按 `entity_id` 整组隔离 |
+| **2. 文本 / 源代码 / AST 语料** | 非 UTF-8 / `\x00` 截断、空样本与超长尾分布、AST 语法可解析率、标签合法性 | 计算 **Exact SHA-256 + MinHash/SimHash 近似重复簇**；`se-pl` 强制同开源仓库隔离或锁死缺陷修复前 Commit 时间戳 |
+| **3. 系统 Trace / 抓包 / 日志** | 截断损坏行、时钟回拨、冷启动预热段占比、请求 Key Zipf 偏斜度、计数器溢出负值 | 按完整负载窗口物理切分，标定预热剥离边界，严禁随机打乱有状态请求序列 |
+| **4. 图 / 组合优化 / 形式化集** | 自环与多重边、孤立节点/非连通分量、度分布幂律长尾、退化实例（$n=0,1$）、未决证明占位符 | 多图按连通分子/骨架聚类切分并查同构副本；单图直推式基准必须在 `DATA_MANIFEST.json` 显式声明并物理隔离 `y_test` |
+| **5. 多模态（图像/音视频+文本）** | 断链、0 字节或损坏头部媒体、分辨率/采样率异构、有图无文跨模态缺失率 | 用感知哈希（`pHash` / 嵌入相似度）聚合同一视频抽帧或重裁剪副本，整簇归入同一切分 |
+| **6. 软件工程挖掘（MSR）/ 实证** | 秒答/全选同一项异常记录、字段缺失漏斗、PII 敏感隐私字段（邮箱/IP/密钥） | 按开发者/受试者 ID 整组隔离；落盘前执行确定性 PII 脱敏哈希 |
+
+- **两段式反删难例铁律**：仅允许在切分**之前**隔离 0 字节、列断裂无法解析主键或无真值的物理死记录（记入 `quarantinedUnparseablePreSplit`）；**一旦 `splits/{train,dev,test}` 落盘，`splits/test` 的全部 `canonicalTestCount` 个样本与 `canonicalTestIdsSha256` 即永久锁死！** 后续任何轮次哪怕遇到测试特征缺失、极端长尾或分块滑窗（子窗口须按 `parent_id` 聚合回原始测试实体），送入 `evaluator/` 的预测数必须严格满足 **`n_test === canonicalTestCount`**！
+
+### 2. Step R0-2 & R0-3：`work/framework/loader/base_pipeline.*` 与 10ms 防偷窥金丝雀断言
+- **文件命名红线**：统一命名为 `base_pipeline.py`（或 `.mjs` / `.rs`），**严禁命名为 `*_v0.*` 触发 `JUNK_FILENAME_DETECTED`**。
+- **双函数物理剥离测试真值接口（`DataPipelinePlugin`，`base_pipeline` 与 `R01~R10` 的 `data_pipeline.*` 统一实现）**：
+  - `fit_transform_train(train_records, config, seed) -> (theta_train, processed_train, lineage_stats)`：仅在 `splits/train` 上拟合统计量 $\theta_{\text{train}}$ 并允许清洗筛选、重采样或增强；
+  - `transform_eval(eval_inputs_no_labels, theta_train, config) -> transformed_eval`：**由已锁定的 `loader/` 物理剥离真值标签 $y$ 后调用**，仅凭只读 $\theta_{\text{train}}$ 做无状态变换并保持样本 ID `1:1` 映射。
+- **`--smoke` 内置 10ms 单样本等价性金丝雀自检**：`loader/` 自动取冒烟集前 3 个样本断言 `transform_eval([x_0], θ_train)[0] == transform_eval([x_0, x_1, x_2], θ_train)[0]`（容差 `1e-6`，显式声明直推式图基准除外），当场拦截偷算测试 Batch 均值方差/IDF 的隐式泄漏（`BATCH_STAT_LEAKAGE_DETECTED`）！
 
 ---
 
-## 三、开发集实证驱动的新方法设计机制（反测试集窥探红线！）
+## 三、纯开源 SOTA 基线极简务实铁律（`R0` 校准与锁死）
 
-> **反测试集窥探铁律**：一切瓶颈分桶拆解、理想先知（`Oracle`）探针与超参选择**严格限定在 `work/data/splits/dev` 与 `smoke` 上执行**！`layout-check` 与 `@res-reviewer` 凡发现 `methods/` 或 `diagnostics/` 读取 `splits/test`，当场拦截打回！
-
-### 1. 情况 A：用户给了明确优化方向 + 目标指标（定向靶向设计）
-1. **最简基础版探路**：先在开发集（`splits/dev`）跑该方向不加修饰的最简基础实现，导出误差与耗时分桶，锁定贡献 **`>= 70%` 性能掉点或尾延迟毛刺**的头号失效场景；
-2. **形式化核心取舍矛盾**：写清为什么现有方案调节单一全局静态参数会导致“指标 A 改善但指标 B 恶化”的跷跷板死锁；
-3. **模块与失效桶一一绑定**：新增的每个核心模块必须精确瞄准一个实测失效桶（砍掉一切无实测痛点对应的装饰性公式，**全方法新增关键超参硬上限 `<= 2` 个**），预验算控制元数据/门控开销不超过毛收益的 `30%`，从 `R01` 最小核心骨架起步单变量演进。
-
-### 2. 情况 B：用户未给优化方向，仅给目标指标（开放瓶颈定位）
-1. **`R0` 开发集定量拆解 + 子模块理想替换探针（`Oracle / Zero-Cost Stub Swap`）**：
-   - 在 `work/framework/diagnostics/` 中将系统/流水线的各个可改子模块逐一临时替换为“零开销内存空操作桩”（系统）或“开发集阶段真值先知 `Oracle`”（AI 检索/路由、SE 故障定位、安全理想裁剪、理论前瞻松弛）；
-   - **换掉哪个子模块后目标指标暴涨最多，哪里就是唯一值得重兵攻克的头号真瓶颈**！
-   - **零浪费死局熔断**：若将全部可改子模块同时替换为理想 `Oracle` 后仍无显著提升空间，说明课题天花板已被物理锁死，立即调用 `memory conclude-topic --early-reason ORACLE_NO_HEADROOM` 在第 0 轮切换下一候选课题 `T2`，绝不白烧 10 轮算力！
-2. **跨位点正交思路生成**：围绕头号真瓶颈，在 `2~3` 个正交作用位点（① 输入/表征重构层、② 核心算子/数据结构层、③ 动态调度/反馈校正层）提炼候选思路，无需另跑繁琐微赛马子循环，经下方五通道查重后直接进入 `R01 ~ R10` 固定 10 轮双态势攻关！
+1. **零手搓闭源基线（`UPSTREAM_LOCK.json` 强校验）**：无官方开源仓、无顶会 AE 代码且无主流基准库内置实现的论文一律跳过（记入 `open-sota-catalog.md` 与 `skippedBaselines[]`）。入选 `work/baselines/<slug>/` 必含非空开源 `repoUrl` + `commit`。
+2. **15 分钟冒烟立斩顺延**：初选 `1` 个经典锚点（`anchor`）+ `2~3` 个近两年顶会开源 SOTA（`open-sota`），同跑 `base_pipeline` 执行 **「15 分钟墙钟 / `<=2` 次排障」`--smoke`**，跑不通当场淘汰顺延下一官方开源 SOTA。
+3. **保瓶颈等比缩尺与一键锁死**：锁死瓶颈比例维不变（如 `1:10` 缓存比、`16K~32K` 上下文长度），仅在 `splits/dev` 做对称基础超参适配，确认 `Oracle > 开源 SOTA >= 经典锚点` 后，运行 `memory lock-baselines --canonical-test-count <int> --canonical-test-ids-sha256 <hex>` 锁死整棵 `work/data/**`、裁判与基线只读！
 
 ---
 
-## 四、五通道「去黑话」防撞车审查（`novelty-check`）
+## 四、开发集实证驱动的「算法位点 × 数据位点」双轴方法合成
 
-不同作者常给完全同构的底层算法包装截然不同的炫酷缩写。为防止重复造轮子，在 **① 立项建池时（`init`）、② 每轮启用新机制开跑前（`method`）、③ 终稿成文前（`final`）** 由 `@res-librarian` 执行五通道去黑话查重，底稿落盘于 `work/literature/novelty-<T>.md`：
+> **反测试集窥探铁律**：一切瓶颈分桶、`Oracle` 探针与数据清洗阈值选择**严格限定在 `splits/train` 与 `splits/dev`**！任何方法或数据管线读取 `splits/test` 当场拦截！
 
-1. **剥皮抽骨还原底层四要素**：删掉 *Adaptive / Smart / Dynamic / Hierarchical* 等修饰词，强制拆解为 **「① 底层输入统计量 + ② 教科书级数学/数据结构原语 + ③ 具体作用位点 + ④ 极端退化边界」**；
-2. **跑满 5 条正交检索通道**：
-   - **通道 1（圈内标准术语）**：任务/基准名 × 本细分方向常见同义词组合；
-   - **通道 2（纯原语 + 位点）**：仅用「数学/数据结构原语 + 作用位点」检索，捕杀换皮改名的同构论文；
-   - **通道 3（教科书源头概念）**：用 OS / 数据库 / 编译 / 经典算法教材原名（如 `TinyLFU`、`Power-of-Two-Choices`、`CEGIS`）交叉检索；
-   - **通道 4（近 180 天抢发扫描）**：扫描近半年 `arXiv`、`OpenReview`（含在审与被拒公开评审）及同基准 `GitHub` 代码；
-   - **通道 5（最高召回杀手锏——开源 SOTA 正向施引图谱狙击）**：通过 `semantic-scholar` / `openalex` **拉取所改进开源 SOTA 基线的全部正向施引文献（Citing Papers），按底层原语或瓶颈场景二次过滤**——只要前人也在修补同一主流基线的同一短板，无论起什么名字都逃不出施引图谱！
-3. **CLI 防橡皮图章核验与三态联动动作**：
-   ```bash
-   node "<plugin-root>/hooks/research-ledger-cli.mjs" novelty-check \
-     --topic "T1" --stage <init|method|final> \
-     --file "work/literature/novelty-T1.md" \
-     --status <CLEAR|OVERLAP_ADDED_BASELINE|COLLISION_SWITCH> [--json]
-   ```
-   - **`COLLISION_SWITCH`（核心机制 100% 同构撞车）**：**不中断课题，当场零算力换一个正交新机制继续跑本轮**（仅当整个细分问题确被彻底做绝时走 `--early-reason ALL_MECHANISMS_COLLIDED` 切 `T2`）；
-   - **`OVERLAP_ADDED_BASELINE`（局部思路相似且对方有开源代码）**：将该开源工作拉入 `work/baselines/<overlap-slug>/`（`role: "overlap-sota"`）同场实测击败，并在 `TOPIC.md` 第 3 节诚实界定本质差异；
-   - **`CLEAR`（底层机制与位点具明确原创性）**：放行算力开跑或签发终稿。
+1. **算法创新位点 + 三大 Data-Centric 创新位点一视同仁**：
+   - 在 `R0` / `R04` 开发集定量误差分桶与 `Oracle` 替换探针后（若全换 `Oracle` 仍无净提升空间则 `ORACLE_NO_HEADROOM` 零浪费切 `T2`），除算法/算子/调度位点外，全面开放三大数据创新位点（使用第四模态 `modality: "data-pipeline"` 单变量验证，或与算法正交组合）：
+     - **`data-cleaning`（训练集去噪筛选）**：剔除 `splits/train` 错标样本、OOF 高残差离群点或低质量片段（$0 < n_{\text{train\_eff}} \le n_{\text{train\_raw}}$，严禁删 `dev/test` 样本）；
+     - **`data-resampling`（训练集重采样/课程/增强）**：针对开发集暴露的长尾失效桶做动态重加权、由易到难课程排序或领域合规合成增强；
+     - **`data-representation`（全切分无泄漏表征变换）**：构造新特征、分位数鲁棒缩放、代码 AST 语义切块或多尺度时序滑窗，严格满足 $x' = T(x;\theta_{\text{train}})$ 且评测前按 `parent_id` 聚合回 `canonicalTestCount` 个测试实体。
+2. **奥卡姆极简与 3 轮换轨纪律**：每个核心算法或数据模块必须 `1:1` 瞄准开发集实测失效桶（新增关键超参总数 `<= 2` 个，开销增量 `< 30%` 毛收益）；算法位点与数据位点统一纳入 `siteTracker`（单一位点满 3 轮未破 SOTA 自动标 `EXHAUSTED` 强制切换正交位点）。
+
+---
+
+## 五、五通道「去黑话」防撞车审查（`novelty-check`）
+
+在 **① 立项时（`init`）、② 每轮启用新算法或非平凡新数据机制开跑前（`method`）、③ 终稿成文前（`final`）** 由 `@res-librarian` 落盘 `work/literature/novelty-<T>.md` 并调用 CLI 核验：
+1. **剥皮抽骨还原四要素**：「① 底层输入统计量 + ② 教科书数学/数据结构原语 + ③ 具体作用位点（含数据位点） + ④ 极端退化边界」；
+2. **跑满 5 条正交检索通道**：① 圈内同义词矩阵；② 纯原语+位点；③ 经典教材源头概念；④ 近半年 `arXiv`/`OpenReview`/`GitHub`；⑤ **所改进开源 SOTA 基线的全部正向施引图谱（Citing Papers）按原语/瓶颈二次过滤**；
+3. **三态联动**：`COLLISION_SWITCH` 当场零算力换正交新机制；`OVERLAP_ADDED_BASELINE` 拉入相似开源仓同场实测击败；`CLEAR` 放行算力开跑或签发终稿。

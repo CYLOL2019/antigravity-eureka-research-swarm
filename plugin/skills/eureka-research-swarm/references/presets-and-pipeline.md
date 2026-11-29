@@ -1,27 +1,25 @@
-# 轻量化兼岗预设、四象限 `ownership.json`、固定 10 轮节奏与 Stage 2 异构流水线（Presets & Pipeline · v1.1）
+# 轻量化兼岗预设、物理资源管家六档调度、双轴 10 轮节奏与结题大扫除（Presets & Pipeline · v1.2）
 
-本文档定义 `eureka-research-swarm` v1.1 的三档团队编制预设（`Lite / Standard / Full`）、对齐四象限目录的 `.eureka-research-swarm/ownership.json` 模板、**单课题固定 10 轮双态势科研节奏与零成本切课题闭环**，以及 Stage 2 算力槽位排队（`SCHEDULE_STATUS: QUEUED` / `slot-release`）、异构并行流水线、SHA-256 指纹缓存与三分类容错协议。
+本文档定义 `eureka-research-swarm` v1.2 的三档编制预设（`Lite / Standard / Full`）、四象限 `ownership.json` 模板、**固定 10 轮「算法×数据」双轴节奏**，以及原位升级的 **`@res-scheduler` 物理资源管家与环境清道夫协议（`resource-steward-cli.mjs` 真实硬件探针、低磁盘三级自愈 GC、六档多卡/CPU 分配、`SCHEDULE_STATUS: QUEUED` / `slot-release` 异构流水线与 `cleanup-sweep` 大扫除）**。
 *（路径说明：下方命令中的 `<plugin-root>` 为当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
 ---
 
-## 一、`Lite / Standard / Full` 三档编制与双向反兼岗红线
+## 一、`Lite / Standard / Full` 三档编制与零新增角色双向隔离红线
 
-| 预设档位 | 触发判据 | 实际拉起 Worker 数 | 角色合并（兼岗）映射规则 |
+| 预设档位 | 触发判据 | 实际拉起 Worker 数 | 角色合并（兼岗）与物理资源管家映射规则 |
 | :--- | :--- | :--- | :--- |
-| **`Lite`**<br>轻量化阵型 | 单篇论文快速复核、单一引理证明/反例构造、纯综述或纯数据集整理（`fast-track`）、低 Token 小课题 | **3 个核心 Worker**<br>*(+ 可选 `monitor`)* | - `coordinator`：兼管 `budget.json`、`memory` 与 `ledger.jsonl`；<br>- `res-lead`：兼任 `res-librarian` + `res-methodologist`（一步产出文献行规、五通道查重、方法协议与 `TOPIC.md`）；<br>- `res-specialist`（可分片）：兼任基线/实验执行与 `res-synthesizer` 交付撰写；<br>- `res-reviewer`：独立零信任终审。 |
-| **`Standard`**<br>标准科研阵型 *(默认)* | 基于开源工具链开展固定 10 轮方法攻关（支持多候选课题 `T1..Tk` 切换）、开源 SOTA 对比消融、系统压测或实证课题 | **6 ~ 8 个 Worker**<br>*(+ `monitor`)* | 启用 `res-lead`、`res-librarian`、`res-methodologist`、`res-specialist (1..k)`、`res-synthesizer`、`res-reviewer`、`res-evolver`；多卡预算管控或 Stage 2 算力槽位排队时加拉 `res-scheduler`（`R10` 高可信盲测可加拉 `fw-reproducer`）。 |
-| **`Full`**<br>全栈底座阵型 | 需从零搭建跨课题共享评测底座 `work/framework/`、编译器 Pass、分布式实验床或特种工具链 | **10 ~ 14+ 个 Worker**<br>*(+ `monitor`)* | 科研组全员 + 框架组（`fw-architect`、`fw-developer (1..k)`、`fw-integrator`、`fw-reproducer`）+ 按需拉起 `role-foundry` 动态铸造 `ext-<slug>`。 |
+| **`Lite`**<br>轻量化阵型 | 单篇论文快速复核、单一引理证明/反例构造、纯综述或纯数据集整理（`fast-track`）、低 Token 小课题 | **3 个核心 Worker**<br>*(+ 可选 `monitor`)* | - `coordinator`：直接调用幂等 CLI `resource-steward-cli.mjs` 与 `research-ledger-cli.mjs` 兼管硬件探针、预算与结题清盘；<br>- `res-lead`：兼任 `res-librarian` + `res-methodologist`；<br>- `res-specialist`（可分片）：兼任实验执行与 `res-synthesizer` 交付组装；<br>- `res-reviewer`：独立零信任终审。 |
+| **`Standard`**<br>标准科研阵型 *(默认)* | 基于开源工具链开展固定 10 轮算法与数据协同攻关（支持 `T1..Tk` 切换）、开源 SOTA 对比消融或系统压测 | **6 ~ 8 个 Worker**<br>*(+ `monitor`)* | 启用 `res-lead`、`res-librarian`、`res-methodologist`、`res-specialist (1..k)`、`res-synthesizer`、`res-reviewer`、`res-evolver`；多卡并行分配、磁盘管控与结题大扫除按需拉起原位升级的 **`res-scheduler`**（`R10` 盲测可加拉 `fw-reproducer`）。 |
+| **`Full`**<br>全栈底座阵型 | 需从零搭建跨课题共享评测底座 `work/framework/`、编译器 Pass、分布式实验床或特种工具链 | **10 ~ 14+ 个 Worker**<br>*(+ `monitor`)* | 科研组全员（含专职物理资源管家 `res-scheduler`）+ 框架组（`fw-architect`、`fw-developer (1..k)`、`fw-integrator`、`fw-reproducer`）+ 按需拉起 `role-foundry` 铸造 `ext-<slug>`。 |
 
-> **绝对禁止兼岗与反向防自审铁律（Zero-Trust Bidirectional Isolation Invariants）**：
-> 1. 任何阵型下，**`res-reviewer` 绝对禁止与任何规划、执行、综合或动态扩展角色合并兼任**；内核通过 `Zero-Trust Review Isolation Guard` **双向锁死仅评审官可写 `work/reviews/**`，硬拦截其他角色伪造评审报告或自审放行**！
-> 2. 启用复现环节时，**`fw-reproducer` 绝对禁止由编码或实验执行者兼任**；内核 `Zero-Trust Repro Isolation Guard` 双向锁死仅复现官可写 `work/repro-reports/**`。
+> **零信任双向隔离与双平面清盘红线**：
+> 1. **`res-reviewer` 与 `fw-reproducer` 绝对禁止与任何生产/执行角色合并兼任**；内核双向锁死仅评审官可写 `work/reviews/**`、仅复现官可写 `work/repro-reports/**`。
+> 2. **双平面安全清盘**：`lib-swarm-scope.mjs` **绝不向 `@res-scheduler` 放开 `work/{experiments,topics,baselines,framework,deliverables}/**` 的 `write_file/edit_file` 权限**；严禁任何角色手敲裸 `rm -rf` / `Remove-Item`，一切缓存回收与结题清扫**只能通过 `resource-steward-cli.mjs gc | cleanup-sweep` 在七重禁删白名单护栏内执行**！
 
 ---
 
 ## 二、四象限标准 `.eureka-research-swarm/ownership.json` 模板
-
-`project-init --preset <lite|standard|full>` 开局第 1 秒自动落盘对应权属矩阵，并配合 `lib-swarm-scope.mjs` 四重动态封存锁（`mountedReadOnlyPaths`、`baselineLocked`、`sealedPaths`、`raw/` 只增锁）协同护航：
 
 ### 1. `Lite` 阵型权属模板（3 Workers 兼岗兼容）
 
@@ -43,66 +41,65 @@
 ```
 
 ### 2. `Standard` / `Full` 阵型权属模板
-直接对齐仓库根目录 [`examples/swarm-ownership.example.json`](../../../../examples/swarm-ownership.example.json)。
+直接对齐仓库根目录 [`examples/swarm-ownership.example.json`](../../../../examples/swarm-ownership.example.json)（其中 `res-scheduler.allow` 包含 `work/plan/schedule/**`、`budget.json`、`cache-index.json` 与 `.eureka-research-swarm/resource-state.json`）。
 
 ---
 
-## 三、v1.1 固定 10 轮双态势科研节奏与多候选课题零成本切换（兼容长程因果账本）
+## 三、v1.2 固定 10 轮「算法×数据」双态势节奏与多课题切换闭环
 
-默认每个激活课题**扎实跑满 10 轮有效方法迭代（`R01 ~ R10`）**（`R0` 搭台锁开源基线及单轮 `<=3` 次纯代码排错均不消耗 10 轮配额）：
-
-1. **`R0` 地基与诊断锁死**：完成 `1+2+1` 顶会解剖、开源 SOTA 15 分钟 `--smoke` 筛选与本地保瓶颈缩尺实测、开发集（`splits/dev`）瓶颈/`Oracle` 探针后，运行 `memory lock-baselines` 一键将 `evaluator/`、`loader/`、`baselines/`、`data/{raw,splits}/` 锁死只读。
-2. **`R01 ~ R09` 双态势自适应编排（每轮开局调 `memory query brief`）**：
-   - **态势 A · 尚未稳超全部开源 SOTA（`explore-sites` 换位点系统攻坚轨）**：
-     - 严守**「单一位点最多试 3 轮」硬纪律**（`siteTracker` 满 3 轮未破 SOTA 自动标 `EXHAUSTED`）；
-     - `R01~R03` 主位点最小核心骨架探路 -> `R04` 开发集分桶重拆解并切换第 2/3 个正交作用位点（新机制必先过五通道 `novelty-check`）-> `R07~R09` 跨位点有效模块无冲突正交组合冲刺（中途一旦破开源 SOTA 立即切入态势 B 补核心消融与压测）。
-   - **态势 B · 第 3~5 轮已提前超越全部开源 SOTA（`paper-evidence` 论文实锤拉满轨）**：
-     - 由 `memory query checklist` 导航，优先用 `config-override`（零代码复制复用 `champion` 最优轮源码！）依次跑齐：① **开销瘦身轮（`lean-down`）**、② **单变量剥离消融轮（`ablation`，1~2 轮产出 Ablation 主表）**、③ **极端压力/对抗边界轮（`stress`）**、④ **超参鲁棒性与规模缩放轮（`scaling`）**。
-3. **`R10` 终局统测、单轮 `Round-Seal` 封存与干净二元裁决**：
-   - 每轮通过 `@res-reviewer`（`VERDICT: PASS`）后，`@res-evolver` 同步记入双轨记忆与底层因果账本（`record-round` 自动触发 `Round-Seal` 将 `work/topics/<T>/methods/rXX` 永久只读封存，并核验 `doc check` + `layout-check`）：
-     ```bash
-     node "<plugin-root>/hooks/research-ledger-cli.mjs" memory record-round \
-       --topic "T1" --round <1..10> --parent <R0|rXX> --site "<site>" \
-       --modality <code-plugin|config-override|source-patch> \
-       --kind <explore|lean-down|ablation|stress|scaling|multiseed> \
-       --beat-sota <true|false> --metrics '<json>' --summary "<一句话结论>" [--dead-end "<失败原因>"]
-     node "<plugin-root>/hooks/research-ledger-cli.mjs" doc check --topic "T1"
-     ```
-   - `R10` 跑齐 `>=3` 随机种子并经 `@fw-reproducer` 盲测后，运行 `memory conclude-topic --topic "T1" --repro-passed <bool> --novelty-clear <bool>`：
-     - **`SUCCEEDED`**：满足多随机种子稳超全部开源 SOTA + 核心消融闭环 + 查重清白 + 复现一致，直通 `@res-synthesizer` 成稿；
-     - **`PIVOTED_AFTER_10`**：满 10 轮未达标，自动整包封存 `T1` 代码与失败黑名单，按**「共用评测底座与开源 SOTA 分数零成本复用优先 + 直击 `T1` 暴露真瓶颈优先」**激活 `T2` 直接从 `R01` 起跑！（*注：若用户显式通过 `init --max-rounds 50|100|0` 开启单链超长程探索，底层 `ledger append / summary` 百轮因果树机制 100% 原生兼容*）。
+1. **`R0` 脏数据体检与开源 SOTA 锁死**：完成六类脏数据扫描（产出 `DATA_PROFILE.md <=80` 行）、去同源切分、实现 `work/framework/loader/base_pipeline.*`（含 10ms 批次防偷窥金丝雀自检）及开源 SOTA 15 分钟 `--smoke` 筛选后，调用 `memory lock-baselines --canonical-test-count <int> --canonical-test-ids-sha256 <hex>` 锁死整棵 `work/data/**`、裁判与基线只读。
+2. **`R01 ~ R09` 双态势双轴编排（四模态：`code-plugin | data-pipeline | config-override | source-patch`）**：
+   - **态势 A · `explore-sites` 换位点攻坚轨**：算法位点与三大数据位点（`data-cleaning`、`data-resampling`、`data-representation`）共享“单一位点最多试 3 轮未破 SOTA 即标 `EXHAUSTED` 强制换轨”硬纪律；`R07~R09` 将有效数据管线与有效算法模块零复制正交合体冲刺。
+   - **态势 B · `paper-evidence` 论文实锤拉满轨**：由 `memory query checklist` 导航，用 `config-override` 跑齐瘦身（`lean-down`）、核心模块与数据变体剥离消融（`ablation`）、极端压测（`stress`）与超参缩放（`scaling`）。
+3. **`R10` 终局分卡统测、切题清扫与终审后结题大扫除**：
+   - 每轮 `VERDICT: PASS` 后运行 `memory record-round [--data-parent <R0|rXX>]`（强验 `n_test === canonicalTestCount` 并触发 `Round-Seal`）；
+   - 满 10 轮运行 `memory conclude-topic`：
+     - **`PIVOTED_AFTER_10`**：调用 `resource-steward-cli.mjs cleanup-sweep --scope topic --topic "T1"` 清空 `T1` 残留进程与非留存权重/`processed-data/` 大缓存，100% 零成本复用底座与开源 SOTA 分数启动 `T2`；
+     - **`SUCCEEDED`**：**严格遵循终局时序** —— `@res-synthesizer` 组装 `work/deliverables/paper-kit/` $\rightarrow$ `@res-reviewer` 终审签发 `VERDICT: PASS` $\rightarrow$ **`@res-scheduler` 调用 `cleanup-sweep --scope final` 清盘并出具 `work/plan/schedule/cleanup-report.md`**！
 
 ---
 
-## 四、Stage 2 按资源槽位排队、异构并行流水线、指纹复用与三分类容错
+## 四、物理资源管家、六档自适应分配与大扫除协议（`resource-steward-cli.mjs`）
 
-当存在多候选分支（`BRANCH`）或并行验证任务时，由 `@res-scheduler` 配合 `research-ledger-cli.mjs` 实施精准并发槽位治理：
-
-### 1. 配置指纹 `O(1)` 去重复用与防悬空核验
+### 1. CLI 全命令契约速查（配合 `research-ledger-cli.mjs` 槽位与指纹缓存）
 ```bash
+# 1) 真实硬件探针（250ms 双采样 CPU 繁忙率 + Linux MemAvailable/Win freemem + nvidia-smi 多卡余量 + statfsSync 磁盘）
+node "<plugin-root>/hooks/resource-steward-cli.mjs" probe [--cwd <dir>] [--json]
+
+# 2) 配置指纹查重 -> 先自愈 GC 再六档硬件分配 + 槽位队列审批
 node "<plugin-root>/hooks/research-ledger-cli.mjs" cache fingerprint \
-  --code-hash "<git-sha>" --dataset "<ver>" --method '<json>' --env "<os-arch>" --seed "42"
+  --code-hash "<sha>" --dataset "<ver>" --method '<json>' --env "<os-arch>" --seed "42"
+node "<plugin-root>/hooks/resource-steward-cli.mjs" allocate \
+  [--topic <T>] [--round <r>] [--shards <k>] [--min-vram-gb <num>] [--min-ram-gb <num>] [--min-disk-gb <num>] \
+  [--ddp-capable <true|false>] [--workload-type <general|latency-bench>] [--auto-gc <true|false>] [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" schedule-approve \
   --round <r> --route <branch> --priority <num> --fingerprint "sha256:..." --json
+
+# 3) 受管实验进程包裹运行（自动注入 EUREKA_SWARM_WORKSPACE_HASH 与绑卡端口）与完赛释放唤醒
+node "<plugin-root>/hooks/resource-steward-cli.mjs" run-managed --topic <T> --round <r> [--lease-id <id>] -- <cmd> ...
+node "<plugin-root>/hooks/resource-steward-cli.mjs" release [--lease-id <id>|--pid <pid>] [--json]
+node "<plugin-root>/hooks/research-ledger-cli.mjs" slot-release --round <r> --route <done-route> --json
+node "<plugin-root>/hooks/research-ledger-cli.mjs" queue-status --json
+
+# 4) 低磁盘水位渐进三级安全回收 & 切题/结题专职大扫除（对应 SCHEDULE_STATUS: CLEANUP_DONE）
+node "<plugin-root>/hooks/resource-steward-cli.mjs" gc [--target-free-gb <num>] [--max-tier <1|2|3>] [--topic <T>] [--dry-run] [--json]
+node "<plugin-root>/hooks/resource-steward-cli.mjs" cleanup-sweep --scope <topic|final> [--topic <T>] [--session <convId>] [--dry-run] [--json]
 ```
-- 命中 `cache-index.json` 有效记录且磁盘 `artifactDir` 非空时直接返回 `SCHEDULE_STATUS: CACHE_HIT`，零算力复用历史原始数据。
 
-### 2. 最小冒烟门禁与就绪任务按算力槽位排队（`SCHEDULE_STATUS: QUEUED` -> `slot-release`）
-- **无冒烟不入队**：未命中缓存的新分支须先跑通 `work/data/smoke/` 最小冒烟用例，登记 `smoke-gate --passed true --artifact <path>`，否则硬拦截返回 `SMOKE_GATE_REQUIRED`。
-- **并发槽位分配与优先级队列**：若 `activeRuns < maxActiveSlots`，返回 **`SCHEDULE_STATUS: APPROVED`**；若服务器/GPU 满载，按 `--priority` 降序排入 `readyQueue` 并真实返回 **`SCHEDULE_STATUS: QUEUED`**！占槽路线跑完后立即释放槽位唤醒队首 `nextReady`：
-  ```bash
-  node "<plugin-root>/hooks/research-ledger-cli.mjs" queue-status --json
-  node "<plugin-root>/hooks/research-ledger-cli.mjs" slot-release --round <r> --route <done-route> --json
-  ```
-- **80% / 100% 预算闸门**：`SOFT_WARN_80`（`>= 80%`）禁开新探索分支，仅放行核心消融与 `R10` 统测；`100%` 返回 `BUDGET_EXHAUSTED`。
+### 2. 低磁盘水位三级渐进安全回收（Pre-Flight Auto-GC）与七重禁删白名单
+开跑前磁盘 `< 15 GB` 或 `< 10%` 时自动触发三级渐进 `gc`（达标即停）：**Tier 1** 清专属 `/tmp/eureka-swarm-<wsHash>/`、`artifacts/{sandbox,build,tmp,__pycache__}/` 与训练中途断点；**Tier 2** 清 `deadEndBlacklist` 淘汰轮及非 `champion`/非在途父轮的大体积 `.pt/.safetensors/.ckpt/.bin/.onnx` 权重；**Tier 3** 清不在 `activeRuns`、`champion.roundId` 与 `champion.dataParent` 保护链上的历史 `artifacts/processed-data/**`（同步在 `cache-index.json` 标 `artifactsEvictedAt`）。**七重硬护栏死保**：反软链越界、`mountedReadOnlyPaths[]`、`work/{data,framework,baselines,literature,topics}/**`、`work/experiments/**/{raw,figures}/**`、`work/deliverables/**`、在途依赖链与 **`champion` 最优轮模型权重**！
 
-### 3. Stage 2 三路异构并行流水线（总控永不空等 GPU）
-当 GPU 满载返回 `SCHEDULE_STATUS: QUEUED` 时，三路并发推进：① **GPU 占槽道**跑当前获批实验；② **CPU 预备道**并行完成下一正交位点查重、`config-override` 配置或最小冒烟入队；③ **独立审计道**执行 `slot-release` 轮转槽位并由 `@fw-reproducer` + `@res-reviewer` 并发核验已完成轮次。
+### 3. 六种预设硬件分配决策真值表（`allocate`）
 
-### 4. 三分类运行故障分流状态机（`cache record-failure`）
-
-| 故障/异常类别 (`--failure-kind`) | 典型场景 | 自动重试次数 | 路由动作与铁律 |
+| 策略码 | 触发判据 | 输出环境契约与并发加速效果 | `SCHEDULE_STATUS` 与协同动作 |
 | :--- | :--- | :--- | :--- |
-| **`TRANSIENT`**（瞬态基础设施异常） | GPU OOM 降批可解、外部 API 429/超时、临时端口冲突 | `<= 2` 次（指数退避） | 不吞 10 轮名额，预算内 `RETRY_ALLOWED`；超 2 次发 `@coordinator [escalate]` |
-| **`IMPL_BUG`**（确定性实现缺陷） | 代码抛异常、证明含 `sorry`、数据解析错位 | `0` 次基础设施盲重试 | 不吞 10 轮名额，原地修好当前未封存 `methods/rXX/`（`debugDepth <= 3`） |
-| **`SCIENTIFIC_NEGATIVE`**（科学证伪/负结果） | 实现 100% 忠实且复现无误，但劣于开源 SOTA 或找到反例 | **`0` 次重试（严禁刷种子）** | 计为 1 轮有效科学实验，原样封存 `raw/` 记入 `memory record-round` 黑名单 |
+| **`WAIT_CPU_RAM`** | 常规 `cpuBusy >= 88%` 或可用 RAM 不足；**`latency-bench` 低噪档在 `cpuBusy >= 35%` 即触发防尾延迟污染** | 退避不分配算力 | **`SCHEDULE_STATUS: QUEUED`**：入 `readyQueue` 等待释放 |
+| **`WAIT_GPU`** | 任务需 GPU 但无单卡或多卡满足有效剩余显存（叠加 `<120s` 软租约防撞卡）与利用率余量 | 输出各卡余量快照 | **`SCHEDULE_STATUS: QUEUED`**：触发 Stage 2 CPU 侧并发做查重/配置预备 |
+| **`MULTI_GPU_SHARDED`** | 多独立子片（`--shards >= 2`，如 `R10` 3 种子、多路消融、多数据配方）且 $\ge 2$ 张卡剩余显存够跑（哪怕每卡有外部轻度占用！） | 按空闲分选前 $P$ 张卡 **1 卡 1 片同时齐跑**（逐片独立 `CUDA_VISIBLE_DEVICES` 与空闲 `MASTER_PORT`） | **`SCHEDULE_STATUS: APPROVED`**：将 3 倍串行耗时压缩为 1 轮墙钟跑完！ |
+| **`MULTI_GPU_DDP`** | 单重任务声明 `--ddp-capable true` 且多卡余量充足 | 输出多卡列表、`NPROC_PER_NODE` 与动态空闲 `MASTER_PORT`（根除撞死 `29500`） | **`SCHEDULE_STATUS: APPROVED`**：单轮大模型/大吞吐并行加速 |
+| **`SINGLE_GPU_PINNED`** | 单分片任务或无需 DDP 通信 | 精准绑定空闲综合分最高单卡 `CUDA_VISIBLE_DEVICES="<best>"` | **`SCHEDULE_STATUS: APPROVED`**：单卡隔离，余卡留给并发分支 |
+| **`CPU_ONLY_APPROVED`** | 无 NVIDIA GPU（优雅降级纯 CPU）且 CPU/RAM 健康 | 自动计算安全线程数 `OMP_NUM_THREADS / TORCH_NUM_THREADS`（为系统预留 `>=2` 核） | **`SCHEDULE_STATUS: APPROVED`**：跨平台丝滑跑理论证明/系统/轻量实验 |
+
+### 4. 零误杀大扫除（`cleanup-sweep`）与三分类运行故障分流
+- **`cleanup-sweep`**：仅终止命中 `pidRegistry` + `EUREKA_SWARM_WORKSPACE_HASH` 且命令行归属本工作区 `work/` 的残留实验进程树（**100% 零误杀用户外部 Python 进程**），复核端口与显存释放，按 `topic / final` 扫清中间大产物与临时会话锁，落盘 `<=42` 行 `work/plan/schedule/cleanup-report.md` 并输出 `SCHEDULE_STATUS: CLEANUP_DONE`。
+- **三分类故障分流（`cache record-failure`）**：`TRANSIENT`（`<=2` 次指数退避重试，不吞 10 轮名额）、`IMPL_BUG`（原地修当前未封存 `methods/rXX/`，`debugDepth <= 3`）、`SCIENTIFIC_NEGATIVE`（`0` 次重试，原样封存记入黑名单）。
