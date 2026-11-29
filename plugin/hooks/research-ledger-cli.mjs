@@ -15,12 +15,14 @@ import {
   atomicWriteJson,
   hasWindowsAdsStream,
   isPlainObject,
+  isValidBaselineSlug,
   ownershipFilePath,
   parseSafeFlags,
   pluginSlug,
   projectFilePath,
   resolveDeepestRealPath,
   safeOwnGet,
+  validateProjectManifestObject,
 } from './lib-swarm-scope.mjs';
 
 export { projectFilePath };
@@ -1363,6 +1365,61 @@ function parseCsvStrings(raw) {
   return [];
 }
 
+function sanitizePlainObject(obj) {
+  const clean = {};
+  if (!isPlainObject(obj)) return clean;
+  for (const [k, v] of Object.entries(obj)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(k)) continue;
+    clean[k] = isPlainObject(v)
+      ? sanitizePlainObject(v)
+      : Array.isArray(v)
+        ? v.map((x) => (isPlainObject(x) ? sanitizePlainObject(x) : x))
+        : v;
+  }
+  return clean;
+}
+
+function safeLstat(absPath) {
+  try {
+    return fs.lstatSync(absPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function isValidOpenSourceProvenance(repoUrl, commit) {
+  const r = String(repoUrl || '').trim();
+  const c = String(commit || '').trim();
+  const validUrl =
+    /^(?:https?:\/\/[a-z0-9.-]+\.[a-z]{2,}\/\S+|git@[a-z0-9.-]+:\S+|ssh:\/\/[a-z0-9.@:-]+\/\S+)$/i.test(r) &&
+    !/\b(?:closed[-_]?source|hand[-_]?rolled|pseudocode|unavailable|none|placeholder|todo|tbd|example\.com)\b/i.test(r) &&
+    !/\.{3,}/.test(r);
+  const validCommit =
+    c.length >= 4 &&
+    c.length <= 64 &&
+    /^[a-z0-9][a-z0-9._-]{3,63}$/i.test(c) &&
+    /[a-z0-9]{4,}/i.test(c) &&
+    !/^(?:none|null|undefined|todo|tbd|placeholder|unknown|fake|n\/a|na)$/i.test(c);
+  return validUrl && validCommit;
+}
+
+function readProjectManifestStrict(projPath, slug = pluginSlug()) {
+  const lst = safeLstat(projPath);
+  if (!lst) {
+    throw makeError('PROJECT_MANIFEST', `project.json not found at "${projPath}". Run "project-init" first.`);
+  }
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', `project.json ("${projPath}") cannot be a symbolic link or non-file.`);
+  }
+  const parsed = readJsonPlainOrThrow(projPath, 'PROJECT_MANIFEST', 'project.json');
+  const check = validateProjectManifestObject(parsed, projPath, slug);
+  if (!check.ok) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', check.reason);
+  }
+  return parsed;
+}
+
 function extractPrimaryMetricValue(metricsObj, preferredKey = '') {
   if (!isPlainObject(metricsObj)) return null;
   if (preferredKey && Object.hasOwn(metricsObj, preferredKey)) {
@@ -1671,6 +1728,8 @@ function createInitialTopicMemoryFiles({ resolvedCwd, topicId, title, roundsPerT
       skippedBaselines: [],
       updatedAt: now,
     });
+  } else {
+    readJsonPlainOrThrow(baseFile, 'BASELINES_JSON', 'baselines.json');
   }
 
   const rFile = roundsFilePath(resolvedCwd, topicId);
@@ -1715,6 +1774,8 @@ function createInitialTopicMemoryFiles({ resolvedCwd, topicId, title, roundsPerT
       recommendedNextFocus: 'Calibrate open-source SOTA baselines in R0 and run memory lock-baselines.',
       updatedAt: now,
     });
+  } else {
+    readJsonPlainOrThrow(bbFile, 'BLACKBOARD_JSON', 'blackboard.json');
   }
 
   const topicWorkDir = path.join(resolvedCwd, 'work', 'topics', topicId);
@@ -1861,6 +1922,8 @@ export function initProjectWorkspace({
       antiTestSnooping: true,
       createdAt: now,
     });
+  } else {
+    readJsonPlainOrThrow(dataManifestPath, 'DATA_MANIFEST', 'DATA_MANIFEST.json');
   }
 
   // Initialize control files (`budget.json`, `ledger.jsonl`, `cache-index.json`, `ownership.json`, `project.json`)
@@ -1882,6 +1945,8 @@ export function initProjectWorkspace({
   const ownPath = ownershipFilePath(resolvedCwd);
   if (force || !fs.existsSync(ownPath)) {
     atomicWriteJson(ownPath, buildDefaultOwnershipMatrix(normPreset, slug));
+  } else {
+    readJsonPlainOrThrow(ownPath, 'OWNERSHIP_MANIFEST', 'ownership.json');
   }
 
   const projPath = projectFilePath(resolvedCwd);
@@ -1902,6 +1967,8 @@ export function initProjectWorkspace({
   };
   if (force || !fs.existsSync(projPath)) {
     atomicWriteJson(projPath, projectObj);
+  } else {
+    readProjectManifestStrict(projPath, slug);
   }
 
   // Initialize `.eureka-research-swarm/memory/portfolio.json` & topic structures
@@ -1926,6 +1993,8 @@ export function initProjectWorkspace({
       exposedBottlenecks: [],
       updatedAt: now,
     });
+  } else {
+    readJsonPlainOrThrow(portPath, 'PORTFOLIO_MEMORY', 'portfolio.json');
   }
 
   for (const [idx, tId] of topicIds.entries()) {
@@ -1939,7 +2008,7 @@ export function initProjectWorkspace({
     });
     if (idx > 0) {
       const bbFile = blackboardFilePath(resolvedCwd, tId);
-      const bb = JSON.parse(fs.readFileSync(bbFile, 'utf8'));
+      const bb = readJsonPlainOrThrow(bbFile, 'BLACKBOARD_JSON', 'blackboard.json');
       if (bb.status === 'ACTIVE') {
         bb.status = 'QUEUED';
         atomicWriteJson(bbFile, bb);
@@ -1993,7 +2062,7 @@ export function initProjectWorkspace({
     }
   }
 
-  const activeProject = JSON.parse(fs.readFileSync(projPath, 'utf8'));
+  const activeProject = readProjectManifestStrict(projPath, slug);
   return {
     ok: true,
     mode: activeProject.mode,
@@ -2013,12 +2082,27 @@ export function initProjectWorkspace({
 }
 
 function walkWorkspaceSubtree(absDir, relPrefix, cb) {
-  if (!fs.existsSync(absDir)) return;
+  const rootStat = safeLstat(absDir);
+  if (!rootStat) return;
+  if (rootStat.isSymbolicLink()) {
+    cb(
+      {
+        name: path.basename(absDir),
+        isSymbolicLink: () => true,
+        isDirectory: () => false,
+        isFile: () => false,
+      },
+      absDir,
+      relPrefix
+    );
+    return;
+  }
+  if (!rootStat.isDirectory()) return;
   for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
     const full = path.join(absDir, entry.name);
     const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
     cb(entry, full, rel);
-    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+    if (!entry.isSymbolicLink() && entry.isDirectory()) {
       walkWorkspaceSubtree(full, rel, cb);
     }
   }
@@ -2028,21 +2112,47 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const violations = [];
+  const seenSymlinkPaths = new Set();
+  const pushSymlinkViolation = (relPosix) => {
+    if (seenSymlinkPaths.has(relPosix)) return;
+    seenSymlinkPaths.add(relPosix);
+    violations.push({
+      rule: 'SYMLINK_FORBIDDEN_IN_WORKSPACE',
+      path: relPosix,
+      detail: `Symbolic link or directory junction "${relPosix}" is forbidden inside research workspace.`,
+    });
+  };
 
   let mountedSet = new Set();
   const projPath = projectFilePath(resolvedCwd);
-  if (fs.existsSync(projPath)) {
-    try {
-      const proj = JSON.parse(fs.readFileSync(projPath, 'utf8'));
-      if (isPlainObject(proj) && Array.isArray(proj.mountedReadOnlyPaths)) {
-        mountedSet = new Set(proj.mountedReadOnlyPaths.map((p) => String(p).replace(/\\/g, '/').replace(/\/+$/g, '')));
-      }
-    } catch {
+  const projStat = safeLstat(projPath);
+  if (projStat) {
+    if (projStat.isSymbolicLink() || !projStat.isFile()) {
       violations.push({
         rule: 'CORRUPT_PROJECT_JSON',
         path: `.${slug}/project.json`,
-        detail: `Corrupt project.json at "${projPath}".`,
+        detail: `Corrupt project.json at "${projPath}": symbolic links and non-files are forbidden.`,
       });
+    } else {
+      try {
+        const proj = JSON.parse(fs.readFileSync(projPath, 'utf8'));
+        const validProj = validateProjectManifestObject(proj, projPath, slug);
+        if (!validProj.ok) {
+          violations.push({
+            rule: 'CORRUPT_PROJECT_JSON',
+            path: `.${slug}/project.json`,
+            detail: validProj.reason,
+          });
+        } else if (Array.isArray(proj.mountedReadOnlyPaths)) {
+          mountedSet = new Set(proj.mountedReadOnlyPaths.map((p) => String(p).replace(/\\/g, '/').replace(/\/+$/g, '')));
+        }
+      } catch {
+        violations.push({
+          rule: 'CORRUPT_PROJECT_JSON',
+          path: `.${slug}/project.json`,
+          detail: `Corrupt project.json at "${projPath}".`,
+        });
+      }
     }
   }
 
@@ -2053,35 +2163,57 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
     return false;
   };
 
+  const workStat = safeLstat(path.join(resolvedCwd, 'work'));
+  if (workStat && workStat.isSymbolicLink()) {
+    pushSymlinkViolation('work');
+  }
+
   // 1. Open-source provenance check on `work/baselines/<slug>/UPSTREAM_LOCK.json`
   const baselinesDir = path.join(resolvedCwd, 'work', 'baselines');
-  if (fs.existsSync(baselinesDir)) {
+  const baselinesStat = safeLstat(baselinesDir);
+  if (baselinesStat && baselinesStat.isSymbolicLink()) {
+    pushSymlinkViolation('work/baselines');
+  } else if (baselinesStat && baselinesStat.isDirectory()) {
     for (const entry of fs.readdirSync(baselinesDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
       const bSlug = entry.name;
+      const relBase = `work/baselines/${bSlug}`;
+      if (entry.isSymbolicLink()) {
+        pushSymlinkViolation(relBase);
+        continue;
+      }
+      if (!entry.isDirectory()) continue;
+      if (!isValidBaselineSlug(bSlug)) {
+        violations.push({
+          rule: 'INVALID_BASELINE_SLUG',
+          path: relBase,
+          detail: `Baseline directory "${relBase}" has an invalid slug name.`,
+        });
+        continue;
+      }
       const lockPath = path.join(baselinesDir, bSlug, 'UPSTREAM_LOCK.json');
       const relLock = `work/baselines/${bSlug}/UPSTREAM_LOCK.json`;
-      if (!fs.existsSync(lockPath)) {
+      const lockStat = safeLstat(lockPath);
+      if (!lockStat) {
         violations.push({
           rule: 'MISSING_UPSTREAM_LOCK',
-          path: `work/baselines/${bSlug}`,
-          detail: `Baseline "work/baselines/${bSlug}" is missing required UPSTREAM_LOCK.json (closed-source or hand-rolled baselines without open-source provenance are forbidden).`,
+          path: relBase,
+          detail: `Baseline "${relBase}" is missing required UPSTREAM_LOCK.json (closed-source or hand-rolled baselines without open-source provenance are forbidden).`,
         });
+        continue;
+      }
+      if (lockStat.isSymbolicLink() || !lockStat.isFile()) {
+        pushSymlinkViolation(relLock);
         continue;
       }
       try {
         const lockObj = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
         const repoUrl = isPlainObject(lockObj) ? String(lockObj.repoUrl || lockObj.url || '').trim() : '';
         const commit = isPlainObject(lockObj) ? String(lockObj.commit || lockObj.commitSha || '').trim() : '';
-        const validUrl =
-          /^(?:https?:\/\/|git@|ssh:\/\/)/i.test(repoUrl) &&
-          !/\b(?:closed[-_]?source|hand[-_]?rolled|pseudocode|unavailable|none)\b/i.test(repoUrl);
-        const validCommit = commit.length >= 4 && !/^(?:none|null|todo|tbd|n\/a)$/i.test(commit);
-        if (!validUrl || !validCommit) {
+        if (!isValidOpenSourceProvenance(repoUrl, commit)) {
           violations.push({
             rule: 'INVALID_UPSTREAM_LOCK',
             path: relLock,
-            detail: `"${relLock}" must specify a valid open-source "repoUrl" and non-empty "commit" SHA.`,
+            detail: `"${relLock}" must specify a valid open-source "repoUrl" and non-placeholder "commit" SHA.`,
           });
         }
       } catch {
@@ -2094,13 +2226,17 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
     }
   }
 
-  // 2. Junk filename sprawl check across workspace root, `work/topics/`, and `work/framework/`
+  // 2. Junk filename sprawl & symlink check across workspace root and managed `work/` subtrees
   if (fs.existsSync(resolvedCwd)) {
     for (const entry of fs.readdirSync(resolvedCwd, { withFileTypes: true })) {
       if (entry.name === `.${slug}` || entry.name === '.git' || entry.name === 'node_modules' || entry.name === 'work') {
         continue;
       }
       if (isInsideMounted(entry.name)) continue;
+      if (entry.isSymbolicLink()) {
+        pushSymlinkViolation(entry.name);
+        continue;
+      }
       if (JUNK_FILENAME_RE.test(entry.name)) {
         violations.push({
           rule: 'JUNK_FILENAME_DETECTED',
@@ -2117,8 +2253,20 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
     }
   }
 
-  for (const sub of ['work/topics', 'work/framework', 'work/baselines', 'work/plan', 'work/deliverables']) {
+  for (const sub of [
+    'work/topics',
+    'work/framework',
+    'work/baselines',
+    'work/plan',
+    'work/deliverables',
+    'work/literature',
+    'work/reviews',
+    'work/repro-reports',
+  ]) {
     walkWorkspaceSubtree(path.join(resolvedCwd, sub), sub, (entry, _full, rel) => {
+      if (entry.isSymbolicLink()) {
+        pushSymlinkViolation(rel);
+      }
       if (JUNK_FILENAME_RE.test(entry.name)) {
         violations.push({
           rule: 'JUNK_FILENAME_DETECTED',
@@ -2131,7 +2279,7 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
 
   // 3. Heavy files (>5MB) and model weight binaries inside `work/topics/`
   walkWorkspaceSubtree(path.join(resolvedCwd, 'work', 'topics'), 'work/topics', (entry, full, rel) => {
-    if (!entry.isFile() || entry.isSymbolicLink()) return;
+    if (entry.isSymbolicLink() || !entry.isFile()) return;
     if (FORBIDDEN_TOPIC_WEIGHT_EXT_RE.test(entry.name)) {
       violations.push({
         rule: 'FORBIDDEN_WEIGHT_IN_TOPICS',
@@ -2149,8 +2297,12 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
           detail: `File "${rel}" is ${st.size} bytes (> 5MB limit for work/topics/; move to work/experiments/<T>/rXX/artifacts/).`,
         });
       }
-    } catch {
-      /* ignore transient stat error */
+    } catch (err) {
+      violations.push({
+        rule: 'UNREADABLE_WORKSPACE_FILE',
+        path: rel,
+        detail: `Failed to stat "${rel}": ${err instanceof Error ? err.message : String(err)}`,
+      });
     }
   });
 
@@ -2175,24 +2327,29 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
           detail: `Anti-snooping violation: method file "${rel}" imports dev-only "framework/diagnostics".`,
         });
       }
-    } catch {
-      /* skip unreadable */
+    } catch (err) {
+      violations.push({
+        rule: 'UNREADABLE_WORKSPACE_FILE',
+        path: rel,
+        detail: `Failed to inspect "${rel}": ${err instanceof Error ? err.message : String(err)}`,
+      });
     }
   };
 
   const topicsRoot = path.join(resolvedCwd, 'work', 'topics');
-  if (fs.existsSync(topicsRoot)) {
+  const topicsRootStat = safeLstat(topicsRoot);
+  if (topicsRootStat && !topicsRootStat.isSymbolicLink() && topicsRootStat.isDirectory()) {
     for (const tEntry of fs.readdirSync(topicsRoot, { withFileTypes: true })) {
-      if (!tEntry.isDirectory()) continue;
+      if (tEntry.isSymbolicLink() || !tEntry.isDirectory()) continue;
       const mDir = path.join(topicsRoot, tEntry.name, 'methods');
       walkWorkspaceSubtree(mDir, `work/topics/${tEntry.name}/methods`, (entry, full, rel) => {
-        if (entry.isFile() && !entry.isSymbolicLink()) checkAntiSnoopingFile(full, rel, true);
+        if (!entry.isSymbolicLink() && entry.isFile()) checkAntiSnoopingFile(full, rel, true);
       });
     }
   }
   const diagDir = path.join(resolvedCwd, 'work', 'framework', 'diagnostics');
   walkWorkspaceSubtree(diagDir, 'work/framework/diagnostics', (entry, full, rel) => {
-    if (entry.isFile() && !entry.isSymbolicLink()) checkAntiSnoopingFile(full, rel, false);
+    if (!entry.isSymbolicLink() && entry.isFile()) checkAntiSnoopingFile(full, rel, false);
   });
 
   return {
@@ -2204,8 +2361,12 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
 }
 
 function readJsonPlainOrThrow(filePath, code, label) {
-  if (!fs.existsSync(filePath)) {
+  const lst = safeLstat(filePath);
+  if (!lst) {
     throw makeError(code, `${label} not found at "${filePath}". Run "project-init" first.`);
+  }
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw makeError(`CORRUPT_${code}`, `${label} ("${filePath}") cannot be a symbolic link or non-file.`);
   }
   let parsed;
   try {
@@ -2222,11 +2383,17 @@ function readJsonPlainOrThrow(filePath, code, label) {
 function readOrEnsureProjectAndPortfolio(resolvedCwd, fallbackTopic = 'T1') {
   const projPath = projectFilePath(resolvedCwd);
   const portPath = portfolioFilePath(resolvedCwd);
-  if (!fs.existsSync(projPath) || !fs.existsSync(portPath)) {
+  if (!safeLstat(projPath) || !safeLstat(portPath)) {
     initProjectWorkspace({ cwd: resolvedCwd, topic: fallbackTopic });
   }
-  const project = readJsonPlainOrThrow(projPath, 'PROJECT_MANIFEST', 'project.json');
+  const project = readProjectManifestStrict(projPath, pluginSlug());
   const portfolio = readJsonPlainOrThrow(portPath, 'PORTFOLIO_MEMORY', 'portfolio.json');
+  if (portfolio.topics !== undefined && !Array.isArray(portfolio.topics)) {
+    throw makeError('CORRUPT_PORTFOLIO_MEMORY', `portfolio.json ("${portPath}") "topics" must be an array.`);
+  }
+  if (portfolio.globalDeadEndBlacklist !== undefined && !Array.isArray(portfolio.globalDeadEndBlacklist)) {
+    throw makeError('CORRUPT_PORTFOLIO_MEMORY', `portfolio.json ("${portPath}") "globalDeadEndBlacklist" must be an array.`);
+  }
   return { project, portfolio, projPath, portPath };
 }
 
@@ -2331,58 +2498,116 @@ export function memoryLockBaselines({
   skipped = [],
   oracleHeadroom,
   primaryMetricKey = '',
-  higherIsBetter = true,
+  higherIsBetter,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
   const { project, portfolio, projPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
   const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
 
-  if (!fs.existsSync(blackboardFilePath(resolvedCwd, topicId))) {
+  if (!safeLstat(blackboardFilePath(resolvedCwd, topicId))) {
     memoryAddTopic({ cwd: resolvedCwd, topic: topicId, title: `Topic ${topicId}` });
+  }
+
+  const baseFile = baselinesFilePath(resolvedCwd, topicId);
+  const existingBase = safeLstat(baseFile)
+    ? readJsonPlainOrThrow(baseFile, 'BASELINES_JSON', 'baselines.json')
+    : null;
+  if (existingBase) {
+    if (existingBase.baselines !== undefined && !Array.isArray(existingBase.baselines)) {
+      throw makeError('CORRUPT_BASELINES_JSON', `baselines.json ("${baseFile}") "baselines" must be an array.`);
+    }
+    if (existingBase.skippedBaselines !== undefined && !Array.isArray(existingBase.skippedBaselines)) {
+      throw makeError('CORRUPT_BASELINES_JSON', `baselines.json ("${baseFile}") "skippedBaselines" must be an array.`);
+    }
+  }
+
+  const bbPath = blackboardFilePath(resolvedCwd, topicId);
+  const bb = readJsonPlainOrThrow(bbPath, 'BLACKBOARD_JSON', 'blackboard.json');
+  if (['SUCCEEDED', 'PIVOTED_AFTER_10', 'PIVOTED_EARLY'].includes(String(bb.status || '').toUpperCase())) {
+    throw makeError(
+      'TOPIC_ALREADY_CONCLUDED',
+      `Topic "${topicId}" is already concluded with status "${bb.status}" and sealed read-only.`
+    );
+  }
+
+  const rawPrimaryKey = String(primaryMetricKey || '').trim();
+  if (rawPrimaryKey && FORBIDDEN_OBJECT_KEYS.has(rawPrimaryKey)) {
+    throw makeError('INVALID_METRIC_KEY', `Forbidden reserved key "${rawPrimaryKey}" for --primary-metric.`);
   }
 
   const parsedBaselines = typeof baselines === 'string' ? parseJsonParam(baselines, null) : baselines;
   if (!Array.isArray(parsedBaselines)) {
     throw makeError('INVALID_BASELINES_PARAM', '--baselines must be a JSON array of open-source baseline records.');
   }
-  const parsedSkipped = typeof skipped === 'string' ? parseJsonParam(skipped, []) : Array.isArray(skipped) ? skipped : [];
-  const numHeadroom =
+  const parsedSkippedRaw = typeof skipped === 'string' ? parseJsonParam(skipped, []) : Array.isArray(skipped) ? skipped : [];
+  const parsedSkipped = parsedSkippedRaw.map((s) => (isPlainObject(s) ? sanitizePlainObject(s) : s));
+
+  const effectiveHeadroom =
     oracleHeadroom !== undefined && oracleHeadroom !== null && oracleHeadroom !== ''
       ? requireFiniteNumber(oracleHeadroom, 'oracleHeadroom')
-      : null;
-  const boolHigher = parseStrictBoolean(higherIsBetter, 'higherIsBetter', true);
+      : typeof existingBase?.oracleHeadroom === 'number' && Number.isFinite(existingBase.oracleHeadroom)
+        ? existingBase.oracleHeadroom
+        : null;
 
-  if (parsedBaselines.length === 0 && (numHeadroom === null || numHeadroom > 0)) {
-    throw makeError('EMPTY_BASELINES_LIST', 'At least one open-source baseline is required when locking baselines.');
+  const boolHigher =
+    higherIsBetter !== undefined && higherIsBetter !== null && higherIsBetter !== ''
+      ? parseStrictBoolean(higherIsBetter, 'higherIsBetter', true)
+      : typeof existingBase?.higherIsBetter === 'boolean'
+        ? existingBase.higherIsBetter
+        : true;
+
+  const mergedBySlug = new Map();
+  const slugSet = new Set(
+    (Array.isArray(project.lockedBaselines) ? project.lockedBaselines : []).filter((s) => isValidBaselineSlug(s))
+  );
+  if (Array.isArray(existingBase?.baselines)) {
+    for (const prev of existingBase.baselines) {
+      if (!isPlainObject(prev) || !isValidBaselineSlug(prev.slug)) {
+        throw makeError('CORRUPT_BASELINES_JSON', `baselines.json ("${baseFile}") contains an invalid baseline record.`);
+      }
+      slugSet.add(prev.slug);
+      mergedBySlug.set(prev.slug, {
+        ...prev,
+        metrics: sanitizePlainObject(prev.metrics),
+      });
+    }
   }
 
-  const normalizedBaselines = [];
-  const slugSet = new Set(Array.isArray(project.lockedBaselines) ? project.lockedBaselines : []);
-  let inferredMetricKey = String(primaryMetricKey || '').trim();
+  let inferredMetricKey =
+    rawPrimaryKey ||
+    (mergedBySlug.size > 0 && typeof existingBase?.primaryMetricKey === 'string' && !FORBIDDEN_OBJECT_KEYS.has(existingBase.primaryMetricKey)
+      ? existingBase.primaryMetricKey
+      : '');
 
   for (const item of parsedBaselines) {
     if (!isPlainObject(item)) {
       throw makeError('INVALID_BASELINES_PARAM', 'Each baseline entry must be a JSON object.');
     }
-    const rawSlug = String(item.slug || item.id || item.name || '').trim();
+    const rawSlug = String(item.slug ?? item.id ?? item.name ?? '').trim();
+    if (
+      !rawSlug ||
+      /[\\/\0]/.test(rawSlug) ||
+      rawSlug === '.' ||
+      rawSlug === '..' ||
+      rawSlug.includes('..') ||
+      FORBIDDEN_OBJECT_KEYS.has(rawSlug)
+    ) {
+      throw makeError('INVALID_BASELINE_SLUG', `Baseline entry has an invalid or unsafe slug "${rawSlug}".`);
+    }
     const bSlug = rawSlug.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
-    if (!bSlug || FORBIDDEN_OBJECT_KEYS.has(bSlug)) {
-      throw makeError('INVALID_BASELINE_SLUG', `Baseline entry is missing a valid "slug" or "name".`);
+    if (!isValidBaselineSlug(bSlug)) {
+      throw makeError('INVALID_BASELINE_SLUG', `Baseline entry has an invalid slug "${rawSlug}".`);
     }
     const repoUrl = String(item.repoUrl || item.repo || item.url || '').trim();
     const commit = String(item.commit || item.commitSha || '').trim();
-    const validRepo =
-      /^(?:https?:\/\/|git@|ssh:\/\/)/i.test(repoUrl) &&
-      !/\b(?:closed[-_]?source|hand[-_]?rolled|pseudocode|unavailable|none)\b/i.test(repoUrl);
-    const validCommit = commit.length >= 4 && !/^(?:none|null|todo|tbd|n\/a)$/i.test(commit);
-    if (!validRepo || !validCommit) {
+    if (!isValidOpenSourceProvenance(repoUrl, commit)) {
       throw makeError(
         'CLOSED_OR_INVALID_BASELINE',
-        `Baseline "${bSlug}" violates open-source SOTA rule: non-empty open-source "repoUrl" and "commit" are mandatory.`
+        `Baseline "${bSlug}" violates open-source SOTA rule: valid open-source "repoUrl" and non-placeholder "commit" are mandatory.`
       );
     }
 
-    const rawMetricsObj = isPlainObject(item.metrics) ? { ...item.metrics } : {};
+    const rawMetricsObj = sanitizePlainObject(item.metrics);
     if (!inferredMetricKey) {
       for (const k of Object.keys(rawMetricsObj)) {
         if (!FORBIDDEN_OBJECT_KEYS.has(k) && typeof rawMetricsObj[k] === 'number' && Number.isFinite(rawMetricsObj[k])) {
@@ -2407,7 +2632,7 @@ export function memoryLockBaselines({
           : {};
 
     slugSet.add(bSlug);
-    normalizedBaselines.push({
+    mergedBySlug.set(bSlug, {
       slug: bSlug,
       name: String(item.name || rawSlug),
       role: String(item.role || 'open-sota'),
@@ -2417,11 +2642,11 @@ export function memoryLockBaselines({
       metrics: metricsObj,
     });
 
-    // Ensure `work/baselines/<bSlug>/UPSTREAM_LOCK.json` exists if directory is created or create lock record cleanly
+    // Ensure `work/baselines/<bSlug>/UPSTREAM_LOCK.json` exists inside confined baseline directory
     const bDir = path.join(resolvedCwd, 'work', 'baselines', bSlug);
     fs.mkdirSync(bDir, { recursive: true });
     const lockFile = path.join(bDir, 'UPSTREAM_LOCK.json');
-    if (!fs.existsSync(lockFile)) {
+    if (!safeLstat(lockFile)) {
       atomicWriteJson(lockFile, {
         slug: bSlug,
         role: String(item.role || 'open-sota'),
@@ -2432,13 +2657,34 @@ export function memoryLockBaselines({
     }
   }
 
-  // Also include any pre-existing subdirectories in `work/baselines/` that have valid UPSTREAM_LOCK.json
+  const normalizedBaselines = [...mergedBySlug.values()];
+  if (normalizedBaselines.length === 0 && (effectiveHeadroom === null || effectiveHeadroom > 0)) {
+    throw makeError('EMPTY_BASELINES_LIST', 'At least one open-source baseline is required when locking baselines.');
+  }
+
+  // Also include any pre-existing valid subdirectories in `work/baselines/` that have valid UPSTREAM_LOCK.json
   const bRoot = path.join(resolvedCwd, 'work', 'baselines');
-  if (fs.existsSync(bRoot)) {
+  const bRootStat = safeLstat(bRoot);
+  if (bRootStat && !bRootStat.isSymbolicLink() && bRootStat.isDirectory()) {
     for (const d of fs.readdirSync(bRoot, { withFileTypes: true })) {
-      if (d.isDirectory() && fs.existsSync(path.join(bRoot, d.name, 'UPSTREAM_LOCK.json'))) {
-        slugSet.add(d.name);
+      if (!d.isSymbolicLink() && d.isDirectory() && isValidBaselineSlug(d.name)) {
+        const lockSt = safeLstat(path.join(bRoot, d.name, 'UPSTREAM_LOCK.json'));
+        if (lockSt && !lockSt.isSymbolicLink() && lockSt.isFile()) {
+          slugSet.add(d.name);
+        }
       }
+    }
+  }
+
+  const mergedSkipped = Array.isArray(existingBase?.skippedBaselines)
+    ? existingBase.skippedBaselines.map((s) => (isPlainObject(s) ? sanitizePlainObject(s) : s))
+    : [];
+  const seenSkippedKeys = new Set(mergedSkipped.map((s) => JSON.stringify(s)));
+  for (const sk of parsedSkipped) {
+    const key = JSON.stringify(sk);
+    if (!seenSkippedKeys.has(key)) {
+      seenSkippedKeys.add(key);
+      mergedSkipped.push(sk);
     }
   }
 
@@ -2458,27 +2704,27 @@ export function memoryLockBaselines({
     schemaVersion: '1.1',
     topicId,
     locked: true,
-    oracleHeadroom: numHeadroom,
+    oracleHeadroom: effectiveHeadroom,
     primaryMetricKey: inferredMetricKey || 'primary',
     higherIsBetter: boolHigher,
     bestOpenSota,
     baselines: normalizedBaselines,
-    skippedBaselines: parsedSkipped,
+    skippedBaselines: mergedSkipped,
     updatedAt: now,
   };
-  atomicWriteJson(baselinesFilePath(resolvedCwd, topicId), baseRecord);
+  atomicWriteJson(baseFile, baseRecord);
 
-  const bbPath = blackboardFilePath(resolvedCwd, topicId);
-  const bb = readJsonPlainOrThrow(bbPath, 'BLACKBOARD_JSON', 'blackboard.json');
   bb.baselineLocked = true;
-  bb.oracleHeadroom = numHeadroom;
+  bb.oracleHeadroom = effectiveHeadroom;
   bb.bestOpenSota = bestOpenSota;
   bb.higherIsBetter = boolHigher;
   bb.primaryMetricKey = inferredMetricKey || 'primary';
-  bb.recommendedNextFocus =
-    numHeadroom !== null && numHeadroom <= 0
-      ? 'ORACLE_NO_HEADROOM detected in R0: conclude topic early with --early-reason ORACLE_NO_HEADROOM.'
-      : 'Start R01 minimal core mechanism targeting top dev-split bottleneck.';
+  if (!(Number(bb.completedRounds) > 0)) {
+    bb.recommendedNextFocus =
+      effectiveHeadroom !== null && effectiveHeadroom <= 0
+        ? 'ORACLE_NO_HEADROOM detected in R0: conclude topic early with --early-reason ORACLE_NO_HEADROOM.'
+        : 'Start R01 minimal core mechanism targeting top dev-split bottleneck.';
+  }
   bb.updatedAt = now;
   atomicWriteJson(bbPath, bb);
 
@@ -2494,7 +2740,7 @@ export function memoryLockBaselines({
     lockedBaselines: project.lockedBaselines,
     bestOpenSota,
     baselines: normalizedBaselines,
-    skippedBaselines: parsedSkipped,
+    skippedBaselines: mergedSkipped,
   };
 }
 
@@ -2533,10 +2779,16 @@ export function memoryRecordRound({
   const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
 
   const bbPath = blackboardFilePath(resolvedCwd, topicId);
-  if (!fs.existsSync(bbPath)) {
+  if (!safeLstat(bbPath)) {
     throw makeError('UNKNOWN_TOPIC', `Topic "${topicId}" is not initialized in memory. Run "memory add-topic" or "project-init".`);
   }
   const bb = readJsonPlainOrThrow(bbPath, 'BLACKBOARD_JSON', 'blackboard.json');
+  if (['SUCCEEDED', 'PIVOTED_AFTER_10', 'PIVOTED_EARLY'].includes(String(bb.status || '').toUpperCase())) {
+    throw makeError(
+      'TOPIC_ALREADY_CONCLUDED',
+      `Topic "${topicId}" is already concluded with status "${bb.status}" and sealed read-only.`
+    );
+  }
   const roundsPerTopic = Number(bb.roundsPerTopic || portfolio.roundsPerTopic || project.roundsPerTopic || 10);
 
   const rawRound = requireNonNegativeFinite(round, 'round');
@@ -2572,10 +2824,11 @@ export function memoryRecordRound({
   }
 
   const boolBeatSota = parseStrictBoolean(beatSota, 'beat-sota');
-  const parsedMetrics = typeof metrics === 'string' ? parseJsonParam(metrics, {}) : metrics;
-  if (!isPlainObject(parsedMetrics)) {
+  const rawParsedMetrics = typeof metrics === 'string' ? parseJsonParam(metrics, {}) : metrics;
+  if (!isPlainObject(rawParsedMetrics)) {
     throw makeError('INVALID_METRICS_JSON', '--metrics must be a JSON object.');
   }
+  const parsedMetrics = sanitizePlainObject(rawParsedMetrics);
 
   const existingRounds = readTopicRoundsJsonl(resolvedCwd, topicId);
   if (existingRounds.some((r) => Number(r.round) === numRound)) {
@@ -3380,31 +3633,70 @@ export function checkHumanDocs({
   const resolvedCwd = path.resolve(cwd);
   const violations = [];
   const checkedFiles = [];
+  const pushDocSymlink = (relPosix) => {
+    violations.push({
+      file: relPosix,
+      rule: 'SYMLINK_FORBIDDEN_IN_DOCS',
+      line: 1,
+      detail: `Human report path "${relPosix}" cannot be a symbolic link or directory junction.`,
+    });
+  };
+
+  const workStat = safeLstat(path.join(resolvedCwd, 'work'));
+  if (workStat && workStat.isSymbolicLink()) {
+    pushDocSymlink('work');
+    return { ok: false, checkedFiles, violationCount: violations.length, violations };
+  }
 
   const portfolioMd = path.join(resolvedCwd, 'work', 'PORTFOLIO.md');
-  if (fs.existsSync(portfolioMd)) {
-    checkedFiles.push('work/PORTFOLIO.md');
-    violations.push(...inspectSingleHumanMarkdown(portfolioMd, 'work/PORTFOLIO.md', 80, 8));
+  const portStat = safeLstat(portfolioMd);
+  if (portStat) {
+    if (portStat.isSymbolicLink()) {
+      pushDocSymlink('work/PORTFOLIO.md');
+    } else if (portStat.isFile()) {
+      checkedFiles.push('work/PORTFOLIO.md');
+      violations.push(...inspectSingleHumanMarkdown(portfolioMd, 'work/PORTFOLIO.md', 80, 8));
+    }
+  }
+
+  const topicsRoot = path.join(resolvedCwd, 'work', 'topics');
+  const topicsRootStat = safeLstat(topicsRoot);
+  if (topicsRootStat && topicsRootStat.isSymbolicLink()) {
+    pushDocSymlink('work/topics');
+    return { ok: false, checkedFiles, violationCount: violations.length, violations };
   }
 
   const topicIds = [];
   if (topic && String(topic).trim()) {
     topicIds.push(validateTopicId(topic));
-  } else {
-    const topicsRoot = path.join(resolvedCwd, 'work', 'topics');
-    if (fs.existsSync(topicsRoot)) {
-      for (const entry of fs.readdirSync(topicsRoot, { withFileTypes: true })) {
-        if (entry.isDirectory()) topicIds.push(entry.name);
+  } else if (topicsRootStat && topicsRootStat.isDirectory()) {
+    for (const entry of fs.readdirSync(topicsRoot, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) {
+        pushDocSymlink(`work/topics/${entry.name}`);
+      } else if (entry.isDirectory()) {
+        topicIds.push(entry.name);
       }
     }
   }
 
   for (const tId of topicIds) {
-    const topicMd = path.join(resolvedCwd, 'work', 'topics', tId, 'TOPIC.md');
+    const topicDir = path.join(resolvedCwd, 'work', 'topics', tId);
+    const topicDirStat = safeLstat(topicDir);
+    if (topicDirStat && topicDirStat.isSymbolicLink()) {
+      pushDocSymlink(`work/topics/${tId}`);
+      continue;
+    }
+
+    const topicMd = path.join(topicDir, 'TOPIC.md');
     const relTopicMd = `work/topics/${tId}/TOPIC.md`;
-    if (fs.existsSync(topicMd)) {
-      checkedFiles.push(relTopicMd);
-      violations.push(...inspectSingleHumanMarkdown(topicMd, relTopicMd, 100, 8));
+    const topicMdStat = safeLstat(topicMd);
+    if (topicMdStat) {
+      if (topicMdStat.isSymbolicLink()) {
+        pushDocSymlink(relTopicMd);
+      } else if (topicMdStat.isFile()) {
+        checkedFiles.push(relTopicMd);
+        violations.push(...inspectSingleHumanMarkdown(topicMd, relTopicMd, 100, 8));
+      }
     } else if (Boolean(requireTopicDoc) && topic && String(topic).trim()) {
       violations.push({
         file: relTopicMd,
@@ -3414,17 +3706,25 @@ export function checkHumanDocs({
       });
     }
 
-    const roundsDir = path.join(resolvedCwd, 'work', 'topics', tId, 'rounds');
-    if (fs.existsSync(roundsDir)) {
-      const roundFiles = fs
-        .readdirSync(roundsDir, { withFileTypes: true })
-        .filter((e) => e.isFile() && /^round-.*\.md$/i.test(e.name))
-        .sort((a, b) => a.name.localeCompare(b.name));
-      for (const rf of roundFiles) {
-        const absRf = path.join(roundsDir, rf.name);
-        const relRf = `work/topics/${tId}/rounds/${rf.name}`;
-        checkedFiles.push(relRf);
-        violations.push(...inspectSingleHumanMarkdown(absRf, relRf, 100, 8));
+    const roundsDir = path.join(topicDir, 'rounds');
+    const roundsDirStat = safeLstat(roundsDir);
+    if (roundsDirStat) {
+      if (roundsDirStat.isSymbolicLink()) {
+        pushDocSymlink(`work/topics/${tId}/rounds`);
+      } else if (roundsDirStat.isDirectory()) {
+        const roundEntries = fs
+          .readdirSync(roundsDir, { withFileTypes: true })
+          .sort((a, b) => a.name.localeCompare(b.name));
+        for (const rf of roundEntries) {
+          const absRf = path.join(roundsDir, rf.name);
+          const relRf = `work/topics/${tId}/rounds/${rf.name}`;
+          if (rf.isSymbolicLink()) {
+            pushDocSymlink(relRf);
+          } else if (rf.isFile() && /^round-.*\.md$/i.test(rf.name)) {
+            checkedFiles.push(relRf);
+            violations.push(...inspectSingleHumanMarkdown(absRf, relRf, 100, 8));
+          }
+        }
       }
     }
   }
@@ -3558,7 +3858,7 @@ if (isMain) {
         skipped: flags.skipped || '[]',
         oracleHeadroom: flags['oracle-headroom'],
         primaryMetricKey: flags['primary-metric'] || '',
-        higherIsBetter: flags['higher-is-better'] ?? true,
+        higherIsBetter: flags['higher-is-better'],
       });
       console.log(
         asJson

@@ -3397,3 +3397,320 @@ test('T48. [v1.1 Pure Human Reports] doc check & stop-gate reject >100 lines, ma
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('T49. [Security · CSO-01] Baseline slug traversal ("..", "../pwn", "__proto__") and placeholder commits ("....") blocked across lock-baselines & project.json', () => {
+  const tmp = makeTmpDir('eureka-t49-cso01-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+
+    for (const badSlug of ['..', '.', '../escape', 'a..b', '.hidden', 'trailing.', '__proto__', 'constructor']) {
+      assert.throws(
+        () =>
+          memoryLockBaselines({
+            cwd: tmp,
+            topic: 'T1',
+            baselines: [{ slug: badSlug, repoUrl: 'https://github.com/org/repo', commit: '1234abcd', primary: 0.5 }],
+          }),
+        /INVALID_BASELINE_SLUG/
+      );
+    }
+    assert.equal(fs.existsSync(path.join(tmp, 'work', 'UPSTREAM_LOCK.json')), false);
+
+    for (const [badUrl, badCommit] of [
+      ['https://github.com/org/repo', '....'],
+      ['https://github.com/org/repo', 'todo'],
+      ['https://github.com/org/repo', 'placeholder'],
+      ['https://example.com/fake/repo', '1234abcd'],
+      ['https://github.com/...', '1234abcd'],
+    ]) {
+      assert.throws(
+        () =>
+          memoryLockBaselines({
+            cwd: tmp,
+            topic: 'T1',
+            baselines: [{ slug: 's3fifo', repoUrl: badUrl, commit: badCommit, primary: 0.5 }],
+          }),
+        /CLOSED_OR_INVALID_BASELINE/
+      );
+    }
+
+    // Tampered `lockedBaselines: [".."]` in `project.json` fails closed!
+    const projPath = path.join(tmp, `.${SLUG}`, 'project.json');
+    const tampered = JSON.parse(fs.readFileSync(projPath, 'utf8'));
+    tampered.baselineLocked = true;
+    tampered.lockedBaselines = ['..'];
+    atomicWriteJson(projPath, tampered);
+
+    const specTx = writeWorkerTranscript(tmp, '.spec.jsonl', 'res-specialist');
+    const denied = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't49-bad-lb',
+        transcriptPath: specTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'a.py') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(denied.decision, 'deny');
+    assert.match(denied.reason, /Corrupt project manifest/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T50. [Security · CSO-02] OVERLAP_ADDED_BASELINE lock-baselines merges losslessly preserving R0 bestOpenSota, corrupt baselines.json fails closed, and concluded topics block record-round', () => {
+  const tmp = makeTmpDir('eureka-t50-cso02-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', roundsPerTopic: 10 });
+
+    // R0 locks lru-default(0.62) + s3fifo(0.74) with oracleHeadroom=0.18
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      baselines: [
+        { slug: 'lru-default', role: 'anchor', repoUrl: 'https://github.com/cachebench/lru-ref', commit: '1122aabb', primary: 0.62 },
+        { slug: 's3fifo', role: 'open-sota', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', primary: 0.74 },
+      ],
+      skipped: [{ name: 'Broken23', reason: '15m timeout' }],
+      oracleHeadroom: 0.18,
+    });
+
+    // R04 adds overlap baseline (0.71 < 0.74) without passing oracleHeadroom -> preserves R0 baselines, headroom, and bestOpenSota=0.74!
+    const secondLock = memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      baselines: [
+        { slug: 'wtinylfu', role: 'overlap-sota', repoUrl: 'https://github.com/ben-manes/caffeine', commit: 'abcd5678', primary: 0.71 },
+      ],
+    });
+    assert.equal(secondLock.baselines.length, 3);
+    assert.equal(secondLock.bestOpenSota.slug, 's3fifo');
+    assert.equal(secondLock.bestOpenSota.primaryMetric, 0.74);
+    assert.equal(secondLock.skippedBaselines.length, 1);
+
+    const bb = memoryQuery({ cwd: tmp, mode: 'brief', topic: 'T1' });
+    assert.equal(bb.bestOpenSota.primaryMetric, 0.74);
+
+    // Corrupt baselines.json fails closed with CORRUPT_BASELINES_JSON
+    const baseFile = path.join(tmp, `.${SLUG}`, 'memory', 'topics', 'T1', 'baselines.json');
+    const savedBase = fs.readFileSync(baseFile, 'utf8');
+    fs.writeFileSync(baseFile, '{ bad json', 'utf8');
+    assert.throws(
+      () =>
+        memoryLockBaselines({
+          cwd: tmp,
+          topic: 'T1',
+          baselines: [{ slug: 'clock-pro', repoUrl: 'https://github.com/org/clock', commit: '11112222', primary: 0.68 }],
+        }),
+      /CORRUPT_BASELINES_JSON/
+    );
+    fs.writeFileSync(baseFile, savedBase, 'utf8');
+
+    // Conclude topic early (ORACLE_NO_HEADROOM) -> subsequent `memory record-round` MUST throw TOPIC_ALREADY_CONCLUDED!
+    memoryConcludeTopic({ cwd: tmp, topic: 'T1', earlyReason: 'ORACLE_NO_HEADROOM' });
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmp,
+          topic: 'T1',
+          round: 1,
+          parent: 'R0',
+          site: 'post-conclude',
+          beatSota: false,
+          metrics: { primary: 0.7 },
+        }),
+      /TOPIC_ALREADY_CONCLUDED/
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T51. [Security · CSO-03] Symlink & Windows NTFS Junction escapes blocked in layout-check and doc check', () => {
+  const tmp = makeTmpDir('eureka-t51-cso03-');
+  const outsideDir = makeTmpDir('eureka-t51-outside-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+
+    // Create hidden directory without UPSTREAM_LOCK.json and link `work/baselines/sneaky-junction` -> hidden
+    const hiddenDir = path.join(outsideDir, 'closed-hidden');
+    fs.mkdirSync(hiddenDir, { recursive: true });
+    fs.writeFileSync(path.join(hiddenDir, 'snooper.py'), 'open("splits/test/secret.json")\n', 'utf8');
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(hiddenDir, path.join(tmp, 'work', 'baselines', 'sneaky-junction'), dirLinkType);
+
+    const layoutRes = checkWorkspaceLayout({ cwd: tmp, strict: true });
+    assert.equal(layoutRes.ok, false);
+    assert.ok(layoutRes.violations.some((v) => v.rule === 'SYMLINK_FORBIDDEN_IN_WORKSPACE'));
+
+    // Replace `work/topics/T1/rounds` with a junction pointing outside -> `doc check` rejects with SYMLINK_FORBIDDEN_IN_DOCS!
+    const roundsDir = path.join(tmp, 'work', 'topics', 'T1', 'rounds');
+    fs.rmSync(roundsDir, { recursive: true, force: true });
+    const extRounds = path.join(outsideDir, 'ext-rounds');
+    fs.mkdirSync(extRounds, { recursive: true });
+    fs.writeFileSync(path.join(extRounds, 'round-01.md'), '# Clean looking external file\n', 'utf8');
+    fs.symlinkSync(extRounds, roundsDir, dirLinkType);
+
+    const docRes = checkHumanDocs({ cwd: tmp, topic: 'T1' });
+    assert.equal(docRes.ok, false);
+    assert.ok(docRes.violations.some((v) => v.rule === 'SYMLINK_FORBIDDEN_IN_DOCS'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('T52. [Security · CSO-04] Malformed project.json fields fail closed across pre-tool-write, layout-check, and project-init, and prototype keys are sanitized', () => {
+  const tmp = makeTmpDir('eureka-t52-cso04-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    fs.mkdirSync(path.join(tmp, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'data', 'raw.csv'), 'a,b\n1,2\n', 'utf8');
+    initProjectWorkspace({ cwd: tmp, csDomain: 'systems-net' });
+
+    const projPath = path.join(tmp, `.${SLUG}`, 'project.json');
+    const specTx = writeWorkerTranscript(tmp, '.spec.jsonl', 'res-specialist');
+
+    // 1. Malformed `baselineLocked: "true"` or object elements in `mountedReadOnlyPaths` or `"[]"` root -> ALL fail closed!
+    for (const badContent of [
+      JSON.stringify({ baselineLocked: 'true', mountedReadOnlyPaths: [{ path: 'data' }] }),
+      JSON.stringify({ baselineLocked: true, mountedReadOnlyPaths: ['../escape'] }),
+      '[]',
+    ]) {
+      fs.writeFileSync(projPath, badContent, 'utf8');
+
+      const hookRes = runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: 't52-malformed',
+          transcriptPath: specTx,
+          cwd: tmp,
+          toolCall: { name: 'edit_file', args: { Path: path.join(tmp, 'data', 'raw.csv') } },
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(hookRes.decision, 'deny');
+      assert.match(hookRes.reason, /Corrupt project manifest/);
+
+      const layoutRes = checkWorkspaceLayout({ cwd: tmp });
+      assert.equal(layoutRes.ok, false);
+      assert.ok(layoutRes.violations.some((v) => v.rule === 'CORRUPT_PROJECT_JSON'));
+
+      assert.throws(() => initProjectWorkspace({ cwd: tmp, force: false }), /CORRUPT_PROJECT_MANIFEST/);
+    }
+
+    // Restore clean project via `force: true` and verify prototype-key rejection & stripping
+    initProjectWorkspace({ cwd: tmp, force: true });
+    assert.throws(
+      () =>
+        memoryLockBaselines({
+          cwd: tmp,
+          topic: 'T1',
+          primaryMetricKey: '__proto__',
+          baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', primary: 0.74 }],
+        }),
+      /INVALID_METRIC_KEY/
+    );
+
+    const rec = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      parent: 'R0',
+      site: 'clean-site',
+      beatSota: false,
+      metrics: JSON.parse('{"hitRate":0.71,"__proto__":{"polluted":true},"constructor":"bad"}'),
+    });
+    assert.equal(Object.hasOwn(rec.champion.metrics, '__proto__'), false);
+    assert.equal(Object.hasOwn(rec.champion.metrics, 'constructor'), false);
+    assert.equal(({}).polluted, undefined);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T53. [Security · CSO-05] Dynamic ext-* 4-quadrant kernel blacklist, forged SKILL.md 65..85 line compliance, and Lite/fast-track Stop-Gate doc purity', () => {
+  const tmp = makeTmpDir('eureka-t53-cso05-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'fast-track', preset: 'lite', topic: 'T1' });
+
+    // 1. Forged `ext-*` role enforces all 4-quadrant denies (topics, baselines, framework) in both kernel and ownership.json while keeping SKILL.md in 65..85 lines
+    const forged = forgeAgent({
+      name: 'ext-plot-polisher',
+      title: 'Vector Plot Polisher',
+      goal: 'Polish SVG plots inside extension sandbox',
+      cwd: tmp,
+    });
+    assert.ok(forged.lineCount >= 65 && forged.lineCount <= 85, `got lineCount=${forged.lineCount}`);
+    assert.equal(validateForgedAgent({ roleName: 'ext-plot-polisher', cwd: tmp }).ok, true);
+
+    // Even if ownership.json were misconfigured to allow `work/**`, kernel `extForbidden` blocks topics/, baselines/, and framework/!
+    atomicWriteJson(path.join(tmp, `.${SLUG}`, 'ownership.json'), {
+      'ext-plot-polisher': { allow: ['work/**'] },
+    });
+    const extTx = writeWorkerTranscript(tmp, '.ext.jsonl', 'ext-plot-polisher');
+    for (const forbiddenRel of [
+      path.join(tmp, 'work', 'topics', 'T1', 'TOPIC.md'),
+      path.join(tmp, 'work', 'baselines', 's3fifo', 'adapter.py'),
+      path.join(tmp, 'work', 'framework', 'evaluator', 'eval.py'),
+    ]) {
+      const res = runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: 't53-ext-guard',
+          transcriptPath: extTx,
+          cwd: tmp,
+          toolCall: { name: 'write_file', args: { Path: forbiddenRel } },
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(res.decision, 'deny', `Expected kernel deny for ext-* targeting "${forbiddenRel}"`);
+      assert.match(res.reason, /Zero-Trust Extension Guard/);
+    }
+
+    // 2. Stop-Gate enforces human report purity in `fast-track` & `Lite` mode for BOTH `@res-lead` and `@res-specialist`!
+    fs.writeFileSync(path.join(tmp, 'work', 'plan', 'problem-sheet.md'), '# Survey Scope\n', 'utf8');
+    fs.writeFileSync(path.join(tmp, 'work', 'deliverables', 'survey.md'), '# Survey Deliverable\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tmp, 'work', 'topics', 'T1', 'TOPIC.md'),
+      '# T1 Survey\n- Internal leak: Gate N2 and passedGuardrails=true\n',
+      'utf8'
+    );
+
+    const leadSkillPath = path.join(PLUGIN_DIR, 'skills', `${SLUG}-lead`, 'SKILL.md');
+    const specSkillPath = path.join(PLUGIN_DIR, 'skills', `${SLUG}-specialist`, 'SKILL.md');
+    const leadTx = writeWorkerTranscript(tmp, '.lead.jsonl', 'res-lead', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: leadSkillPath } }] },
+      { type: 'PLANNER_RESPONSE', content: 'LEAD_STATUS: READY' },
+    ]);
+    const specTx = writeWorkerTranscript(tmp, '.spec.jsonl', 'res-specialist', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: specSkillPath } }] },
+      { type: 'PLANNER_RESPONSE', content: 'EXPERIMENT_STATUS: READY_FOR_REVIEW' },
+    ]);
+
+    for (const [cid, tx] of [
+      ['t53-lead-fast', leadTx],
+      ['t53-spec-lite', specTx],
+    ]) {
+      const blocked = runHook(
+        STOP_HOOK,
+        {
+          conversationId: cid,
+          transcriptPath: tx,
+          cwd: tmp,
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          continuationActive: false,
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(blocked.decision, 'continue', `Expected Stop-Gate purity block for ${cid}`);
+      assert.match(blocked.reason, /human report purity check failed/);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

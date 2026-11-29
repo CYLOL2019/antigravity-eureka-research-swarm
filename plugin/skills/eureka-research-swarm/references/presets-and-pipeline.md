@@ -29,15 +29,15 @@
 {
   "res-lead": {
     "allow": ["work/PORTFOLIO.md", "work/topics/*/TOPIC.md", "work/plan/**", "work/literature/**", ".eureka-research-swarm/**"],
-    "deny": ["work/topics/*/methods/**", "work/experiments/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
+    "deny": ["work/topics/*/methods/**", "work/experiments/**", "work/baselines/**", "work/framework/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
   },
   "res-specialist": {
-    "allow": ["work/topics/*/methods/**", "work/topics/*/rounds/**", "work/experiments/**", "work/data/**", "work/framework/**", "work/baselines/**", "work/drafts/**", "work/deliverables/**"],
+    "allow": ["work/topics/*/methods/**", "work/topics/*/rounds/**", "work/experiments/**", "work/data/**", "work/framework/**", "work/baselines/**", "work/deliverables/**", "work/drafts/**", "work/topics/*/TOPIC.md"],
     "deny": ["work/reviews/**", "work/repro-reports/**", ".eureka-research-swarm/**"]
   },
   "res-reviewer": {
     "allow": ["work/reviews/**"],
-    "deny": ["work/topics/**", "work/experiments/**", "work/baselines/**", "work/framework/**", "work/drafts/**", "work/deliverables/**", "work/plan/**", ".eureka-research-swarm/**"]
+    "deny": ["work/topics/**", "work/experiments/**", "work/baselines/**", "work/framework/**", "work/deliverables/**", "work/drafts/**", "work/extensions/**", "work/plan/**", ".eureka-research-swarm/**"]
   }
 }
 ```

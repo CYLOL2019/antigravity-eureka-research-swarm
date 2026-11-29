@@ -239,10 +239,94 @@ export function projectFilePath(cwd) {
   return path.join(cwd, `.${pluginSlug()}`, 'project.json');
 }
 
+export function isValidBaselineSlug(raw) {
+  if (typeof raw !== 'string') return false;
+  const s = raw.trim();
+  if (!s || FORBIDDEN_OBJECT_KEYS.has(s)) return false;
+  if (s === '.' || s === '..' || s.includes('..') || s.endsWith('.')) return false;
+  return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(s);
+}
+
+export function validateProjectManifestObject(parsed, filePath, slug = pluginSlug()) {
+  if (!isPlainObject(parsed)) {
+    return {
+      ok: false,
+      reason: `[${slug}-lock] Corrupt project manifest ${filePath}: root must be a JSON object (fail closed).`,
+    };
+  }
+  const bLocked = safeOwnGet(parsed, 'baselineLocked');
+  if (bLocked !== undefined && typeof bLocked !== 'boolean') {
+    return {
+      ok: false,
+      reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "baselineLocked" must be a boolean (fail closed).`,
+    };
+  }
+  const modeVal = safeOwnGet(parsed, 'mode');
+  if (modeVal !== undefined && (typeof modeVal !== 'string' || !['greenfield', 'mount', 'fast-track'].includes(modeVal))) {
+    return {
+      ok: false,
+      reason: `[${slug}-lock] Corrupt project manifest ${filePath}: invalid "mode" (fail closed).`,
+    };
+  }
+  for (const pathArrField of ['mountedReadOnlyPaths', 'sealedPaths']) {
+    const val = safeOwnGet(parsed, pathArrField);
+    if (val !== undefined) {
+      const validStrings =
+        Array.isArray(val) &&
+        val.every(
+          (x) =>
+            typeof x === 'string' &&
+            x.trim().length > 0 &&
+            !x.includes('\0') &&
+            x.trim() !== '.' &&
+            x.trim() !== '..' &&
+            !x.split(/[\\/]+/).includes('..')
+        );
+      if (!validStrings) {
+        return {
+          ok: false,
+          reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "${pathArrField}" must be an array of safe non-empty relative path strings (fail closed).`,
+        };
+      }
+    }
+  }
+  const lbVal = safeOwnGet(parsed, 'lockedBaselines');
+  if (lbVal !== undefined) {
+    if (!Array.isArray(lbVal) || !lbVal.every((x) => isValidBaselineSlug(x))) {
+      return {
+        ok: false,
+        reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "lockedBaselines" must be an array of valid baseline slugs (fail closed).`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
 export function readProjectConfig(baseDir, slug = pluginSlug()) {
   const p = path.join(baseDir, `.${slug}`, 'project.json');
-  if (!fs.existsSync(p)) {
-    return { exists: false, corrupt: false, project: null, path: p };
+  let lst;
+  try {
+    lst = fs.lstatSync(p);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { exists: false, corrupt: false, project: null, path: p };
+    }
+    return {
+      exists: true,
+      corrupt: true,
+      project: null,
+      path: p,
+      reason: `[${slug}-lock] Unreadable project manifest ${p} (fail closed).`,
+    };
+  }
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    return {
+      exists: true,
+      corrupt: true,
+      project: null,
+      path: p,
+      reason: `[${slug}-lock] Corrupt project manifest ${p}: symbolic links and non-files are forbidden (fail closed).`,
+    };
   }
   let parsed;
   try {
@@ -256,26 +340,15 @@ export function readProjectConfig(baseDir, slug = pluginSlug()) {
       reason: `[${slug}-lock] Corrupt project manifest ${p} (fail closed).`,
     };
   }
-  if (!isPlainObject(parsed)) {
+  const check = validateProjectManifestObject(parsed, p, slug);
+  if (!check.ok) {
     return {
       exists: true,
       corrupt: true,
       project: null,
       path: p,
-      reason: `[${slug}-lock] Corrupt project manifest ${p}: root must be a JSON object (fail closed).`,
+      reason: check.reason,
     };
-  }
-  for (const arrField of ['mountedReadOnlyPaths', 'sealedPaths', 'lockedBaselines']) {
-    const val = safeOwnGet(parsed, arrField);
-    if (val !== undefined && !Array.isArray(val)) {
-      return {
-        exists: true,
-        corrupt: true,
-        project: null,
-        path: p,
-        reason: `[${slug}-lock] Corrupt project manifest ${p}: "${arrField}" must be an array (fail closed).`,
-      };
-    }
   }
   return { exists: true, corrupt: false, project: parsed, path: p };
 }
@@ -597,7 +670,7 @@ function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slu
 
     if (Array.isArray(project.lockedBaselines)) {
       for (const bSlug of project.lockedBaselines) {
-        if (typeof bSlug === 'string' && bSlug.trim()) {
+        if (isValidBaselineSlug(bSlug)) {
           if (matchesProtectedEntry(`work/baselines/${bSlug.trim()}`, normFile, baseDir)) {
             return {
               allowed: false,
@@ -732,6 +805,9 @@ function enforceHardKernelInvariants({ role, baseRole, normFile, filePath, baseD
   if (role.startsWith('ext-') || baseRole.startsWith('ext-')) {
     const extForbidden = [
       `.${slug}/**`,
+      'work/topics/**',
+      'work/baselines/**',
+      'work/framework/**',
       'work/reviews/**',
       'work/repro-reports/**',
       'work/experiments/**/raw/**',

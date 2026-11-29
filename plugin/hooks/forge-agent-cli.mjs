@@ -237,7 +237,7 @@ function renderExtensionSkillMd({
     '- **独占写入沙箱（Allow）**：',
     `  - \`${outputDir}/**\`（所有产物、辅助脚本、图表与复验说明均须落盘在此目录内）`,
     '- **内核硬禁写红线（Deny，不可覆盖）**：',
-    `  - 严禁写入 \`work/reviews/**\`、\`work/repro-reports/**\`、\`work/experiments/**/raw/**\`、\`work/deliverables/**\` 与 \`.${slug}/**\`。`,
+    `  - 严禁写入 \`work/topics/**\`、\`work/baselines/**\`、\`work/framework/**\`、\`work/reviews/**\`、\`work/repro-reports/**\`、\`work/experiments/**/raw/**\`、\`work/deliverables/**\` 与 \`.${slug}/**\`。`,
     '  - 严禁使用 `edit_file` 篡改上游原始实验日志，严禁代写评审报告或直接改写最终结论草稿。',
     '',
     '## 3. 绑定工具链、MCP 服务与缺失降级守则',
@@ -550,7 +550,15 @@ export function validateForgedAgent({ roleName, cwd = process.cwd() } = {}) {
           errors.push(`Role "${roleName}" is not registered with a non-empty allow list in ownership.json.`);
         }
         const denies = isPlainObject(rule) && Array.isArray(rule.deny) ? rule.deny : [];
-        for (const reqDeny of ['work/reviews/**', 'work/repro-reports/**', 'work/experiments/**/raw/**', 'work/deliverables/**']) {
+        for (const reqDeny of [
+          'work/topics/**',
+          'work/baselines/**',
+          'work/framework/**',
+          'work/reviews/**',
+          'work/repro-reports/**',
+          'work/experiments/**/raw/**',
+          'work/deliverables/**',
+        ]) {
           if (!denies.includes(reqDeny)) {
             errors.push(`Role "${roleName}" in ownership.json is missing mandatory kernel deny glob "${reqDeny}".`);
           }

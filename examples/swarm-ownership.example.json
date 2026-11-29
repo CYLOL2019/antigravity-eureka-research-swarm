@@ -159,6 +159,15 @@
   },
   "ext-figure-stylist": {
     "allow": ["work/extensions/ext-figure-stylist/**"],
-    "deny": ["work/reviews/**", "work/repro-reports/**", "work/experiments/**/raw/**", "work/deliverables/**", ".eureka-research-swarm/**"]
+    "deny": [
+      "work/topics/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/reviews/**",
+      "work/repro-reports/**",
+      "work/experiments/**/raw/**",
+      "work/deliverables/**",
+      ".eureka-research-swarm/**"
+    ]
   }
 }
