@@ -1,55 +1,161 @@
 {
   "res-lead": {
-    "allow": ["work/plan/**", ".eureka-research-swarm/**"],
-    "deny": ["work/experiments/**", "work/deliverables/**", "work/framework/**", "work/reviews/**", "work/repro-reports/**"]
+    "allow": [
+      "work/PORTFOLIO.md",
+      "work/topics/*/TOPIC.md",
+      "work/plan/**",
+      ".eureka-research-swarm/**"
+    ],
+    "deny": [
+      "work/topics/*/methods/**",
+      "work/experiments/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/deliverables/**",
+      "work/reviews/**",
+      "work/repro-reports/**"
+    ]
   },
   "res-librarian": {
     "allow": ["work/literature/**"],
-    "deny": ["work/experiments/**", "work/deliverables/**", "work/reviews/**", ".eureka-research-swarm/**"]
+    "deny": [
+      "work/topics/**",
+      "work/experiments/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/deliverables/**",
+      "work/reviews/**",
+      ".eureka-research-swarm/**"
+    ]
   },
   "res-methodologist": {
     "allow": ["work/plan/**"],
-    "deny": ["work/experiments/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
+    "deny": [
+      "work/topics/*/methods/**",
+      "work/experiments/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/deliverables/**",
+      "work/reviews/**",
+      "work/repro-reports/**",
+      ".eureka-research-swarm/**"
+    ]
   },
   "res-specialist": {
-    "allow": ["work/experiments/**"],
-    "deny": ["work/reviews/**", "work/repro-reports/**", "work/deliverables/**", ".eureka-research-swarm/**"]
+    "allow": [
+      "work/topics/*/methods/**",
+      "work/topics/*/rounds/**",
+      "work/experiments/**",
+      "work/data/**",
+      "work/framework/**",
+      "work/baselines/**"
+    ],
+    "deny": [
+      "work/reviews/**",
+      "work/repro-reports/**",
+      "work/deliverables/**",
+      ".eureka-research-swarm/**"
+    ]
   },
   "res-synthesizer": {
     "allow": ["work/deliverables/**", "work/drafts/**"],
-    "deny": ["work/experiments/**/raw/**", "work/reviews/**", "work/repro-reports/**", ".eureka-research-swarm/**"]
+    "deny": [
+      "work/topics/*/methods/**",
+      "work/experiments/**/raw/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/reviews/**",
+      "work/repro-reports/**",
+      ".eureka-research-swarm/**"
+    ]
   },
   "res-reviewer": {
     "allow": ["work/reviews/**"],
-    "deny": ["work/deliverables/**", "work/drafts/**", "work/experiments/**", "work/framework/**", "work/extensions/**", "work/plan/**", ".eureka-research-swarm/**"]
+    "deny": [
+      "work/topics/**",
+      "work/experiments/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/deliverables/**",
+      "work/drafts/**",
+      "work/extensions/**",
+      "work/plan/**",
+      ".eureka-research-swarm/**"
+    ]
   },
   "res-evolver": {
-    "allow": ["work/plan/evolution/**", ".eureka-research-swarm/ledger.jsonl"],
-    "deny": ["work/experiments/**/raw/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
+    "allow": [
+      "work/PORTFOLIO.md",
+      "work/topics/*/TOPIC.md",
+      "work/topics/*/rounds/**",
+      "work/plan/evolution/**",
+      ".eureka-research-swarm/ledger.jsonl",
+      ".eureka-research-swarm/memory/**",
+      ".eureka-research-swarm/project.json"
+    ],
+    "deny": [
+      "work/topics/*/methods/**",
+      "work/experiments/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/deliverables/**",
+      "work/reviews/**",
+      "work/repro-reports/**"
+    ]
   },
   "res-scheduler": {
-    "allow": ["work/plan/schedule/**", ".eureka-research-swarm/budget.json", ".eureka-research-swarm/cache-index.json"],
-    "deny": ["work/experiments/**/raw/**", "work/deliverables/**", "work/reviews/**"]
+    "allow": [
+      "work/plan/schedule/**",
+      ".eureka-research-swarm/budget.json",
+      ".eureka-research-swarm/cache-index.json"
+    ],
+    "deny": [
+      "work/topics/**",
+      "work/experiments/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/deliverables/**",
+      "work/reviews/**",
+      "work/repro-reports/**"
+    ]
   },
   "fw-architect": {
     "allow": ["work/plan/framework/**", "work/framework/interfaces/**"],
     "deny": ["work/experiments/**/raw/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
   },
   "fw-developer": {
-    "allow": ["work/framework/modules/**"],
+    "allow": [
+      "work/framework/loader/**",
+      "work/framework/evaluator/**",
+      "work/framework/diagnostics/**",
+      "work/framework/modules/**"
+    ],
     "deny": ["work/reviews/**", "work/repro-reports/**", "work/deliverables/**", "work/experiments/**/raw/**"]
   },
   "fw-integrator": {
-    "allow": ["work/framework/**"],
+    "allow": ["work/framework/**", "work/baselines/**", "work/data/**"],
     "deny": ["work/reviews/**", "work/repro-reports/**", "work/deliverables/**", "work/experiments/**/raw/**"]
   },
   "fw-reproducer": {
     "allow": ["work/repro-reports/**"],
-    "deny": ["work/framework/**", "work/experiments/**", "work/deliverables/**", "work/drafts/**", "work/reviews/**", ".eureka-research-swarm/**"]
+    "deny": [
+      "work/topics/**",
+      "work/framework/**",
+      "work/baselines/**",
+      "work/experiments/**",
+      "work/deliverables/**",
+      "work/drafts/**",
+      "work/reviews/**",
+      ".eureka-research-swarm/**"
+    ]
   },
   "role-foundry": {
-    "allow": [".eureka-research-swarm/custom-skills/**", ".eureka-research-swarm/ownership.json", "work/plan/foundry/**"],
-    "deny": ["work/experiments/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
+    "allow": [
+      ".eureka-research-swarm/custom-skills/**",
+      ".eureka-research-swarm/ownership.json",
+      "work/plan/foundry/**"
+    ],
+    "deny": ["work/topics/*/methods/**", "work/experiments/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
   },
   "ext-figure-stylist": {
     "allow": ["work/extensions/ext-figure-stylist/**"],
