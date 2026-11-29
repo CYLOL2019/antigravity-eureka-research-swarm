@@ -15,11 +15,15 @@ import {
   atomicWriteJson,
   hasWindowsAdsStream,
   isPlainObject,
+  ownershipFilePath,
   parseSafeFlags,
   pluginSlug,
+  projectFilePath,
   resolveDeepestRealPath,
   safeOwnGet,
 } from './lib-swarm-scope.mjs';
+
+export { projectFilePath };
 
 export const VALID_OUTCOME_TYPES = new Set([
   'POSITIVE',
@@ -1157,13 +1161,13 @@ export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
         const passEvoSteps = routeNodes.filter(
           (e, idx) =>
             e.reviewVerdict === 'PASS' &&
-            e.evolveDecision !== 'PRUNE' &&
+            e.evolveDecision !== 'DEBUG' &&
             typeof e.deltaFromParent === 'number' &&
             !(idx === 0 && e.parentId === null && e.deltaFromParent === 0)
         );
         if (passEvoSteps.length < diminishingLimit) return false;
         const tail = passEvoSteps.slice(-diminishingLimit);
-        return tail.every((e) => Math.abs(Number(e.deltaFromParent)) < minDelta);
+        return tail.every((e) => Number(e.deltaFromParent) < minDelta);
       });
       if (allActiveRoutesPlateaued) {
         triggeredCriteria.push('DIMINISHING_RETURNS');
@@ -1259,11 +1263,2209 @@ export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
   return format === 'markdown' ? markdown : result;
 }
 
+// ============================================================================
+// v1.1 Standardized 4-Quadrant Project Scaffolder, Dual-Track 10-Round Memory,
+// Anti-Rubber-Stamp Novelty Verifier & Zero-Jargon Human Report Purity Gate
+// ============================================================================
+
+export const VALID_PROJECT_MODES = new Set(['auto', 'greenfield', 'mount', 'fast-track']);
+export const VALID_METHOD_MODALITIES = new Set(['code-plugin', 'config-override', 'source-patch']);
+export const VALID_ROUND_KINDS = new Set(['explore', 'lean-down', 'ablation', 'stress', 'scaling', 'multiseed']);
+export const VALID_EARLY_REASONS = new Set([
+  'NONE',
+  'ORACLE_NO_HEADROOM',
+  'ALL_MECHANISMS_COLLIDED',
+  'MISSING_REQUIRED_HARDWARE',
+]);
+export const VALID_NOVELTY_STAGES = new Set(['init', 'method', 'final']);
+export const VALID_NOVELTY_STATUSES = new Set(['CLEAR', 'OVERLAP_ADDED_BASELINE', 'COLLISION_SWITCH']);
+export const VALID_MEMORY_QUERIES = new Set(['brief', 'best', 'blacklist', 'matrix', 'checklist']);
+
+const JUNK_FILENAME_RE = /(?:_v\d+|_final|_backup|_old|_copy|_fixed|^tmp_|\scopy)/i;
+const FORBIDDEN_TOPIC_WEIGHT_EXT_RE = /\.(?:pt|pth|ckpt|bin|safetensors|onnx|gguf)$/i;
+const MAX_TOPIC_FILE_BYTES = 5 * 1024 * 1024;
+const CODE_OR_CONFIG_EXT_RE = /\.(?:py|mjs|js|ts|sh|ps1|rs|cpp|cc|c|h|hpp|go|java|rb|lua|r|jl|sql|yaml|yml|json|toml)$/i;
+
+const BANNED_DOC_JARGON_PATTERNS = [
+  { label: 'passedGuardrails', re: /\bpassedGuardrails\b/ },
+  { label: 'configFingerprint', re: /\bconfigFingerprint\b/ },
+  { label: 'STAGE:*', re: /\bSTAGE:\s*[A-Z_]+\b/ },
+  { label: 'Gate N*', re: /\bGate\s+N\d+\b/i },
+  { label: 'HARD_COLLISION', re: /\bHARD_COLLISION\b/ },
+  { label: 'PARTIAL_OVERLAP', re: /\bPARTIAL_OVERLAP\b/ },
+  { label: 'NOVELTY_CLEAR', re: /\bNOVELTY_CLEAR\b/ },
+  { label: 'Tier-1..4', re: /\bTier-[1-4]\b/i },
+  { label: 'mechanismId', re: /\bmechanismId\b/ },
+  { label: 'att1..9', re: /\batt[1-9]\b/ },
+  { label: 'DIMINISHING_RETURNS', re: /\bDIMINISHING_RETURNS\b/ },
+  { label: 'FINISHER_EXTENSION', re: /\bFINISHER_EXTENSION\b/ },
+  { label: 'SUB_SOTA_ATTACK', re: /\bSUB_SOTA_ATTACK\b/ },
+  { label: 'POST_SOTA_EVIDENCE', re: /\bPOST_SOTA_EVIDENCE\b/ },
+  { label: 'Skeleton(I,O,L,B)', re: /Skeleton\s*\(\s*I\s*,/i },
+  { label: 'effectiveRounds', re: /\beffectiveRounds\b/ },
+  { label: 'debugDepth', re: /\bdebugDepth\b/ },
+];
+
+export function memoryDirPath(cwd) {
+  return path.join(controlDir(cwd), 'memory');
+}
+
+export function portfolioFilePath(cwd) {
+  return path.join(memoryDirPath(cwd), 'portfolio.json');
+}
+
+export function topicMemoryDirPath(cwd, topicId) {
+  return path.join(memoryDirPath(cwd), 'topics', validateTopicId(topicId));
+}
+
+export function baselinesFilePath(cwd, topicId) {
+  return path.join(topicMemoryDirPath(cwd, topicId), 'baselines.json');
+}
+
+export function roundsFilePath(cwd, topicId) {
+  return path.join(topicMemoryDirPath(cwd, topicId), 'rounds.jsonl');
+}
+
+export function blackboardFilePath(cwd, topicId) {
+  return path.join(topicMemoryDirPath(cwd, topicId), 'blackboard.json');
+}
+
+function validateTopicId(rawTopic) {
+  const t = String(rawTopic ?? '').trim();
+  if (!t || FORBIDDEN_OBJECT_KEYS.has(t) || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/.test(t)) {
+    throw makeError('INVALID_TOPIC_ID', `Invalid topic identifier "${rawTopic}" (expected alphanumeric ID such as "T1").`);
+  }
+  return t;
+}
+
+function parseStrictBoolean(val, name, defaultVal = undefined) {
+  if (val === undefined || val === null || val === '') {
+    if (defaultVal !== undefined) return defaultVal;
+    throw makeError('INVALID_BOOLEAN_PARAM', `Missing required boolean parameter "${name}" (expected true or false).`);
+  }
+  if (typeof val === 'boolean') return val;
+  const s = String(val).trim().toLowerCase();
+  if (['true', '1', 'yes'].includes(s)) return true;
+  if (['false', '0', 'no'].includes(s)) return false;
+  throw makeError('INVALID_BOOLEAN_PARAM', `Invalid boolean value "${val}" for "${name}" (expected true or false).`);
+}
+
+function parseCsvStrings(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x || '').trim()).filter(Boolean);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function extractPrimaryMetricValue(metricsObj, preferredKey = '') {
+  if (!isPlainObject(metricsObj)) return null;
+  if (preferredKey && Object.hasOwn(metricsObj, preferredKey)) {
+    const v = Number(metricsObj[preferredKey]);
+    if (Number.isFinite(v)) return v;
+  }
+  const priorityKeys = [
+    'primary',
+    'primaryMetric',
+    'score',
+    'mean',
+    'acc',
+    'accuracy',
+    'acc_mean',
+    'f1',
+    'hitRate',
+    'hit_rate',
+    'throughput',
+    'ops',
+    'qps',
+    'passRate',
+    'pass_rate',
+    'auc',
+  ];
+  for (const k of priorityKeys) {
+    if (Object.hasOwn(metricsObj, k) && typeof metricsObj[k] !== 'boolean') {
+      const n = Number(metricsObj[k]);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  for (const [k, val] of Object.entries(metricsObj)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(k) || typeof val === 'boolean') continue;
+    const n = Number(val);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function buildDefaultOwnershipMatrix(preset, slug) {
+  const ctrlGlob = `.${slug}/**`;
+  const matrix = {
+    'res-lead': {
+      allow: [
+        'work/PORTFOLIO.md',
+        'work/topics/*/TOPIC.md',
+        'work/plan/**',
+        ...(preset === 'lite' ? ['work/literature/**'] : []),
+        ctrlGlob,
+      ],
+      deny: [
+        'work/topics/*/methods/**',
+        'work/experiments/**',
+        'work/baselines/**',
+        'work/framework/**',
+        'work/deliverables/**',
+        'work/reviews/**',
+        'work/repro-reports/**',
+      ],
+    },
+    'res-librarian': {
+      allow: ['work/literature/**'],
+      deny: [
+        'work/topics/**',
+        'work/experiments/**',
+        'work/baselines/**',
+        'work/framework/**',
+        'work/deliverables/**',
+        'work/reviews/**',
+        ctrlGlob,
+      ],
+    },
+    'res-methodologist': {
+      allow: ['work/plan/**'],
+      deny: [
+        'work/topics/*/methods/**',
+        'work/experiments/**',
+        'work/baselines/**',
+        'work/framework/**',
+        'work/deliverables/**',
+        'work/reviews/**',
+        'work/repro-reports/**',
+        ctrlGlob,
+      ],
+    },
+    'res-specialist': {
+      allow: [
+        'work/topics/*/methods/**',
+        'work/topics/*/rounds/**',
+        'work/experiments/**',
+        'work/data/**',
+        'work/framework/**',
+        'work/baselines/**',
+        ...(preset === 'lite' ? ['work/deliverables/**', 'work/drafts/**', 'work/topics/*/TOPIC.md'] : []),
+      ],
+      deny: [
+        'work/reviews/**',
+        'work/repro-reports/**',
+        ...(preset === 'lite' ? [] : ['work/deliverables/**']),
+        ctrlGlob,
+      ],
+    },
+    'res-evolver': {
+      allow: [
+        'work/PORTFOLIO.md',
+        'work/topics/*/TOPIC.md',
+        'work/topics/*/rounds/**',
+        'work/plan/evolution/**',
+        `.${slug}/ledger.jsonl`,
+        `.${slug}/memory/**`,
+        `.${slug}/project.json`,
+      ],
+      deny: [
+        'work/topics/*/methods/**',
+        'work/experiments/**',
+        'work/baselines/**',
+        'work/framework/**',
+        'work/deliverables/**',
+        'work/reviews/**',
+        'work/repro-reports/**',
+      ],
+    },
+    'res-scheduler': {
+      allow: ['work/plan/schedule/**', `.${slug}/budget.json`, `.${slug}/cache-index.json`],
+      deny: [
+        'work/topics/**',
+        'work/experiments/**',
+        'work/baselines/**',
+        'work/framework/**',
+        'work/deliverables/**',
+        'work/reviews/**',
+        'work/repro-reports/**',
+      ],
+    },
+    'res-synthesizer': {
+      allow: ['work/deliverables/**', 'work/drafts/**'],
+      deny: [
+        'work/topics/*/methods/**',
+        'work/experiments/**/raw/**',
+        'work/baselines/**',
+        'work/framework/**',
+        'work/reviews/**',
+        'work/repro-reports/**',
+        ctrlGlob,
+      ],
+    },
+    'res-reviewer': {
+      allow: ['work/reviews/**'],
+      deny: [
+        'work/topics/**',
+        'work/experiments/**',
+        'work/baselines/**',
+        'work/framework/**',
+        'work/deliverables/**',
+        'work/drafts/**',
+        'work/extensions/**',
+        'work/plan/**',
+        ctrlGlob,
+      ],
+    },
+    'fw-architect': {
+      allow: ['work/plan/framework/**', 'work/framework/interfaces/**'],
+      deny: ['work/experiments/**/raw/**', 'work/deliverables/**', 'work/reviews/**', 'work/repro-reports/**'],
+    },
+    'fw-developer': {
+      allow: [
+        'work/framework/loader/**',
+        'work/framework/evaluator/**',
+        'work/framework/diagnostics/**',
+        'work/framework/modules/**',
+      ],
+      deny: ['work/reviews/**', 'work/repro-reports/**', 'work/deliverables/**', 'work/experiments/**/raw/**'],
+    },
+    'fw-integrator': {
+      allow: ['work/framework/**', 'work/baselines/**', 'work/data/**'],
+      deny: ['work/reviews/**', 'work/repro-reports/**', 'work/deliverables/**', 'work/experiments/**/raw/**'],
+    },
+    'fw-reproducer': {
+      allow: ['work/repro-reports/**'],
+      deny: [
+        'work/topics/**',
+        'work/framework/**',
+        'work/baselines/**',
+        'work/experiments/**',
+        'work/deliverables/**',
+        'work/drafts/**',
+        'work/reviews/**',
+        ctrlGlob,
+      ],
+    },
+    'role-foundry': {
+      allow: [`.${slug}/custom-skills/**`, `.${slug}/ownership.json`, 'work/plan/foundry/**'],
+      deny: [
+        'work/topics/*/methods/**',
+        'work/experiments/**',
+        'work/deliverables/**',
+        'work/reviews/**',
+        'work/repro-reports/**',
+      ],
+    },
+  };
+  return matrix;
+}
+
+function renderProjectStructureMd({ mode, csDomain, topicIds, roundsPerTopic, mountedReadOnlyPaths, slug }) {
+  const mountDisplay = mountedReadOnlyPaths.length > 0 ? `\`${mountedReadOnlyPaths.join('`, `')}\`` : 'N/A';
+  return [
+    '# 科研项目目录导航契约（PROJECT STRUCTURE）',
+    '',
+    `- **项目模式**：\`${mode}\` ｜ **领域**：\`${csDomain}\``,
+    `- **演进规格**：候选课题 \`${topicIds.join(', ')}\` × 每课题固定 **\`${roundsPerTopic}\` 轮方法迭代（\`r01 ~ r${String(roundsPerTopic).padStart(2, '0')}\`）** ｜ **基线准则**：仅纳管官方开源可跑 SOTA`,
+    '',
+    '## 1. 核心目录速查表',
+    '| 资产类别 | 固定相对路径 | 读写与防混乱硬规则 |',
+    '| :--- | :--- | :--- |',
+    '| **多课题全局总览** | `work/PORTFOLIO.md` | 人类可读（`<=80`行），展示各候选课题进度与切换结论 |',
+    '| **单课题纯干货总报告** | `work/topics/<T>/TOPIC.md` | 人类写论文直通主文档（`<=100`行，零内部机器术语） |',
+    '| **10 轮单轮实验简报** | `work/topics/<T>/rounds/round-01..10.md` | 每轮 1 篇纯干货（`<=100`行），记录问题、做法、对比表与原因剖析 |',
+    '| **每轮新方法源码与配置** | `work/topics/<T>/methods/r01..r10/` | 每轮独立建夹；跑通记账后永久只读封存，严禁覆盖历史轮次 |',
+    '| **官方开源 SOTA 基线** | `work/baselines/<slug>/` | 必须包含 `UPSTREAM_LOCK.json`（开源 URL+Commit）；校准后只读锁死 |',
+    '| **跨课题共享评测底座** | `work/framework/{loader,evaluator,diagnostics}/` | 统一数据加载与铁面裁判脚本；基线锁定后裁判只读 |',
+    '| **数据集与开发/测试切分** | `work/data/{DATA_MANIFEST.json,splits/}` | 原始数据与挂载源只读；`train / dev / test` 物理隔离，严禁偷看 `test` |',
+    '| **原始指标 JSON 与图表** | `work/experiments/<T>/r01..r10/{raw,figures}/` | `raw/` 只增防篡改；大体积权重与构建缓存统一放入 `artifacts/` |',
+    '| **最终论文与交付代码包** | `work/deliverables/` | 课题通关后合成的完整报告、论文草稿与最优方法复现包 |',
+    `| **AI 结构化快查记忆** | \`.${slug}/memory/\` | 隐藏控制区，供 \`memory query brief/best/blacklist/matrix/checklist\` 检索 |`,
+    '',
+    '## 2. 原位挂载源只读保护清单',
+    `- 只读保护路径：${mountDisplay}（探索全程严禁移动、删除、覆写或污染用户原有文件）`,
+    '',
+    '## 3. 工作区整洁红线',
+    '1. 严禁散落独立野脚本，严禁出现 `*_v2`、`*_final`、`*_backup`、`tmp_*` 等混乱文件命名。',
+    '2. 剥离消融、极端压测与超参扫描轮优先采用 `config-override` 复用最优轮源码，禁止复制十份代码。',
+    '3. 模型权重与 `>5MB` 中间产物一律落入 `work/experiments/<T>/rXX/artifacts/`，严禁混入 `work/topics/`。',
+    '',
+  ].join('\n');
+}
+
+function renderInitialTopicMd({ topicId, title, roundsPerTopic }) {
+  return [
+    `# ${topicId}：${title}`,
+    '',
+    `- **当前状态**：进行中（第 0/${roundsPerTopic} 轮，等待开源 SOTA 基线校准与开发集瓶颈诊断）`,
+    '- **一句话核心结论**：待完成基线实测与首轮核心机制验证后更新。',
+    '',
+    '## 1. 现有方法痛点与我们的核心思路',
+    '- **现有开源方法卡在哪**：待结合开发集误差分桶定量定位头号性能瓶颈。',
+    '- **核心创新设计**：围绕实测瓶颈设计精简正交模块（关键超参控制在 2 个以内）。',
+    '',
+    '## 2. 实验设置与开源 SOTA 主结果对比',
+    '| 对比方法 | 发表来源与开源仓库 | 主指标 | 关键开销 | 相对最强开源 SOTA |',
+    '| :--- | :--- | :---: | :---: | :---: |',
+    '| 待填入开源基线 | 官方开源仓库 | - | - | `0.0%` |',
+    '',
+    '## 3. 与最相近工作的本质区别',
+    '- 待基于底层输入统计量、计算原语与作用位点补齐同领域相近工作对比。',
+    '',
+    '## 4. 10 轮演进与验证全脉络',
+    '| 轮次 | 本轮核心动作 / 验证目的 | 针对的具体问题 | 主指标 | 关键开销 | 本轮结论 | 单轮报告 |',
+    '| :-: | :--- | :--- | :---: | :---: | :--- | :-: |',
+    '| - | 尚无已完成轮次 | - | - | - | 待执行 | - |',
+    '',
+    '## 5. 消融实锤、鲁棒性边界与经验总结',
+    '- 待后续轮次补齐单变量剥离消融、极端压力测试、超参缩放与多随机种子统计核验。',
+    '',
+  ].join('\n');
+}
+
+function renderScientificGitignore(slug) {
+  return [
+    '# Eureka Research Workspace (.gitignore)',
+    'node_modules/',
+    '__pycache__/',
+    '*.pyc',
+    '.venv/',
+    'venv/',
+    'work/data/raw/**',
+    'work/experiments/**/artifacts/**',
+    '*.pt',
+    '*.pth',
+    '*.ckpt',
+    '*.bin',
+    '*.safetensors',
+    '*.onnx',
+    '*.gguf',
+    '*.parquet',
+    `.${slug}/custom-skills/`,
+    '',
+  ].join('\n');
+}
+
+function createInitialTopicMemoryFiles({ resolvedCwd, topicId, title, roundsPerTopic, mode, force = false }) {
+  const now = new Date().toISOString();
+  const tMemDir = topicMemoryDirPath(resolvedCwd, topicId);
+  fs.mkdirSync(tMemDir, { recursive: true });
+
+  const baseFile = baselinesFilePath(resolvedCwd, topicId);
+  if (force || !fs.existsSync(baseFile)) {
+    atomicWriteJson(baseFile, {
+      schemaVersion: '1.1',
+      topicId,
+      locked: false,
+      oracleHeadroom: null,
+      primaryMetricKey: 'primary',
+      higherIsBetter: true,
+      bestOpenSota: null,
+      baselines: [],
+      skippedBaselines: [],
+      updatedAt: now,
+    });
+  }
+
+  const rFile = roundsFilePath(resolvedCwd, topicId);
+  if (force || !fs.existsSync(rFile)) {
+    fs.writeFileSync(rFile, '', 'utf8');
+  }
+
+  const bbFile = blackboardFilePath(resolvedCwd, topicId);
+  if (force || !fs.existsSync(bbFile)) {
+    atomicWriteJson(bbFile, {
+      schemaVersion: '1.1',
+      topicId,
+      title,
+      status: 'ACTIVE',
+      roundsPerTopic,
+      completedRounds: 0,
+      currentTrack: 'explore-sites',
+      baselineLocked: false,
+      oracleHeadroom: null,
+      bestOpenSota: null,
+      champion: null,
+      siteTracker: {},
+      deadEndBlacklist: [],
+      evidenceChecklist: {
+        beatSota: false,
+        leanDown: false,
+        ablation: false,
+        stress: false,
+        scaling: false,
+        multiseed: false,
+      },
+      noveltyStatus: {
+        init: null,
+        method: null,
+        final: null,
+        latest: null,
+        latestStage: null,
+        file: null,
+      },
+      reproPassed: false,
+      warnings: [],
+      recommendedNextFocus: 'Calibrate open-source SOTA baselines in R0 and run memory lock-baselines.',
+      updatedAt: now,
+    });
+  }
+
+  const topicWorkDir = path.join(resolvedCwd, 'work', 'topics', topicId);
+  fs.mkdirSync(path.join(topicWorkDir, 'rounds'), { recursive: true });
+  if (mode !== 'fast-track') {
+    fs.mkdirSync(path.join(topicWorkDir, 'methods'), { recursive: true });
+    fs.mkdirSync(path.join(resolvedCwd, 'work', 'experiments', topicId), { recursive: true });
+  }
+  const topicMdPath = path.join(topicWorkDir, 'TOPIC.md');
+  if (force || !fs.existsSync(topicMdPath)) {
+    fs.writeFileSync(topicMdPath, renderInitialTopicMd({ topicId, title, roundsPerTopic }), 'utf8');
+  }
+}
+
+export function initProjectWorkspace({
+  cwd = process.cwd(),
+  mode = 'auto',
+  csDomain = 'general-cs',
+  preset = 'standard',
+  entryType = 'C',
+  roundsPerTopic = 10,
+  mountPaths = '',
+  mountData = '',
+  mountCode = '',
+  topic = 'T1',
+  topics = '',
+  title = 'Primary Research Topic',
+  maxRounds,
+  maxGpuHours = 8,
+  maxWallMinutes = 240,
+  maxApiUsd = 20,
+  maxTokens = 2000000,
+  maxActiveSlots = 2,
+  minSignificantDelta = 0.005,
+  diminishingReturnsLimit = 0,
+  force = false,
+} = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  fs.mkdirSync(resolvedCwd, { recursive: true });
+
+  const normMode = String(mode || 'auto').trim().toLowerCase();
+  if (!VALID_PROJECT_MODES.has(normMode)) {
+    throw makeError(
+      'INVALID_PROJECT_MODE',
+      `mode must be auto, greenfield, mount, or fast-track (got "${mode}").`
+    );
+  }
+  const normPreset = String(preset || 'standard').trim().toLowerCase();
+  if (!['lite', 'standard', 'full'].includes(normPreset)) {
+    throw makeError('INVALID_PRESET', `preset must be lite, standard, or full (got "${preset}").`);
+  }
+  const normDomain = String(csDomain || 'general-cs').trim() || 'general-cs';
+  const rawRoundsPerTopic = requireNonNegativeFinite(roundsPerTopic, 'roundsPerTopic');
+  const numRoundsPerTopic = Math.floor(rawRoundsPerTopic);
+  if (numRoundsPerTopic < 1) {
+    throw makeError('INVALID_NUMERIC_PARAM', `"roundsPerTopic" must be >= 1 (got "${roundsPerTopic}").`);
+  }
+
+  const rawTopics = parseCsvStrings(topics || topic || 'T1');
+  const topicIds = (rawTopics.length > 0 ? rawTopics : ['T1']).map(validateTopicId);
+  const primaryTopic = topicIds[0];
+  const cleanTitle = String(title || 'Primary Research Topic').replace(/\r?\n+/g, ' ').trim() || 'Primary Research Topic';
+
+  // Collect explicit mount paths
+  const explicitRawMounts = [
+    ...parseCsvStrings(mountPaths),
+    ...parseCsvStrings(mountData),
+    ...parseCsvStrings(mountCode),
+  ];
+  const explicitMounts = [];
+  for (const m of explicitRawMounts) {
+    const resolvedMount = resolveInsideWorkspace(resolvedCwd, m, 'mount path');
+    if (resolvedMount.relPosix === 'work' || resolvedMount.relPosix.startsWith('work/')) {
+      throw makeError('INVALID_MOUNT_PATH', `Cannot mount internal "work/" directory as read-only ("${m}").`);
+    }
+    explicitMounts.push(resolvedMount.relPosix);
+  }
+
+  // Scan pre-existing user directories & source/data files in `<cwd>` BEFORE creating `work/` or `.eureka-research-swarm/`
+  const ignoredTopNames = new Set([
+    `.${slug}`,
+    'work',
+    '.git',
+    '.gitignore',
+    '.DS_Store',
+    'Thumbs.db',
+    'PROJECT_STRUCTURE.md',
+    'node_modules',
+  ]);
+  const detectedUserPaths = [];
+  for (const entry of fs.readdirSync(resolvedCwd, { withFileTypes: true })) {
+    if (ignoredTopNames.has(entry.name) || entry.name.startsWith('.')) continue;
+    detectedUserPaths.push(entry.name);
+  }
+
+  let effectiveMode = normMode;
+  if (normMode === 'auto') {
+    effectiveMode = explicitMounts.length > 0 || detectedUserPaths.length > 0 ? 'mount' : 'greenfield';
+  }
+
+  const mountedSet = new Set();
+  for (const p of explicitMounts) mountedSet.add(p);
+  if (effectiveMode === 'mount' || (effectiveMode === 'fast-track' && detectedUserPaths.length > 0)) {
+    for (const p of detectedUserPaths) mountedSet.add(p);
+  }
+  const mountedReadOnlyPaths = [...mountedSet];
+
+  // Create standardized 4-Quadrant workspace directories
+  const baseWorkDirs = ['data', 'literature', 'plan', 'reviews', 'deliverables'];
+  for (const subDir of baseWorkDirs) {
+    fs.mkdirSync(path.join(resolvedCwd, 'work', subDir), { recursive: true });
+  }
+  if (effectiveMode !== 'fast-track') {
+    for (const expDir of [
+      'data/raw',
+      'data/splits',
+      'data/smoke',
+      'framework/interfaces',
+      'framework/loader',
+      'framework/evaluator',
+      'framework/diagnostics',
+      'baselines',
+      'experiments/baselines',
+      'repro-reports',
+    ]) {
+      fs.mkdirSync(path.join(resolvedCwd, 'work', expDir), { recursive: true });
+    }
+  }
+
+  const now = new Date().toISOString();
+  const dataManifestPath = path.join(resolvedCwd, 'work', 'data', 'DATA_MANIFEST.json');
+  if (force || !fs.existsSync(dataManifestPath)) {
+    atomicWriteJson(dataManifestPath, {
+      schemaVersion: '1.1',
+      mode: effectiveMode,
+      mountedReadOnlySources: mountedReadOnlyPaths,
+      splits: {
+        train: 'work/data/splits/train',
+        dev: 'work/data/splits/dev',
+        test: 'work/data/splits/test',
+        smoke: 'work/data/smoke',
+      },
+      antiTestSnooping: true,
+      createdAt: now,
+    });
+  }
+
+  // Initialize control files (`budget.json`, `ledger.jsonl`, `cache-index.json`, `ownership.json`, `project.json`)
+  const ledgerInit = initResearchWorkspace({
+    cwd: resolvedCwd,
+    entryType,
+    preset: normPreset,
+    maxRounds: maxRounds ?? numRoundsPerTopic,
+    maxGpuHours,
+    maxWallMinutes,
+    maxApiUsd,
+    maxTokens,
+    maxActiveSlots,
+    minSignificantDelta,
+    diminishingReturnsLimit,
+    overwrite: force,
+  });
+
+  const ownPath = ownershipFilePath(resolvedCwd);
+  if (force || !fs.existsSync(ownPath)) {
+    atomicWriteJson(ownPath, buildDefaultOwnershipMatrix(normPreset, slug));
+  }
+
+  const projPath = projectFilePath(resolvedCwd);
+  const projectObj = {
+    schemaVersion: '1.1',
+    plugin: slug,
+    mode: effectiveMode,
+    csDomain: normDomain,
+    preset: normPreset,
+    roundsPerTopic: numRoundsPerTopic,
+    activeTopic: primaryTopic,
+    baselineLocked: false,
+    lockedBaselines: [],
+    mountedReadOnlyPaths,
+    sealedPaths: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (force || !fs.existsSync(projPath)) {
+    atomicWriteJson(projPath, projectObj);
+  }
+
+  // Initialize `.eureka-research-swarm/memory/portfolio.json` & topic structures
+  fs.mkdirSync(memoryDirPath(resolvedCwd), { recursive: true });
+  const portPath = portfolioFilePath(resolvedCwd);
+  if (force || !fs.existsSync(portPath)) {
+    atomicWriteJson(portPath, {
+      schemaVersion: '1.1',
+      roundsPerTopic: numRoundsPerTopic,
+      activeTopic: primaryTopic,
+      sharedHarness: 'default',
+      topics: topicIds.map((tId, idx) => ({
+        topicId: tId,
+        title: idx === 0 ? cleanTitle : `Candidate Topic ${tId}`,
+        status: idx === 0 ? 'ACTIVE' : 'QUEUED',
+        sharedHarness: 'default',
+        bottleneckTarget: '',
+        completedRounds: 0,
+        verdict: null,
+      })),
+      globalDeadEndBlacklist: [],
+      exposedBottlenecks: [],
+      updatedAt: now,
+    });
+  }
+
+  for (const [idx, tId] of topicIds.entries()) {
+    createInitialTopicMemoryFiles({
+      resolvedCwd,
+      topicId: tId,
+      title: idx === 0 ? cleanTitle : `Candidate Topic ${tId}`,
+      roundsPerTopic: numRoundsPerTopic,
+      mode: effectiveMode,
+      force,
+    });
+    if (idx > 0) {
+      const bbFile = blackboardFilePath(resolvedCwd, tId);
+      const bb = JSON.parse(fs.readFileSync(bbFile, 'utf8'));
+      if (bb.status === 'ACTIVE') {
+        bb.status = 'QUEUED';
+        atomicWriteJson(bbFile, bb);
+      }
+    }
+  }
+
+  if (topicIds.length > 1) {
+    const portMdPath = path.join(resolvedCwd, 'work', 'PORTFOLIO.md');
+    if (force || !fs.existsSync(portMdPath)) {
+      const portLines = [
+        '# 多候选课题探索总览（PORTFOLIO）',
+        '',
+        '| 课题编号 | 课题名称 | 共享评测底座 | 当前状态 | 已完成轮次 | 裁决结论 |',
+        '| :-: | :--- | :---: | :---: | :-: | :---: |',
+        ...topicIds.map(
+          (tId, idx) =>
+            `| ${tId} | ${idx === 0 ? cleanTitle : `Candidate Topic ${tId}`} | default | ${idx === 0 ? '进行中' : '排队候选'} | 0/${numRoundsPerTopic} | - |`
+        ),
+        '',
+      ];
+      fs.writeFileSync(portMdPath, portLines.join('\n'), 'utf8');
+    }
+  }
+
+  // Place `PROJECT_STRUCTURE.md` in `work/` under `mount` mode to avoid polluting user's root directory!
+  const structurePath =
+    effectiveMode === 'mount' || (effectiveMode === 'fast-track' && mountedReadOnlyPaths.length > 0)
+      ? path.join(resolvedCwd, 'work', 'PROJECT_STRUCTURE.md')
+      : path.join(resolvedCwd, 'PROJECT_STRUCTURE.md');
+  if (force || !fs.existsSync(structurePath)) {
+    fs.writeFileSync(
+      structurePath,
+      renderProjectStructureMd({
+        mode: effectiveMode,
+        csDomain: normDomain,
+        topicIds,
+        roundsPerTopic: numRoundsPerTopic,
+        mountedReadOnlyPaths,
+        slug,
+      }),
+      'utf8'
+    );
+  }
+
+  let gitignorePath = null;
+  if (effectiveMode === 'greenfield') {
+    gitignorePath = path.join(resolvedCwd, '.gitignore');
+    if (force || !fs.existsSync(gitignorePath)) {
+      fs.writeFileSync(gitignorePath, renderScientificGitignore(slug), 'utf8');
+    }
+  }
+
+  const activeProject = JSON.parse(fs.readFileSync(projPath, 'utf8'));
+  return {
+    ok: true,
+    mode: activeProject.mode,
+    csDomain: activeProject.csDomain,
+    preset: activeProject.preset,
+    roundsPerTopic: activeProject.roundsPerTopic,
+    activeTopic: activeProject.activeTopic,
+    mountedReadOnlyPaths: activeProject.mountedReadOnlyPaths,
+    projectPath: projPath,
+    ownershipPath: ownPath,
+    portfolioPath: portPath,
+    structurePath,
+    gitignorePath,
+    budgetPath: ledgerInit.budgetPath,
+    project: activeProject,
+  };
+}
+
+function walkWorkspaceSubtree(absDir, relPrefix, cb) {
+  if (!fs.existsSync(absDir)) return;
+  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+    const full = path.join(absDir, entry.name);
+    const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    cb(entry, full, rel);
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      walkWorkspaceSubtree(full, rel, cb);
+    }
+  }
+}
+
+export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  const violations = [];
+
+  let mountedSet = new Set();
+  const projPath = projectFilePath(resolvedCwd);
+  if (fs.existsSync(projPath)) {
+    try {
+      const proj = JSON.parse(fs.readFileSync(projPath, 'utf8'));
+      if (isPlainObject(proj) && Array.isArray(proj.mountedReadOnlyPaths)) {
+        mountedSet = new Set(proj.mountedReadOnlyPaths.map((p) => String(p).replace(/\\/g, '/').replace(/\/+$/g, '')));
+      }
+    } catch {
+      violations.push({
+        rule: 'CORRUPT_PROJECT_JSON',
+        path: `.${slug}/project.json`,
+        detail: `Corrupt project.json at "${projPath}".`,
+      });
+    }
+  }
+
+  const isInsideMounted = (relPosix) => {
+    for (const m of mountedSet) {
+      if (relPosix === m || relPosix.startsWith(`${m}/`)) return true;
+    }
+    return false;
+  };
+
+  // 1. Open-source provenance check on `work/baselines/<slug>/UPSTREAM_LOCK.json`
+  const baselinesDir = path.join(resolvedCwd, 'work', 'baselines');
+  if (fs.existsSync(baselinesDir)) {
+    for (const entry of fs.readdirSync(baselinesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const bSlug = entry.name;
+      const lockPath = path.join(baselinesDir, bSlug, 'UPSTREAM_LOCK.json');
+      const relLock = `work/baselines/${bSlug}/UPSTREAM_LOCK.json`;
+      if (!fs.existsSync(lockPath)) {
+        violations.push({
+          rule: 'MISSING_UPSTREAM_LOCK',
+          path: `work/baselines/${bSlug}`,
+          detail: `Baseline "work/baselines/${bSlug}" is missing required UPSTREAM_LOCK.json (closed-source or hand-rolled baselines without open-source provenance are forbidden).`,
+        });
+        continue;
+      }
+      try {
+        const lockObj = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+        const repoUrl = isPlainObject(lockObj) ? String(lockObj.repoUrl || lockObj.url || '').trim() : '';
+        const commit = isPlainObject(lockObj) ? String(lockObj.commit || lockObj.commitSha || '').trim() : '';
+        const validUrl =
+          /^(?:https?:\/\/|git@|ssh:\/\/)/i.test(repoUrl) &&
+          !/\b(?:closed[-_]?source|hand[-_]?rolled|pseudocode|unavailable|none)\b/i.test(repoUrl);
+        const validCommit = commit.length >= 4 && !/^(?:none|null|todo|tbd|n\/a)$/i.test(commit);
+        if (!validUrl || !validCommit) {
+          violations.push({
+            rule: 'INVALID_UPSTREAM_LOCK',
+            path: relLock,
+            detail: `"${relLock}" must specify a valid open-source "repoUrl" and non-empty "commit" SHA.`,
+          });
+        }
+      } catch {
+        violations.push({
+          rule: 'INVALID_UPSTREAM_LOCK',
+          path: relLock,
+          detail: `"${relLock}" contains invalid JSON.`,
+        });
+      }
+    }
+  }
+
+  // 2. Junk filename sprawl check across workspace root, `work/topics/`, and `work/framework/`
+  if (fs.existsSync(resolvedCwd)) {
+    for (const entry of fs.readdirSync(resolvedCwd, { withFileTypes: true })) {
+      if (entry.name === `.${slug}` || entry.name === '.git' || entry.name === 'node_modules' || entry.name === 'work') {
+        continue;
+      }
+      if (isInsideMounted(entry.name)) continue;
+      if (JUNK_FILENAME_RE.test(entry.name)) {
+        violations.push({
+          rule: 'JUNK_FILENAME_DETECTED',
+          path: entry.name,
+          detail: `Junk filename "${entry.name}" detected in workspace root.`,
+        });
+      } else if (Boolean(strict) && entry.isFile() && /\.(?:py|sh|ps1|rs|cpp|c|go|mjs|js)$/i.test(entry.name)) {
+        violations.push({
+          rule: 'STRAY_ROOT_SCRIPT',
+          path: entry.name,
+          detail: `Stray script "${entry.name}" in workspace root (move under work/framework/ or work/topics/<T>/methods/rXX/).`,
+        });
+      }
+    }
+  }
+
+  for (const sub of ['work/topics', 'work/framework', 'work/baselines', 'work/plan', 'work/deliverables']) {
+    walkWorkspaceSubtree(path.join(resolvedCwd, sub), sub, (entry, _full, rel) => {
+      if (JUNK_FILENAME_RE.test(entry.name)) {
+        violations.push({
+          rule: 'JUNK_FILENAME_DETECTED',
+          path: rel,
+          detail: `Junk filename "${rel}" matches forbidden sprawl pattern (*_v2, *_final, *_backup, *_copy, tmp_*).`,
+        });
+      }
+    });
+  }
+
+  // 3. Heavy files (>5MB) and model weight binaries inside `work/topics/`
+  walkWorkspaceSubtree(path.join(resolvedCwd, 'work', 'topics'), 'work/topics', (entry, full, rel) => {
+    if (!entry.isFile() || entry.isSymbolicLink()) return;
+    if (FORBIDDEN_TOPIC_WEIGHT_EXT_RE.test(entry.name)) {
+      violations.push({
+        rule: 'FORBIDDEN_WEIGHT_IN_TOPICS',
+        path: rel,
+        detail: `Model weight / binary "${rel}" is forbidden inside work/topics/ (store heavy artifacts under work/experiments/<T>/rXX/artifacts/).`,
+      });
+    }
+    try {
+      const st = fs.statSync(full);
+      if (st.size > MAX_TOPIC_FILE_BYTES) {
+        violations.push({
+          rule: 'OVERSIZED_FILE_IN_TOPICS',
+          path: rel,
+          sizeBytes: st.size,
+          detail: `File "${rel}" is ${st.size} bytes (> 5MB limit for work/topics/; move to work/experiments/<T>/rXX/artifacts/).`,
+        });
+      }
+    } catch {
+      /* ignore transient stat error */
+    }
+  });
+
+  // 4. Anti-test-split snooping (`splits/test`) across `work/topics/**/methods/` and `work/framework/diagnostics/`
+  const checkAntiSnoopingFile = (full, rel, isMethodFile) => {
+    if (!CODE_OR_CONFIG_EXT_RE.test(rel)) return;
+    try {
+      const st = fs.statSync(full);
+      if (!st.isFile() || st.size > 2 * 1024 * 1024) return;
+      const content = fs.readFileSync(full, 'utf8');
+      if (/splits[\\/]+test(?:\b|[.\\/"'`])/i.test(content)) {
+        violations.push({
+          rule: 'TEST_SPLIT_SNOOPING',
+          path: rel,
+          detail: `Anti-test-snooping violation: "${rel}" directly references protected test split "splits/test".`,
+        });
+      }
+      if (isMethodFile && /(?:from|import|require)\s*[^\r\n]*framework[\\/.]+diagnostics\b/i.test(content)) {
+        violations.push({
+          rule: 'DIAGNOSTICS_IMPORT_IN_METHOD',
+          path: rel,
+          detail: `Anti-snooping violation: method file "${rel}" imports dev-only "framework/diagnostics".`,
+        });
+      }
+    } catch {
+      /* skip unreadable */
+    }
+  };
+
+  const topicsRoot = path.join(resolvedCwd, 'work', 'topics');
+  if (fs.existsSync(topicsRoot)) {
+    for (const tEntry of fs.readdirSync(topicsRoot, { withFileTypes: true })) {
+      if (!tEntry.isDirectory()) continue;
+      const mDir = path.join(topicsRoot, tEntry.name, 'methods');
+      walkWorkspaceSubtree(mDir, `work/topics/${tEntry.name}/methods`, (entry, full, rel) => {
+        if (entry.isFile() && !entry.isSymbolicLink()) checkAntiSnoopingFile(full, rel, true);
+      });
+    }
+  }
+  const diagDir = path.join(resolvedCwd, 'work', 'framework', 'diagnostics');
+  walkWorkspaceSubtree(diagDir, 'work/framework/diagnostics', (entry, full, rel) => {
+    if (entry.isFile() && !entry.isSymbolicLink()) checkAntiSnoopingFile(full, rel, false);
+  });
+
+  return {
+    ok: violations.length === 0,
+    checkedDir: resolvedCwd,
+    violationCount: violations.length,
+    violations,
+  };
+}
+
+function readJsonPlainOrThrow(filePath, code, label) {
+  if (!fs.existsSync(filePath)) {
+    throw makeError(code, `${label} not found at "${filePath}". Run "project-init" first.`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (err) {
+    throw makeError(`CORRUPT_${code}`, `Invalid JSON in ${label} ("${filePath}"): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw makeError(`CORRUPT_${code}`, `${label} ("${filePath}") must be a JSON object.`);
+  }
+  return parsed;
+}
+
+function readOrEnsureProjectAndPortfolio(resolvedCwd, fallbackTopic = 'T1') {
+  const projPath = projectFilePath(resolvedCwd);
+  const portPath = portfolioFilePath(resolvedCwd);
+  if (!fs.existsSync(projPath) || !fs.existsSync(portPath)) {
+    initProjectWorkspace({ cwd: resolvedCwd, topic: fallbackTopic });
+  }
+  const project = readJsonPlainOrThrow(projPath, 'PROJECT_MANIFEST', 'project.json');
+  const portfolio = readJsonPlainOrThrow(portPath, 'PORTFOLIO_MEMORY', 'portfolio.json');
+  return { project, portfolio, projPath, portPath };
+}
+
+function readTopicRoundsJsonl(resolvedCwd, topicId) {
+  const p = roundsFilePath(resolvedCwd, topicId);
+  if (!fs.existsSync(p)) return [];
+  const raw = fs.readFileSync(p, 'utf8').trim();
+  if (!raw) return [];
+  const out = [];
+  for (const [idx, line] of raw.split(/\r?\n/).entries()) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const obj = JSON.parse(trimmed);
+      if (!isPlainObject(obj)) throw new Error('Round entry must be an object');
+      out.push(obj);
+    } catch (err) {
+      throw makeError(
+        'CORRUPT_ROUNDS_JSONL',
+        `Corrupt rounds.jsonl at "${p}" line ${idx + 1}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+  return out;
+}
+
+export function memoryAddTopic({
+  cwd = process.cwd(),
+  topic,
+  title = '',
+  sharedHarness = 'default',
+  bottleneckTarget = '',
+} = {}) {
+  const resolvedCwd = path.resolve(cwd);
+  const topicId = validateTopicId(topic);
+  const { project, portfolio, portPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topicId);
+  const cleanTitle = String(title || `Topic ${topicId}`).replace(/\r?\n+/g, ' ').trim();
+  const cleanHarness = String(sharedHarness || 'default').trim() || 'default';
+  const cleanBottleneck = String(bottleneckTarget || '').replace(/\r?\n+/g, ' ').trim();
+  const roundsPerTopic = Number(portfolio.roundsPerTopic || project.roundsPerTopic || 10);
+
+  const topics = Array.isArray(portfolio.topics) ? portfolio.topics : [];
+  const existingIdx = topics.findIndex((t) => t.topicId === topicId);
+  const hasActive = Boolean(portfolio.activeTopic);
+  const initialStatus = !hasActive || portfolio.activeTopic === topicId ? 'ACTIVE' : 'QUEUED';
+
+  if (existingIdx >= 0) {
+    topics[existingIdx] = {
+      ...topics[existingIdx],
+      title: cleanTitle || topics[existingIdx].title,
+      sharedHarness: cleanHarness,
+      bottleneckTarget: cleanBottleneck,
+    };
+  } else {
+    topics.push({
+      topicId,
+      title: cleanTitle,
+      status: initialStatus,
+      sharedHarness: cleanHarness,
+      bottleneckTarget: cleanBottleneck,
+      completedRounds: 0,
+      verdict: null,
+    });
+  }
+  if (!portfolio.activeTopic) portfolio.activeTopic = topicId;
+  portfolio.topics = topics;
+  portfolio.updatedAt = new Date().toISOString();
+  atomicWriteJson(portPath, portfolio);
+
+  createInitialTopicMemoryFiles({
+    resolvedCwd,
+    topicId,
+    title: cleanTitle,
+    roundsPerTopic,
+    mode: project.mode || 'greenfield',
+    force: false,
+  });
+
+  if (initialStatus === 'QUEUED') {
+    const bbFile = blackboardFilePath(resolvedCwd, topicId);
+    const bb = readJsonPlainOrThrow(bbFile, 'BLACKBOARD_JSON', 'blackboard.json');
+    if (bb.completedRounds === 0 && bb.status === 'ACTIVE' && portfolio.activeTopic !== topicId) {
+      bb.status = 'QUEUED';
+      atomicWriteJson(bbFile, bb);
+    }
+  }
+
+  return {
+    ok: true,
+    topicId,
+    status: existingIdx >= 0 ? topics[existingIdx].status : initialStatus,
+    sharedHarness: cleanHarness,
+    bottleneckTarget: cleanBottleneck,
+    portfolio,
+  };
+}
+
+export function memoryLockBaselines({
+  cwd = process.cwd(),
+  topic,
+  baselines,
+  skipped = [],
+  oracleHeadroom,
+  primaryMetricKey = '',
+  higherIsBetter = true,
+} = {}) {
+  const resolvedCwd = path.resolve(cwd);
+  const { project, portfolio, projPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
+  const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
+
+  if (!fs.existsSync(blackboardFilePath(resolvedCwd, topicId))) {
+    memoryAddTopic({ cwd: resolvedCwd, topic: topicId, title: `Topic ${topicId}` });
+  }
+
+  const parsedBaselines = typeof baselines === 'string' ? parseJsonParam(baselines, null) : baselines;
+  if (!Array.isArray(parsedBaselines)) {
+    throw makeError('INVALID_BASELINES_PARAM', '--baselines must be a JSON array of open-source baseline records.');
+  }
+  const parsedSkipped = typeof skipped === 'string' ? parseJsonParam(skipped, []) : Array.isArray(skipped) ? skipped : [];
+  const numHeadroom =
+    oracleHeadroom !== undefined && oracleHeadroom !== null && oracleHeadroom !== ''
+      ? requireFiniteNumber(oracleHeadroom, 'oracleHeadroom')
+      : null;
+  const boolHigher = parseStrictBoolean(higherIsBetter, 'higherIsBetter', true);
+
+  if (parsedBaselines.length === 0 && (numHeadroom === null || numHeadroom > 0)) {
+    throw makeError('EMPTY_BASELINES_LIST', 'At least one open-source baseline is required when locking baselines.');
+  }
+
+  const normalizedBaselines = [];
+  const slugSet = new Set(Array.isArray(project.lockedBaselines) ? project.lockedBaselines : []);
+  let inferredMetricKey = String(primaryMetricKey || '').trim();
+
+  for (const item of parsedBaselines) {
+    if (!isPlainObject(item)) {
+      throw makeError('INVALID_BASELINES_PARAM', 'Each baseline entry must be a JSON object.');
+    }
+    const rawSlug = String(item.slug || item.id || item.name || '').trim();
+    const bSlug = rawSlug.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+    if (!bSlug || FORBIDDEN_OBJECT_KEYS.has(bSlug)) {
+      throw makeError('INVALID_BASELINE_SLUG', `Baseline entry is missing a valid "slug" or "name".`);
+    }
+    const repoUrl = String(item.repoUrl || item.repo || item.url || '').trim();
+    const commit = String(item.commit || item.commitSha || '').trim();
+    const validRepo =
+      /^(?:https?:\/\/|git@|ssh:\/\/)/i.test(repoUrl) &&
+      !/\b(?:closed[-_]?source|hand[-_]?rolled|pseudocode|unavailable|none)\b/i.test(repoUrl);
+    const validCommit = commit.length >= 4 && !/^(?:none|null|todo|tbd|n\/a)$/i.test(commit);
+    if (!validRepo || !validCommit) {
+      throw makeError(
+        'CLOSED_OR_INVALID_BASELINE',
+        `Baseline "${bSlug}" violates open-source SOTA rule: non-empty open-source "repoUrl" and "commit" are mandatory.`
+      );
+    }
+
+    const metricsObj = isPlainObject(item.metrics) ? item.metrics : {};
+    if (!inferredMetricKey) {
+      for (const k of Object.keys(metricsObj)) {
+        if (!FORBIDDEN_OBJECT_KEYS.has(k) && typeof metricsObj[k] === 'number' && Number.isFinite(metricsObj[k])) {
+          inferredMetricKey = k;
+          break;
+        }
+      }
+    }
+    const pVal =
+      item.primaryMetric !== undefined && item.primaryMetric !== null
+        ? requireFiniteNumber(item.primaryMetric, `baseline.${bSlug}.primaryMetric`)
+        : item.score !== undefined && item.score !== null
+          ? requireFiniteNumber(item.score, `baseline.${bSlug}.score`)
+          : extractPrimaryMetricValue(metricsObj, inferredMetricKey);
+
+    slugSet.add(bSlug);
+    normalizedBaselines.push({
+      slug: bSlug,
+      name: String(item.name || rawSlug),
+      role: String(item.role || 'open-sota'),
+      repoUrl,
+      commit,
+      primaryMetric: pVal,
+      metrics: metricsObj,
+    });
+
+    // Ensure `work/baselines/<bSlug>/UPSTREAM_LOCK.json` exists if directory is created or create lock record cleanly
+    const bDir = path.join(resolvedCwd, 'work', 'baselines', bSlug);
+    fs.mkdirSync(bDir, { recursive: true });
+    const lockFile = path.join(bDir, 'UPSTREAM_LOCK.json');
+    if (!fs.existsSync(lockFile)) {
+      atomicWriteJson(lockFile, {
+        slug: bSlug,
+        role: String(item.role || 'open-sota'),
+        repoUrl,
+        commit,
+        lockedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  // Also include any pre-existing subdirectories in `work/baselines/` that have valid UPSTREAM_LOCK.json
+  const bRoot = path.join(resolvedCwd, 'work', 'baselines');
+  if (fs.existsSync(bRoot)) {
+    for (const d of fs.readdirSync(bRoot, { withFileTypes: true })) {
+      if (d.isDirectory() && fs.existsSync(path.join(bRoot, d.name, 'UPSTREAM_LOCK.json'))) {
+        slugSet.add(d.name);
+      }
+    }
+  }
+
+  let bestOpenSota = null;
+  for (const b of normalizedBaselines) {
+    if (typeof b.primaryMetric !== 'number' || !Number.isFinite(b.primaryMetric)) continue;
+    if (
+      bestOpenSota === null ||
+      (boolHigher ? b.primaryMetric > bestOpenSota.primaryMetric : b.primaryMetric < bestOpenSota.primaryMetric)
+    ) {
+      bestOpenSota = { slug: b.slug, name: b.name, primaryMetric: b.primaryMetric, metrics: b.metrics };
+    }
+  }
+
+  const now = new Date().toISOString();
+  const baseRecord = {
+    schemaVersion: '1.1',
+    topicId,
+    locked: true,
+    oracleHeadroom: numHeadroom,
+    primaryMetricKey: inferredMetricKey || 'primary',
+    higherIsBetter: boolHigher,
+    bestOpenSota,
+    baselines: normalizedBaselines,
+    skippedBaselines: parsedSkipped,
+    updatedAt: now,
+  };
+  atomicWriteJson(baselinesFilePath(resolvedCwd, topicId), baseRecord);
+
+  const bbPath = blackboardFilePath(resolvedCwd, topicId);
+  const bb = readJsonPlainOrThrow(bbPath, 'BLACKBOARD_JSON', 'blackboard.json');
+  bb.baselineLocked = true;
+  bb.oracleHeadroom = numHeadroom;
+  bb.bestOpenSota = bestOpenSota;
+  bb.higherIsBetter = boolHigher;
+  bb.primaryMetricKey = inferredMetricKey || 'primary';
+  bb.recommendedNextFocus =
+    numHeadroom !== null && numHeadroom <= 0
+      ? 'ORACLE_NO_HEADROOM detected in R0: conclude topic early with --early-reason ORACLE_NO_HEADROOM.'
+      : 'Start R01 minimal core mechanism targeting top dev-split bottleneck.';
+  bb.updatedAt = now;
+  atomicWriteJson(bbPath, bb);
+
+  project.baselineLocked = true;
+  project.lockedBaselines = [...slugSet];
+  project.updatedAt = now;
+  atomicWriteJson(projPath, project);
+
+  return {
+    ok: true,
+    topicId,
+    baselineLocked: true,
+    lockedBaselines: project.lockedBaselines,
+    bestOpenSota,
+    baselines: normalizedBaselines,
+    skippedBaselines: parsedSkipped,
+  };
+}
+
+function normalizeParentRef(rawParent, currentRound) {
+  const s = String(rawParent ?? 'R0').trim();
+  if (!s || /^r?0$/i.test(s) || /^baseline$/i.test(s)) return 'R0';
+  const m = /^r?(\d{1,2})$/i.exec(s);
+  if (!m) {
+    throw makeError('INVALID_PARENT_ROUND', `Invalid --parent "${rawParent}" (expected "R0" or "r01".."r10").`);
+  }
+  const pNum = Number(m[1]);
+  if (pNum < 1 || pNum >= currentRound) {
+    throw makeError(
+      'INVALID_PARENT_ROUND',
+      `Parent round "r${String(pNum).padStart(2, '0')}" must precede current round ${currentRound}.`
+    );
+  }
+  return `r${String(pNum).padStart(2, '0')}`;
+}
+
+export function memoryRecordRound({
+  cwd = process.cwd(),
+  topic,
+  round,
+  parent = 'R0',
+  site,
+  modality = 'code-plugin',
+  kind = 'explore',
+  beatSota,
+  metrics = {},
+  summary = '',
+  deadEnd = '',
+} = {}) {
+  const resolvedCwd = path.resolve(cwd);
+  const { project, portfolio, projPath, portPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
+  const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
+
+  const bbPath = blackboardFilePath(resolvedCwd, topicId);
+  if (!fs.existsSync(bbPath)) {
+    throw makeError('UNKNOWN_TOPIC', `Topic "${topicId}" is not initialized in memory. Run "memory add-topic" or "project-init".`);
+  }
+  const bb = readJsonPlainOrThrow(bbPath, 'BLACKBOARD_JSON', 'blackboard.json');
+  const roundsPerTopic = Number(bb.roundsPerTopic || portfolio.roundsPerTopic || project.roundsPerTopic || 10);
+
+  const rawRound = requireNonNegativeFinite(round, 'round');
+  const numRound = Math.floor(rawRound);
+  if (numRound < 1 || numRound > roundsPerTopic || numRound !== rawRound) {
+    throw makeError(
+      'INVALID_ROUND_NUMBER',
+      `--round must be an integer between 1 and ${roundsPerTopic} (got "${round}").`
+    );
+  }
+  const roundId = `r${String(numRound).padStart(2, '0')}`;
+  const normParent = normalizeParentRef(parent, numRound);
+
+  const normSite = String(site ?? '').trim();
+  if (!normSite || FORBIDDEN_OBJECT_KEYS.has(normSite)) {
+    throw makeError('MISSING_INTERVENTION_SITE', 'A non-empty --site "<intervention-site>" is required for record-round.');
+  }
+
+  const normModality = String(modality || 'code-plugin').trim().toLowerCase();
+  if (!VALID_METHOD_MODALITIES.has(normModality)) {
+    throw makeError(
+      'INVALID_MODALITY',
+      `--modality must be code-plugin, config-override, or source-patch (got "${modality}").`
+    );
+  }
+
+  const normKind = String(kind || 'explore').trim().toLowerCase();
+  if (!VALID_ROUND_KINDS.has(normKind)) {
+    throw makeError(
+      'INVALID_ROUND_KIND',
+      `--kind must be explore, lean-down, ablation, stress, scaling, or multiseed (got "${kind}").`
+    );
+  }
+
+  const boolBeatSota = parseStrictBoolean(beatSota, 'beat-sota');
+  const parsedMetrics = typeof metrics === 'string' ? parseJsonParam(metrics, {}) : metrics;
+  if (!isPlainObject(parsedMetrics)) {
+    throw makeError('INVALID_METRICS_JSON', '--metrics must be a JSON object.');
+  }
+
+  const existingRounds = readTopicRoundsJsonl(resolvedCwd, topicId);
+  if (existingRounds.some((r) => Number(r.round) === numRound)) {
+    throw makeError('DUPLICATE_ROUND_RECORD', `Round ${roundId} is already recorded for topic "${topicId}".`);
+  }
+
+  const higherIsBetter = bb.higherIsBetter !== false;
+  const primaryMetric = extractPrimaryMetricValue(parsedMetrics, bb.primaryMetricKey || '');
+  const cleanSummary = String(summary || '').replace(/\r?\n+/g, ' ').trim();
+  const cleanDeadEnd = String(deadEnd || '').replace(/\r?\n+/g, ' ').trim();
+  const methodRelPath = `./methods/${roundId}`;
+  const workspaceMethodPath = `work/topics/${topicId}/methods/${roundId}`;
+  const now = new Date().toISOString();
+
+  const roundEntry = {
+    topicId,
+    round: numRound,
+    roundId,
+    parent: normParent,
+    site: normSite,
+    modality: normModality,
+    kind: normKind,
+    beatSota: boolBeatSota,
+    primaryMetric,
+    metrics: parsedMetrics,
+    methodPath: methodRelPath,
+    workspaceMethodPath,
+    rawMetricsPath: `work/experiments/${topicId}/${roundId}/raw/metrics.json`,
+    summary: cleanSummary,
+    deadEnd: cleanDeadEnd || null,
+    timestamp: now,
+  };
+
+  fs.appendFileSync(roundsFilePath(resolvedCwd, topicId), JSON.stringify(roundEntry) + '\n', 'utf8');
+
+  // Update `blackboard.json` O(1) snapshot
+  const siteTracker = Object.create(null);
+  if (isPlainObject(bb.siteTracker)) {
+    for (const [k, v] of Object.entries(bb.siteTracker)) {
+      if (!FORBIDDEN_OBJECT_KEYS.has(k) && isPlainObject(v)) siteTracker[k] = { ...v };
+    }
+  }
+  const prevSite = siteTracker[normSite] || {
+    tries: 0,
+    nonSotaTries: 0,
+    beatSotaCount: 0,
+    status: 'ACTIVE',
+    rounds: [],
+  };
+  const nextSite = {
+    tries: (Number(prevSite.tries) || 0) + 1,
+    nonSotaTries: (Number(prevSite.nonSotaTries) || 0) + (boolBeatSota ? 0 : 1),
+    beatSotaCount: (Number(prevSite.beatSotaCount) || 0) + (boolBeatSota ? 1 : 0),
+    status: prevSite.status === 'EXHAUSTED' ? 'EXHAUSTED' : 'ACTIVE',
+    rounds: [...(Array.isArray(prevSite.rounds) ? prevSite.rounds : []), roundId],
+  };
+
+  const roundWarnings = [];
+  if (nextSite.nonSotaTries >= 3 && nextSite.beatSotaCount === 0) {
+    nextSite.status = 'EXHAUSTED';
+    roundWarnings.push(
+      `SITE_EXHAUSTED: Intervention site "${normSite}" has ${nextSite.nonSotaTries} unsuccessful attempts without beating open-source SOTA — switch to an orthogonal site!`
+    );
+  }
+  siteTracker[normSite] = nextSite;
+
+  // Champion maintenance: never let degraded rounds, dead-ends, or ablation/stress/scaling sweeps clobber best round!
+  let nextChampion = isPlainObject(bb.champion) ? { ...bb.champion } : null;
+  const canCompeteForChampion = !cleanDeadEnd && ['explore', 'lean-down', 'multiseed'].includes(normKind);
+  if (canCompeteForChampion) {
+    const candidateChampion = {
+      round: numRound,
+      roundId,
+      parent: normParent,
+      methodPath: methodRelPath,
+      workspaceMethodPath,
+      configPath: `${workspaceMethodPath}/config.json`,
+      site: normSite,
+      modality: normModality,
+      kind: normKind,
+      beatSota: boolBeatSota,
+      primaryMetric,
+      metrics: parsedMetrics,
+      summary: cleanSummary,
+    };
+
+    if (!nextChampion) {
+      nextChampion = candidateChampion;
+    } else if (boolBeatSota && !nextChampion.beatSota) {
+      nextChampion = candidateChampion;
+    } else if (!boolBeatSota && nextChampion.beatSota) {
+      // Never overwrite a SOTA-beating champion with a non-SOTA round
+    } else if (primaryMetric !== null && typeof nextChampion.primaryMetric === 'number') {
+      const allowTieUpdate = normKind === 'lean-down' || normKind === 'multiseed';
+      const isBetter = higherIsBetter
+        ? allowTieUpdate
+          ? primaryMetric >= nextChampion.primaryMetric
+          : primaryMetric > nextChampion.primaryMetric
+        : allowTieUpdate
+          ? primaryMetric <= nextChampion.primaryMetric
+          : primaryMetric < nextChampion.primaryMetric;
+      if (isBetter) {
+        nextChampion = candidateChampion;
+      } else if (normKind === 'multiseed' && boolBeatSota) {
+        nextChampion = {
+          ...nextChampion,
+          multiseedRoundId: roundId,
+          multiseedMetrics: parsedMetrics,
+        };
+      }
+    }
+  }
+
+  // Dual-track transition (`explore-sites` -> `paper-evidence`) & `evidenceChecklist`
+  const checklist = {
+    beatSota: Boolean(bb.evidenceChecklist?.beatSota),
+    leanDown: Boolean(bb.evidenceChecklist?.leanDown),
+    ablation: Boolean(bb.evidenceChecklist?.ablation),
+    stress: Boolean(bb.evidenceChecklist?.stress),
+    scaling: Boolean(bb.evidenceChecklist?.scaling),
+    multiseed: Boolean(bb.evidenceChecklist?.multiseed),
+  };
+  let nextTrack = bb.currentTrack || 'explore-sites';
+  if (boolBeatSota) {
+    checklist.beatSota = true;
+    if (nextTrack === 'explore-sites') {
+      nextTrack = 'paper-evidence';
+    }
+  }
+  if (normKind === 'lean-down') checklist.leanDown = true;
+  if (normKind === 'ablation') checklist.ablation = true;
+  if (normKind === 'stress') checklist.stress = true;
+  if (normKind === 'scaling') checklist.scaling = true;
+  if (normKind === 'multiseed') checklist.multiseed = true;
+
+  // Dead-end blacklist tracking
+  const deadEndList = Array.isArray(bb.deadEndBlacklist) ? [...bb.deadEndBlacklist] : [];
+  if (cleanDeadEnd) {
+    deadEndList.push({
+      topicId,
+      round: numRound,
+      roundId,
+      site: normSite,
+      summary: cleanSummary,
+      reason: cleanDeadEnd,
+    });
+  } else if (
+    nextSite.status === 'EXHAUSTED' &&
+    !deadEndList.some((d) => d.site === normSite && /exhausted/i.test(String(d.reason || '')))
+  ) {
+    deadEndList.push({
+      topicId,
+      round: numRound,
+      roundId,
+      site: normSite,
+      summary: cleanSummary,
+      reason: `Site "${normSite}" exhausted after ${nextSite.nonSotaTries} attempts without beating open-source SOTA`,
+    });
+  }
+
+  const completedRounds = existingRounds.length + 1;
+  let recommendedNextFocus = '';
+  if (completedRounds >= roundsPerTopic) {
+    recommendedNextFocus = 'All rounds completed: run novelty-check (final) and memory conclude-topic.';
+  } else if (nextTrack === 'paper-evidence') {
+    if (!checklist.leanDown) recommendedNextFocus = 'RUN_LEAN_DOWN: compress latency/memory overhead and prune weak branches.';
+    else if (!checklist.ablation) recommendedNextFocus = 'RUN_ABLATION: strip core components one-by-one via config-override.';
+    else if (!checklist.stress) recommendedNextFocus = 'RUN_STRESS_TEST: evaluate high-skew, OOD, or adaptive attack boundary.';
+    else if (!checklist.scaling) recommendedNextFocus = 'RUN_SCALING_SENSITIVITY: sweep hyperparameter sensitivity and scale curve.';
+    else if (!checklist.multiseed) recommendedNextFocus = 'RUN_MULTISEED: lock >=3 random seeds on final champion.';
+    else recommendedNextFocus = 'EVIDENCE_COMPLETE: verify final multiseed and clean-room reproduction.';
+  } else if (nextSite.status === 'EXHAUSTED') {
+    recommendedNextFocus = `SWITCH_ORTHOGONAL_SITE: site "${normSite}" is EXHAUSTED; diagnose dev buckets and attack an orthogonal site.`;
+  } else if (completedRounds === roundsPerTopic - 1) {
+    recommendedNextFocus = 'FINAL_ROUND_R10: run >=3 random seeds on best configuration.';
+  } else {
+    recommendedNextFocus = 'EXPLORE_SITES: iterate on dev-split bottleneck toward beating all open-source SOTA baselines.';
+  }
+
+  const mergedWarnings = [...(Array.isArray(bb.warnings) ? bb.warnings : [])];
+  for (const w of roundWarnings) {
+    if (!mergedWarnings.includes(w)) mergedWarnings.push(w);
+  }
+
+  bb.completedRounds = completedRounds;
+  bb.currentTrack = nextTrack;
+  bb.champion = nextChampion;
+  bb.siteTracker = siteTracker;
+  bb.deadEndBlacklist = deadEndList;
+  bb.evidenceChecklist = checklist;
+  bb.warnings = mergedWarnings;
+  bb.recommendedNextFocus = recommendedNextFocus;
+  bb.updatedAt = now;
+  atomicWriteJson(bbPath, bb);
+
+  // Round-Seal Hard Immutability Lock: immediately seal `work/topics/<T>/methods/rXX` in `project.json`!
+  if (project.mode !== 'fast-track') {
+    fs.mkdirSync(path.join(resolvedCwd, 'work', 'topics', topicId, 'methods', roundId), { recursive: true });
+  }
+  const sealedSet = new Set(Array.isArray(project.sealedPaths) ? project.sealedPaths : []);
+  sealedSet.add(workspaceMethodPath);
+  project.sealedPaths = [...sealedSet];
+  project.updatedAt = now;
+  atomicWriteJson(projPath, project);
+
+  // Sync `completedRounds` in `portfolio.json`
+  if (Array.isArray(portfolio.topics)) {
+    const tObj = portfolio.topics.find((t) => t.topicId === topicId);
+    if (tObj) tObj.completedRounds = completedRounds;
+    portfolio.updatedAt = now;
+    atomicWriteJson(portPath, portfolio);
+  }
+
+  return {
+    ok: true,
+    topicId,
+    round: numRound,
+    roundId,
+    sealedPath: workspaceMethodPath,
+    currentTrack: nextTrack,
+    champion: nextChampion,
+    siteStatus: nextSite,
+    evidenceChecklist: checklist,
+    warnings: roundWarnings,
+    recommendedNextFocus,
+    blackboard: bb,
+  };
+}
+
+function bottleneckRelevanceScore(candidateBottleneck, exposedTokens) {
+  const target = String(candidateBottleneck || '').toLowerCase().trim();
+  if (!target) return 0;
+  let hits = 0;
+  for (const tok of exposedTokens) {
+    if (tok.length >= 3 && target.includes(tok)) hits++;
+  }
+  return hits > 0 ? 20 + hits : 5;
+}
+
+export function memoryConcludeTopic({
+  cwd = process.cwd(),
+  topic,
+  reproPassed,
+  noveltyClear,
+  earlyReason = 'NONE',
+} = {}) {
+  const resolvedCwd = path.resolve(cwd);
+  const { project, portfolio, projPath, portPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
+  const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
+  const bbPath = blackboardFilePath(resolvedCwd, topicId);
+  const bb = readJsonPlainOrThrow(bbPath, 'BLACKBOARD_JSON', 'blackboard.json');
+
+  const normEarly = String(earlyReason || 'NONE').trim().toUpperCase();
+  if (!VALID_EARLY_REASONS.has(normEarly)) {
+    throw makeError(
+      'INVALID_EARLY_REASON',
+      `--early-reason must be NONE, ORACLE_NO_HEADROOM, ALL_MECHANISMS_COLLIDED, or MISSING_REQUIRED_HARDWARE (got "${earlyReason}").`
+    );
+  }
+
+  const roundsPerTopic = Number(bb.roundsPerTopic || portfolio.roundsPerTopic || project.roundsPerTopic || 10);
+  const completedRounds = Number(bb.completedRounds || 0);
+
+  if (normEarly === 'NONE' && completedRounds < roundsPerTopic) {
+    throw makeError(
+      'PREMATURE_TOPIC_CONCLUSION',
+      `Cannot conclude topic "${topicId}" at round ${completedRounds}/${roundsPerTopic} when --early-reason is NONE. Complete all ${roundsPerTopic} rounds first!`
+    );
+  }
+
+  const boolRepro =
+    reproPassed !== undefined && reproPassed !== null && reproPassed !== ''
+      ? parseStrictBoolean(reproPassed, 'repro-passed')
+      : Boolean(bb.reproPassed);
+  const defaultNoveltyOk = ['CLEAR', 'OVERLAP_ADDED_BASELINE'].includes(String(bb.noveltyStatus?.latest || ''));
+  const boolNovelty =
+    noveltyClear !== undefined && noveltyClear !== null && noveltyClear !== ''
+      ? parseStrictBoolean(noveltyClear, 'novelty-clear')
+      : defaultNoveltyOk;
+
+  const cl = bb.evidenceChecklist || {};
+  const isSucceeded =
+    normEarly === 'NONE' &&
+    Boolean(cl.multiseed) &&
+    Boolean(cl.ablation) &&
+    Boolean(cl.beatSota) &&
+    boolRepro &&
+    boolNovelty;
+
+  const verdict = isSucceeded ? 'SUCCEEDED' : normEarly === 'NONE' ? 'PIVOTED_AFTER_10' : 'PIVOTED_EARLY';
+  const now = new Date().toISOString();
+
+  bb.reproPassed = boolRepro;
+  bb.status = verdict;
+  bb.verdict = verdict;
+  bb.earlyReason = normEarly;
+  bb.updatedAt = now;
+  atomicWriteJson(bbPath, bb);
+
+  const topics = Array.isArray(portfolio.topics) ? portfolio.topics : [];
+  const currentTopicEntry = topics.find((t) => t.topicId === topicId);
+  if (currentTopicEntry) {
+    currentTopicEntry.status = verdict;
+    currentTopicEntry.verdict = verdict;
+    currentTopicEntry.completedRounds = completedRounds;
+  }
+
+  let activatedNextTopic = null;
+
+  if (!isSucceeded) {
+    // 1. Permanently seal `work/topics/<T>` so archived topic cannot be mutated
+    const sealedSet = new Set(Array.isArray(project.sealedPaths) ? project.sealedPaths : []);
+    sealedSet.add(`work/topics/${topicId}`);
+    project.sealedPaths = [...sealedSet];
+
+    // 2. Merge dead-end blacklist & exposed bottlenecks into `portfolio.json`
+    const globalBlacklist = Array.isArray(portfolio.globalDeadEndBlacklist) ? [...portfolio.globalDeadEndBlacklist] : [];
+    for (const item of Array.isArray(bb.deadEndBlacklist) ? bb.deadEndBlacklist : []) {
+      const exists = globalBlacklist.some(
+        (g) => g.topicId === topicId && g.roundId === item.roundId && g.reason === item.reason
+      );
+      if (!exists) globalBlacklist.push({ ...item, topicId });
+    }
+    portfolio.globalDeadEndBlacklist = globalBlacklist;
+
+    const exposedSet = new Set(Array.isArray(portfolio.exposedBottlenecks) ? portfolio.exposedBottlenecks : []);
+    for (const siteKey of Object.keys(bb.siteTracker || {})) exposedSet.add(siteKey);
+    if (currentTopicEntry?.bottleneckTarget) exposedSet.add(currentTopicEntry.bottleneckTarget);
+    portfolio.exposedBottlenecks = [...exposedSet];
+
+    const exposedTokens = [...exposedSet]
+      .flatMap((s) => String(s).toLowerCase().split(/[^a-z0-9\u4e00-\u9fa5]+/))
+      .filter(Boolean);
+    for (const d of Array.isArray(bb.deadEndBlacklist) ? bb.deadEndBlacklist : []) {
+      for (const tok of `${d.site || ''} ${d.reason || ''} ${d.summary || ''}`
+        .toLowerCase()
+        .split(/[^a-z0-9\u4e00-\u9fa5]+/)) {
+        if (tok) exposedTokens.push(tok);
+      }
+    }
+
+    // 3. Select & activate next candidate topic:
+    //    Priority 1: Same `sharedHarness` (zero-cost evaluator + open-source SOTA baseline reuse!)
+    //    Priority 2: Matches exposed bottleneck from T1
+    const curHarness = currentTopicEntry?.sharedHarness || 'default';
+    const candidates = topics
+      .map((t, idx) => ({ t, idx }))
+      .filter(({ t }) => t.topicId !== topicId && ['QUEUED', 'CANDIDATE', 'PENDING'].includes(t.status));
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        const harnessA = (a.t.sharedHarness || 'default') === curHarness ? 100 : 0;
+        const harnessB = (b.t.sharedHarness || 'default') === curHarness ? 100 : 0;
+        if (harnessA !== harnessB) return harnessB - harnessA;
+        const botA = bottleneckRelevanceScore(a.t.bottleneckTarget, exposedTokens);
+        const botB = bottleneckRelevanceScore(b.t.bottleneckTarget, exposedTokens);
+        if (botA !== botB) return botB - botA;
+        return a.idx - b.idx;
+      });
+
+      const winner = candidates[0].t;
+      winner.status = 'ACTIVE';
+      portfolio.activeTopic = winner.topicId;
+      project.activeTopic = winner.topicId;
+      activatedNextTopic = winner.topicId;
+
+      const reusedHarness = (winner.sharedHarness || 'default') === curHarness;
+      const srcBaseFile = baselinesFilePath(resolvedCwd, topicId);
+      const dstBaseFile = baselinesFilePath(resolvedCwd, winner.topicId);
+      const dstBbFile = blackboardFilePath(resolvedCwd, winner.topicId);
+
+      if (fs.existsSync(dstBbFile)) {
+        const dstBb = readJsonPlainOrThrow(dstBbFile, 'BLACKBOARD_JSON', 'blackboard.json');
+        dstBb.status = 'ACTIVE';
+        if (reusedHarness && fs.existsSync(srcBaseFile)) {
+          const srcBase = readJsonPlainOrThrow(srcBaseFile, 'BASELINES_JSON', 'baselines.json');
+          if (srcBase.locked === true) {
+            atomicWriteJson(dstBaseFile, {
+              ...srcBase,
+              topicId: winner.topicId,
+              reusedFromTopic: topicId,
+              updatedAt: now,
+            });
+            dstBb.baselineLocked = true;
+            dstBb.bestOpenSota = srcBase.bestOpenSota;
+            dstBb.primaryMetricKey = srcBase.primaryMetricKey;
+            dstBb.higherIsBetter = srcBase.higherIsBetter;
+            dstBb.reusedHarnessFrom = topicId;
+            dstBb.recommendedNextFocus = `Start R01 on "${winner.topicId}" directly reusing locked shared harness and open-source SOTA baselines from "${topicId}".`;
+          }
+        }
+        dstBb.updatedAt = now;
+        atomicWriteJson(dstBbFile, dstBb);
+      }
+    } else {
+      portfolio.activeTopic = null;
+    }
+  }
+
+  project.updatedAt = now;
+  portfolio.updatedAt = now;
+  atomicWriteJson(projPath, project);
+  atomicWriteJson(portPath, portfolio);
+
+  return {
+    ok: true,
+    topicId,
+    verdict,
+    earlyReason: normEarly,
+    completedRounds,
+    roundsPerTopic,
+    reproPassed: boolRepro,
+    noveltyClear: boolNovelty,
+    evidenceChecklist: cl,
+    sealedPaths: project.sealedPaths,
+    nextActiveTopic: activatedNextTopic,
+    portfolio,
+  };
+}
+
+export function memoryQuery({
+  cwd = process.cwd(),
+  mode = 'brief',
+  topic = '',
+  allTopics = false,
+} = {}) {
+  const resolvedCwd = path.resolve(cwd);
+  const normMode = String(mode || 'brief').trim().toLowerCase();
+  if (!VALID_MEMORY_QUERIES.has(normMode)) {
+    throw makeError(
+      'INVALID_MEMORY_QUERY',
+      `Unknown memory query "${mode}" (expected brief, best, blacklist, matrix, or checklist).`
+    );
+  }
+
+  const portPath = portfolioFilePath(resolvedCwd);
+  const portfolio = readJsonPlainOrThrow(portPath, 'PORTFOLIO_MEMORY', 'portfolio.json');
+  const topicId = validateTopicId(topic || portfolio.activeTopic || portfolio.topics?.[0]?.topicId || 'T1');
+  const bb = readJsonPlainOrThrow(blackboardFilePath(resolvedCwd, topicId), 'BLACKBOARD_JSON', 'blackboard.json');
+
+  const exhaustedSites = Object.entries(bb.siteTracker || {})
+    .filter(([, s]) => isPlainObject(s) && s.status === 'EXHAUSTED')
+    .map(([name, s]) => ({ site: name, tries: s.tries, nonSotaTries: s.nonSotaTries }));
+
+  if (normMode === 'brief') {
+    return {
+      ok: true,
+      query: 'brief',
+      topicId,
+      title: bb.title,
+      status: bb.status,
+      completedRounds: bb.completedRounds,
+      roundsPerTopic: bb.roundsPerTopic,
+      currentTrack: bb.currentTrack,
+      baselineLocked: bb.baselineLocked,
+      bestOpenSota: bb.bestOpenSota,
+      champion: bb.champion,
+      exhaustedSites,
+      siteTracker: bb.siteTracker,
+      deadEndCount: Array.isArray(bb.deadEndBlacklist) ? bb.deadEndBlacklist.length : 0,
+      deadEndBlacklist: bb.deadEndBlacklist || [],
+      evidenceChecklist: bb.evidenceChecklist,
+      noveltyStatus: bb.noveltyStatus,
+      warnings: bb.warnings || [],
+      recommendedNextFocus: bb.recommendedNextFocus,
+    };
+  }
+
+  if (normMode === 'best') {
+    return {
+      ok: true,
+      query: 'best',
+      topicId,
+      bestOpenSota: bb.bestOpenSota,
+      hasChampion: Boolean(bb.champion),
+      champion: bb.champion,
+    };
+  }
+
+  if (normMode === 'blacklist') {
+    if (Boolean(allTopics)) {
+      const combinedDeadEnds = [...(Array.isArray(portfolio.globalDeadEndBlacklist) ? portfolio.globalDeadEndBlacklist : [])];
+      const combinedSkipped = [];
+      for (const t of Array.isArray(portfolio.topics) ? portfolio.topics : []) {
+        const tBbPath = blackboardFilePath(resolvedCwd, t.topicId);
+        if (fs.existsSync(tBbPath)) {
+          const tBb = readJsonPlainOrThrow(tBbPath, 'BLACKBOARD_JSON', 'blackboard.json');
+          for (const item of Array.isArray(tBb.deadEndBlacklist) ? tBb.deadEndBlacklist : []) {
+            if (!combinedDeadEnds.some((g) => g.topicId === t.topicId && g.roundId === item.roundId && g.reason === item.reason)) {
+              combinedDeadEnds.push({ ...item, topicId: t.topicId });
+            }
+          }
+        }
+        const tBasePath = baselinesFilePath(resolvedCwd, t.topicId);
+        if (fs.existsSync(tBasePath)) {
+          const tBase = readJsonPlainOrThrow(tBasePath, 'BASELINES_JSON', 'baselines.json');
+          for (const sk of Array.isArray(tBase.skippedBaselines) ? tBase.skippedBaselines : []) {
+            combinedSkipped.push({ topicId: t.topicId, ...(isPlainObject(sk) ? sk : { entry: sk }) });
+          }
+        }
+      }
+      return {
+        ok: true,
+        query: 'blacklist',
+        topicId,
+        allTopics: true,
+        deadEndBlacklist: combinedDeadEnds,
+        exhaustedSites,
+        skippedBaselines: combinedSkipped,
+      };
+    }
+
+    const baseData = fs.existsSync(baselinesFilePath(resolvedCwd, topicId))
+      ? readJsonPlainOrThrow(baselinesFilePath(resolvedCwd, topicId), 'BASELINES_JSON', 'baselines.json')
+      : { skippedBaselines: [] };
+    return {
+      ok: true,
+      query: 'blacklist',
+      topicId,
+      allTopics: false,
+      deadEndBlacklist: bb.deadEndBlacklist || [],
+      exhaustedSites,
+      skippedBaselines: baseData.skippedBaselines || [],
+    };
+  }
+
+  if (normMode === 'matrix') {
+    const baseData = fs.existsSync(baselinesFilePath(resolvedCwd, topicId))
+      ? readJsonPlainOrThrow(baselinesFilePath(resolvedCwd, topicId), 'BASELINES_JSON', 'baselines.json')
+      : { baselines: [], bestOpenSota: null };
+    const rounds = readTopicRoundsJsonl(resolvedCwd, topicId);
+    return {
+      ok: true,
+      query: 'matrix',
+      topicId,
+      primaryMetricKey: baseData.primaryMetricKey || bb.primaryMetricKey || 'primary',
+      bestOpenSota: baseData.bestOpenSota,
+      baselines: baseData.baselines || [],
+      rounds,
+      champion: bb.champion,
+    };
+  }
+
+  // `checklist`
+  const cl = bb.evidenceChecklist || {};
+  const missingItems = [];
+  if (!cl.beatSota) missingItems.push('beatSota');
+  if (!cl.leanDown) missingItems.push('leanDown');
+  if (!cl.ablation) missingItems.push('ablation');
+  if (!cl.stress) missingItems.push('stress');
+  if (!cl.scaling) missingItems.push('scaling');
+  if (!cl.multiseed) missingItems.push('multiseed');
+  const noveltyOk = ['CLEAR', 'OVERLAP_ADDED_BASELINE'].includes(String(bb.noveltyStatus?.latest || ''));
+  if (!noveltyOk) missingItems.push('noveltyClear');
+
+  return {
+    ok: true,
+    query: 'checklist',
+    topicId,
+    completedRounds: bb.completedRounds,
+    roundsPerTopic: bb.roundsPerTopic,
+    currentTrack: bb.currentTrack,
+    evidenceChecklist: cl,
+    noveltyStatus: bb.noveltyStatus,
+    reproPassed: Boolean(bb.reproPassed),
+    missingItems,
+    readyForSucceeded: Boolean(cl.beatSota && cl.ablation && cl.multiseed && noveltyOk && bb.reproPassed),
+  };
+}
+
+export function checkNoveltyAudit({
+  cwd = process.cwd(),
+  topic,
+  stage = 'init',
+  file,
+  status = 'CLEAR',
+} = {}) {
+  const resolvedCwd = path.resolve(cwd);
+  const { project, portfolio } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
+  const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
+
+  const normStage = String(stage || 'init').trim().toLowerCase();
+  if (!VALID_NOVELTY_STAGES.has(normStage)) {
+    throw makeError('INVALID_NOVELTY_STAGE', `--stage must be init, method, or final (got "${stage}").`);
+  }
+  const normStatus = String(status || 'CLEAR').trim().toUpperCase();
+  if (!VALID_NOVELTY_STATUSES.has(normStatus)) {
+    throw makeError(
+      'INVALID_NOVELTY_STATUS',
+      `--status must be CLEAR, OVERLAP_ADDED_BASELINE, or COLLISION_SWITCH (got "${status}").`
+    );
+  }
+
+  const targetRel = file ? String(file).trim() : `work/literature/novelty-${topicId}.md`;
+  const safeFile = resolveInsideWorkspace(resolvedCwd, targetRel, 'novelty file');
+  const errors = [];
+
+  if (!fs.existsSync(safeFile.absPath)) {
+    return {
+      ok: false,
+      code: 'NOVELTY_FILE_MISSING',
+      topicId,
+      stage: normStage,
+      status: normStatus,
+      file: safeFile.relPosix,
+      errors: [`Novelty synthesis file "${safeFile.relPosix}" does not exist on disk.`],
+    };
+  }
+
+  let content = '';
+  try {
+    const lst = fs.lstatSync(safeFile.absPath);
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size === 0) {
+      errors.push(`Novelty file "${safeFile.relPosix}" is empty or a symbolic link.`);
+    } else {
+      content = fs.readFileSync(safeFile.absPath, 'utf8');
+    }
+  } catch {
+    errors.push(`Unable to read novelty file "${safeFile.relPosix}".`);
+  }
+
+  if (content.trim().length < 80) {
+    errors.push(`Novelty file "${safeFile.relPosix}" is too short (${content.trim().length} chars) — rubber-stamp stubs are rejected.`);
+  }
+
+  // 1. De-jargoned 4-Element Structural Decomposition check
+  const missingElements = [];
+  if (!/(?:输入统计|统计量|输入特征|观测信号|观测输入|input\s*stat|input\s*signal|input\s*dist|workload\s*stat|feature\s*stat)/i.test(content)) {
+    missingElements.push('input-statistic (输入统计量)');
+  }
+  if (!/(?:原语|数据结构|数学操作|算子|计算原语|primitive|operator|data\s*structure|sketch|queue|hash|tree|matrix|kernel)/i.test(content)) {
+    missingElements.push('primitive (底层原语)');
+  }
+  if (!/(?:位点|作用位置|挂载层|切入层|干预位置|intervention\s*site|hook\s*point|\bsite\b|\blayer\b)/i.test(content)) {
+    missingElements.push('site (具体作用位点)');
+  }
+  if (!/(?:退化|失效边界|边界条件|极端情况|极端场景|degenerat|boundary|failure\s*mode|worst[-\s]*case|edge\s*case)/i.test(content)) {
+    missingElements.push('degeneration-boundary (退化边界)');
+  }
+  if (missingElements.length > 0) {
+    errors.push(`Missing de-jargoned 4-element decomposition fields: ${missingElements.join(', ')}.`);
+  }
+
+  // 2. Multi-channel search record including forward Citing-Graph filtering
+  const hasCitingGraph =
+    /(?:施引|正向引用|引用图谱|被引文献|citing\s*papers?|citation\s*graph|forward\s*cit|cited\s*by)/i.test(content);
+  const channelHits = [
+    /(?:标准术语|领域术语|domain\s*term|channel\s*1|通道\s*[1一①])/i,
+    /(?:原语检索|数学原语|primitive\s*search|channel\s*2|通道\s*[2二②])/i,
+    /(?:教材|经典理论|textbook|classic|channel\s*3|通道\s*[3三③])/i,
+    /(?:arxiv|openreview|github|近半年|preprint|channel\s*4|通道\s*[4四④])/i,
+    hasCitingGraph ? /.+/ : /$^/,
+  ].filter((re) => re.test(content)).length;
+
+  if (!hasCitingGraph || channelHits < 2) {
+    errors.push(
+      'Missing multi-channel retrieval logs or mandatory SOTA forward citing-papers graph filtering (施引图谱过滤).'
+    );
+  }
+
+  // 3. Concrete literature citation identifier (`arXiv`, `DOI`, `http(s)`, or `Venue 20XX`)
+  const hasRealCitation =
+    /\barxiv\s*[:/]\s*\d{4}\.\d{4,5}/i.test(content) ||
+    /\b10\.\d{4,9}\/[-._;()/:A-Z0-9]+/i.test(content) ||
+    /https?:\/\/[a-z0-9.-]+\.[a-z]{2,}\/[^\s)]+/i.test(content) ||
+    /\b(?:OSDI|SOSP|NSDI|SIGMOD|VLDB|FAST|EuroSys|ASPLOS|ISCA|MICRO|PLDI|POPL|OOPSLA|ICSE|FSE|ASE|CCS|USENIX|NDSS|NeurIPS|ICML|ICLR|CVPR|ACL|EMNLP|KDD|AAAI|STOC|FOCS|SODA|CHI|UIST)[\s'’-]*20\d{2}\b/i.test(
+      content
+    );
+  const hasPlaceholderCitation = /\barxiv\s*:\s*x{4}\.x{4,5}\b/i.test(content);
+  if (!hasRealCitation || hasPlaceholderCitation) {
+    errors.push(
+      'Missing concrete literature identifiers (must cite verifiable arXiv IDs, DOIs, URLs, or Conference+Year records).'
+    );
+  }
+
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      code: 'NOVELTY_RUBBER_STAMP_REJECTED',
+      topicId,
+      stage: normStage,
+      status: normStatus,
+      file: safeFile.relPosix,
+      errors,
+    };
+  }
+
+  const bbPath = blackboardFilePath(resolvedCwd, topicId);
+  if (!fs.existsSync(bbPath)) {
+    memoryAddTopic({ cwd: resolvedCwd, topic: topicId });
+  }
+  const bb = readJsonPlainOrThrow(bbPath, 'BLACKBOARD_JSON', 'blackboard.json');
+  const now = new Date().toISOString();
+  const prevNov = isPlainObject(bb.noveltyStatus) ? bb.noveltyStatus : {};
+  bb.noveltyStatus = {
+    init: normStage === 'init' ? normStatus : prevNov.init ?? null,
+    method: normStage === 'method' ? normStatus : prevNov.method ?? null,
+    final: normStage === 'final' ? normStatus : prevNov.final ?? null,
+    latest: normStatus,
+    latestStage: normStage,
+    file: safeFile.relPosix,
+    updatedAt: now,
+  };
+  bb.updatedAt = now;
+  atomicWriteJson(bbPath, bb);
+
+  return {
+    ok: true,
+    topicId,
+    stage: normStage,
+    status: normStatus,
+    file: safeFile.relPosix,
+    noveltyStatus: bb.noveltyStatus,
+  };
+}
+
+function inspectSingleHumanMarkdown(absPath, relPosix, maxLines, maxCodeBlockLines = 8) {
+  const fileViolations = [];
+  const raw = fs.readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n');
+  const trimmedTrailing = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+  const lines = trimmedTrailing.length === 0 ? [] : trimmedTrailing.split('\n');
+
+  if (lines.length > maxLines) {
+    fileViolations.push({
+      file: relPosix,
+      rule: 'MAX_LINES_EXCEEDED',
+      line: maxLines + 1,
+      actualLines: lines.length,
+      maxLines,
+      detail: `"${relPosix}" has ${lines.length} lines (exceeds hard limit of <= ${maxLines} lines).`,
+    });
+  }
+
+  let inFence = false;
+  let fenceMarker = '';
+  let fenceStartLine = 0;
+  let fenceBodyLines = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineText = lines[i];
+    const lineNo = i + 1;
+
+    // Code block tracking
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(lineText);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!inFence) {
+        inFence = true;
+        fenceMarker = marker[0];
+        fenceStartLine = lineNo;
+        fenceBodyLines = 0;
+      } else if (marker[0] === fenceMarker && marker.length >= 3) {
+        if (fenceBodyLines > maxCodeBlockLines) {
+          fileViolations.push({
+            file: relPosix,
+            rule: 'CODE_BLOCK_TOO_LONG',
+            line: fenceStartLine,
+            blockLines: fenceBodyLines,
+            maxCodeBlockLines,
+            detail: `"${relPosix}:${fenceStartLine}" contains a ${fenceBodyLines}-line code block (limit <= ${maxCodeBlockLines} lines; link raw logs/code instead).`,
+          });
+        }
+        inFence = false;
+        fenceMarker = '';
+      }
+    } else if (inFence) {
+      fenceBodyLines++;
+    }
+
+    // Zero machine jargon scan across every line
+    for (const pat of BANNED_DOC_JARGON_PATTERNS) {
+      const m = pat.re.exec(lineText);
+      if (m) {
+        fileViolations.push({
+          file: relPosix,
+          rule: 'MACHINE_JARGON_FORBIDDEN',
+          term: m[0],
+          line: lineNo,
+          detail: `"${relPosix}:${lineNo}" contains forbidden internal machine jargon "${m[0]}".`,
+        });
+      }
+    }
+  }
+
+  if (inFence) {
+    fileViolations.push({
+      file: relPosix,
+      rule: 'UNCLOSED_CODE_BLOCK',
+      line: fenceStartLine,
+      detail: `"${relPosix}:${fenceStartLine}" has an unclosed fenced code block.`,
+    });
+  }
+
+  return fileViolations;
+}
+
+export function checkHumanDocs({
+  cwd = process.cwd(),
+  topic = '',
+  requireTopicDoc = true,
+} = {}) {
+  const resolvedCwd = path.resolve(cwd);
+  const violations = [];
+  const checkedFiles = [];
+
+  const portfolioMd = path.join(resolvedCwd, 'work', 'PORTFOLIO.md');
+  if (fs.existsSync(portfolioMd)) {
+    checkedFiles.push('work/PORTFOLIO.md');
+    violations.push(...inspectSingleHumanMarkdown(portfolioMd, 'work/PORTFOLIO.md', 80, 8));
+  }
+
+  const topicIds = [];
+  if (topic && String(topic).trim()) {
+    topicIds.push(validateTopicId(topic));
+  } else {
+    const topicsRoot = path.join(resolvedCwd, 'work', 'topics');
+    if (fs.existsSync(topicsRoot)) {
+      for (const entry of fs.readdirSync(topicsRoot, { withFileTypes: true })) {
+        if (entry.isDirectory()) topicIds.push(entry.name);
+      }
+    }
+  }
+
+  for (const tId of topicIds) {
+    const topicMd = path.join(resolvedCwd, 'work', 'topics', tId, 'TOPIC.md');
+    const relTopicMd = `work/topics/${tId}/TOPIC.md`;
+    if (fs.existsSync(topicMd)) {
+      checkedFiles.push(relTopicMd);
+      violations.push(...inspectSingleHumanMarkdown(topicMd, relTopicMd, 100, 8));
+    } else if (Boolean(requireTopicDoc) && topic && String(topic).trim()) {
+      violations.push({
+        file: relTopicMd,
+        rule: 'MISSING_TOPIC_DOC',
+        line: 1,
+        detail: `Required human report "${relTopicMd}" was not found on disk.`,
+      });
+    }
+
+    const roundsDir = path.join(resolvedCwd, 'work', 'topics', tId, 'rounds');
+    if (fs.existsSync(roundsDir)) {
+      const roundFiles = fs
+        .readdirSync(roundsDir, { withFileTypes: true })
+        .filter((e) => e.isFile() && /^round-.*\.md$/i.test(e.name))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const rf of roundFiles) {
+        const absRf = path.join(roundsDir, rf.name);
+        const relRf = `work/topics/${tId}/rounds/${rf.name}`;
+        checkedFiles.push(relRf);
+        violations.push(...inspectSingleHumanMarkdown(absRf, relRf, 100, 8));
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    checkedFiles,
+    violationCount: violations.length,
+    violations,
+  };
+}
+
+const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
+  'json',
+  'force',
+  'strict',
+  'all-topics',
+  'promote-next',
+  'external-blocker',
+]);
+
+function parseCliPositionalsAndFlags(argv) {
+  const positionals = [];
+  const flagTokens = [];
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (typeof tok === 'string' && tok.startsWith('--')) {
+      const key = tok.slice(2);
+      const next = argv[i + 1];
+      flagTokens.push(tok);
+      if (
+        next !== undefined &&
+        !next.startsWith('--') &&
+        (!KNOWN_CLI_BOOLEAN_FLAGS.has(key) || next === 'true' || next === 'false')
+      ) {
+        flagTokens.push(next);
+        i++;
+      }
+    } else if (typeof tok === 'string') {
+      positionals.push(tok);
+    }
+  }
+  return { positionals, flags: parseSafeFlags(flagTokens) };
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 if (isMain) {
-  const [cmd, sub, ...rest] = process.argv.slice(2);
-  const flagTokens = sub && !sub.startsWith('--') ? rest : [sub, ...rest].filter(Boolean);
-  const flags = parseSafeFlags(flagTokens);
+  const { positionals, flags } = parseCliPositionalsAndFlags(process.argv.slice(2));
+  const [cmd, sub, arg3] = positionals;
   const asJson = Boolean(flags.json);
   const cwd = flags.cwd ? String(flags.cwd) : process.cwd();
 
@@ -1284,6 +3486,164 @@ if (isMain) {
         overwrite: Boolean(flags.force),
       });
       console.log(asJson ? JSON.stringify(res, null, 2) : `LEDGER_INIT: ${res.budgetPath}`);
+    } else if (cmd === 'project-init') {
+      const res = initProjectWorkspace({
+        cwd,
+        mode: flags.mode || 'auto',
+        csDomain: flags.domain || 'general-cs',
+        preset: flags.preset || 'standard',
+        entryType: flags.entry || 'C',
+        roundsPerTopic: flags['rounds-per-topic'] ?? 10,
+        mountPaths: flags['mount-paths'] || '',
+        mountData: flags['mount-data'] || '',
+        mountCode: flags['mount-code'] || '',
+        topic: flags.topic || 'T1',
+        topics: flags.topics || '',
+        title: flags.title || 'Primary Research Topic',
+        maxRounds: flags['max-rounds'],
+        maxGpuHours: flags['max-gpu-hours'] ?? 8,
+        maxWallMinutes: flags['max-wall-minutes'] ?? 240,
+        maxApiUsd: flags['max-api-usd'] ?? 20,
+        maxTokens: flags['max-tokens'] ?? 2000000,
+        maxActiveSlots: flags['max-active-slots'] ?? 2,
+        minSignificantDelta: flags['min-delta'] ?? 0.005,
+        diminishingReturnsLimit: flags['diminishing-limit'] ?? 0,
+        force: Boolean(flags.force),
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `PROJECT_INIT: mode=${res.mode} domain=${res.csDomain} activeTopic=${res.activeTopic} (${res.projectPath})`
+      );
+    } else if (cmd === 'layout-check') {
+      const res = checkWorkspaceLayout({ cwd, strict: Boolean(flags.strict) });
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.ok) {
+        console.log(`LAYOUT_CHECK: PASS (${res.checkedDir})`);
+      } else {
+        console.error(
+          `LAYOUT_CHECK: FAIL (${res.violationCount} violation(s))\n` +
+            res.violations.map((v) => `  - [${v.rule}] ${v.detail}`).join('\n')
+        );
+      }
+      process.exit(res.ok ? 0 : 2);
+    } else if (cmd === 'memory' && sub === 'add-topic') {
+      const res = memoryAddTopic({
+        cwd,
+        topic: flags.topic,
+        title: flags.title || '',
+        sharedHarness: flags['shared-harness'] || 'default',
+        bottleneckTarget: flags['bottleneck-target'] || '',
+      });
+      console.log(asJson ? JSON.stringify(res, null, 2) : `MEMORY_TOPIC_ADDED: ${res.topicId} (${res.status})`);
+    } else if (cmd === 'memory' && sub === 'lock-baselines') {
+      const res = memoryLockBaselines({
+        cwd,
+        topic: flags.topic,
+        baselines: flags.baselines,
+        skipped: flags.skipped || '[]',
+        oracleHeadroom: flags['oracle-headroom'],
+        primaryMetricKey: flags['primary-metric'] || '',
+        higherIsBetter: flags['higher-is-better'] ?? true,
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `MEMORY_BASELINES_LOCKED: topic=${res.topicId} locked=[${res.lockedBaselines.join(', ')}]`
+      );
+    } else if (cmd === 'memory' && sub === 'record-round') {
+      const res = memoryRecordRound({
+        cwd,
+        topic: flags.topic,
+        round: flags.round,
+        parent: flags.parent || 'R0',
+        site: flags.site,
+        modality: flags.modality || 'code-plugin',
+        kind: flags.kind || 'explore',
+        beatSota: flags['beat-sota'],
+        metrics: flags.metrics || '{}',
+        summary: flags.summary || '',
+        deadEnd: flags['dead-end'] || '',
+      });
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        const warnSuffix = res.warnings.length > 0 ? `\nWARNINGS:\n  - ${res.warnings.join('\n  - ')}` : '';
+        console.log(
+          `MEMORY_ROUND_RECORDED: ${res.topicId}/${res.roundId} track=${res.currentTrack} sealed=${res.sealedPath}${warnSuffix}`
+        );
+      }
+    } else if (cmd === 'memory' && sub === 'conclude-topic') {
+      const res = memoryConcludeTopic({
+        cwd,
+        topic: flags.topic,
+        reproPassed: flags['repro-passed'],
+        noveltyClear: flags['novelty-clear'],
+        earlyReason: flags['early-reason'] || 'NONE',
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `TOPIC_CONCLUDED: ${res.topicId} verdict=${res.verdict}${res.nextActiveTopic ? ` nextTopic=${res.nextActiveTopic}` : ''}`
+      );
+    } else if (cmd === 'memory' && sub === 'query') {
+      const qMode = arg3 || flags.mode || 'brief';
+      const res = memoryQuery({
+        cwd,
+        mode: qMode,
+        topic: flags.topic || '',
+        allTopics: Boolean(flags['all-topics']),
+      });
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.query === 'brief') {
+        const champTxt = res.champion ? `${res.champion.roundId} (${res.champion.methodPath})` : 'none';
+        console.log(
+          `MEMORY_BRIEF [${res.topicId}]: rounds=${res.completedRounds}/${res.roundsPerTopic} track=${res.currentTrack} champion=${champTxt} focus="${res.recommendedNextFocus}"`
+        );
+      } else if (res.query === 'best') {
+        console.log(
+          res.champion
+            ? `MEMORY_BEST [${res.topicId}]: ${res.champion.roundId} path=${res.champion.methodPath} metric=${res.champion.primaryMetric}`
+            : `MEMORY_BEST [${res.topicId}]: none`
+        );
+      } else {
+        console.log(JSON.stringify(res, null, 2));
+      }
+    } else if (cmd === 'novelty-check') {
+      const res = checkNoveltyAudit({
+        cwd,
+        topic: flags.topic,
+        stage: flags.stage || 'init',
+        file: flags.file,
+        status: flags.status || 'CLEAR',
+      });
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.ok) {
+        console.log(`NOVELTY_CHECK: PASS (${res.topicId} stage=${res.stage} status=${res.status})`);
+      } else {
+        console.error(`NOVELTY_CHECK: FAIL (${res.code})\n  - ${res.errors.join('\n  - ')}`);
+      }
+      process.exit(res.ok ? 0 : 2);
+    } else if (cmd === 'doc' && sub === 'check') {
+      const res = checkHumanDocs({
+        cwd,
+        topic: flags.topic || '',
+        requireTopicDoc: true,
+      });
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.ok) {
+        console.log(`DOC_CHECK: PASS (${res.checkedFiles.length} file(s) verified)`);
+      } else {
+        console.error(
+          `DOC_CHECK: FAIL (${res.violationCount} violation(s))\n` +
+            res.violations.map((v) => `  - [${v.rule}] ${v.detail}`).join('\n')
+        );
+      }
+      process.exit(res.ok ? 0 : 2);
     } else if (cmd === 'budget' && sub === 'status') {
       const res = getBudgetStatus({ cwd });
       console.log(
@@ -1410,7 +3770,7 @@ if (isMain) {
       console.log(asJson ? JSON.stringify(res, null, 2) : `CACHE_FAILURE_ACTION: ${res.action}`);
     } else {
       console.log(
-        'Commands: init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
+        'Commands: project-init | layout-check | memory <add-topic|lock-baselines|record-round|conclude-topic|query> | novelty-check | doc check | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
       );
       process.exit(cmd ? 2 : 0);
     }

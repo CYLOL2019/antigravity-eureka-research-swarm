@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 import {
   checkRoleReuse,
@@ -15,12 +16,21 @@ import { atomicWriteJson, checkSwarmOwnership } from '../plugin/hooks/lib-swarm-
 import {
   appendLedgerEntry,
   approveSchedule,
+  checkHumanDocs,
+  checkNoveltyAudit,
+  checkWorkspaceLayout,
   computeConfigFingerprint,
   consumeBudget,
   getBudgetStatus,
   getQueueStatus,
+  initProjectWorkspace,
   initResearchWorkspace,
   lookupCache,
+  memoryAddTopic,
+  memoryConcludeTopic,
+  memoryLockBaselines,
+  memoryQuery,
+  memoryRecordRound,
   recordCacheFailure,
   recordCacheSuccess,
   recordSmokeGate,
@@ -2513,5 +2523,878 @@ test('T39. [Gap 1 & Gap 8 · 8 Deliverables, Universal 3-Pillar Conclusions, 60.
     assert.match(doc, /支撑依据/);
     assert.match(doc, /适用条件/);
     assert.match(doc, /未决问题/);
+  }
+});
+
+test('T40. [v1.1 Scaffolder] project-init auto-detects greenfield vs mount in-place read-only locks, fast-track cropping, and corrupt project.json fail-closed', () => {
+  const greenDir = makeTmpDir('eureka-t40-green-');
+  const mountDir = makeTmpDir('eureka-t40-mount-');
+  const fastDir = makeTmpDir('eureka-t40-fast-');
+  const stateDir = path.join(mountDir, 'plugin-data');
+  try {
+    // 1. Empty directory -> auto-resolves to `greenfield`, generates root PROJECT_STRUCTURE.md & .gitignore + 4-quadrant tree
+    const greenCli = runCli(LEDGER_CLI, [
+      'project-init',
+      '--domain',
+      'systems-net',
+      '--preset',
+      'standard',
+      '--rounds-per-topic',
+      '10',
+      '--topic',
+      'T1',
+      '--title',
+      'Low-Overhead Cache Admission',
+      '--cwd',
+      greenDir,
+      '--json',
+    ]);
+    assert.equal(greenCli.status, 0, greenCli.stderr);
+    const greenRes = JSON.parse(greenCli.stdout);
+    assert.equal(greenRes.ok, true);
+    assert.equal(greenRes.mode, 'greenfield');
+    assert.equal(greenRes.roundsPerTopic, 10);
+    assert.deepEqual(greenRes.mountedReadOnlyPaths, []);
+    assert.equal(fs.existsSync(path.join(greenDir, 'PROJECT_STRUCTURE.md')), true);
+    assert.equal(fs.existsSync(path.join(greenDir, '.gitignore')), true);
+    assert.equal(fs.existsSync(path.join(greenDir, `.${SLUG}`, 'project.json')), true);
+    assert.equal(fs.existsSync(path.join(greenDir, `.${SLUG}`, 'ownership.json')), true);
+    assert.equal(fs.existsSync(path.join(greenDir, `.${SLUG}`, 'memory', 'portfolio.json')), true);
+    assert.equal(fs.existsSync(path.join(greenDir, `.${SLUG}`, 'memory', 'topics', 'T1', 'baselines.json')), true);
+    assert.equal(fs.existsSync(path.join(greenDir, `.${SLUG}`, 'memory', 'topics', 'T1', 'rounds.jsonl')), true);
+    assert.equal(fs.existsSync(path.join(greenDir, `.${SLUG}`, 'memory', 'topics', 'T1', 'blackboard.json')), true);
+    assert.equal(fs.existsSync(path.join(greenDir, 'work', 'topics', 'T1', 'TOPIC.md')), true);
+    assert.equal(fs.existsSync(path.join(greenDir, 'work', 'topics', 'T1', 'methods')), true);
+    assert.equal(checkWorkspaceLayout({ cwd: greenDir }).ok, true);
+    assert.equal(checkHumanDocs({ cwd: greenDir, topic: 'T1' }).ok, true);
+
+    // 2. Existing user data/ & src/ -> auto-detects `mount` mode, leaves original files untouched, locks mountedReadOnlyPaths!
+    fs.mkdirSync(path.join(mountDir, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(mountDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(mountDir, 'data', 'traces.csv'), 'ts,key,op\n1,k1,GET\n', 'utf8');
+    fs.writeFileSync(path.join(mountDir, 'src', 'engine.py'), 'def get_item(k):\n    return k\n', 'utf8');
+
+    const mountRes = initProjectWorkspace({ cwd: mountDir, csDomain: 'ai-ml' });
+    assert.equal(mountRes.mode, 'mount');
+    assert.ok(mountRes.mountedReadOnlyPaths.includes('data'));
+    assert.ok(mountRes.mountedReadOnlyPaths.includes('src'));
+    // In mount mode, PROJECT_STRUCTURE.md is placed inside `work/` to avoid polluting user's repo root
+    assert.equal(fs.existsSync(path.join(mountDir, 'PROJECT_STRUCTURE.md')), false);
+    assert.equal(fs.existsSync(path.join(mountDir, 'work', 'PROJECT_STRUCTURE.md')), true);
+    assert.equal(fs.existsSync(path.join(mountDir, '.gitignore')), false);
+    assert.equal(fs.readFileSync(path.join(mountDir, 'data', 'traces.csv'), 'utf8'), 'ts,key,op\n1,k1,GET\n');
+
+    const specTx = writeWorkerTranscript(mountDir, '.spec.jsonl', 'res-specialist');
+    const leadTx = writeWorkerTranscript(mountDir, '.lead.jsonl', 'res-lead');
+
+    for (const [id, tx, targetRel] of [
+      ['t40-spec-data', specTx, path.join(mountDir, 'data', 'traces.csv')],
+      ['t40-lead-src', leadTx, path.join(mountDir, 'src', 'engine.py')],
+    ]) {
+      const denyMount = runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: id,
+          transcriptPath: tx,
+          cwd: mountDir,
+          toolCall: { name: 'edit_file', args: { Path: targetRel } },
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(denyMount.decision, 'deny');
+      assert.match(denyMount.reason, /Mounted Read-Only Guard/);
+    }
+
+    // Writing lightweight split indices under `work/data/splits/` IS allowed before R0 baseline lock
+    const okSplit = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't40-spec-split',
+        transcriptPath: specTx,
+        cwd: mountDir,
+        toolCall: { name: 'write_file', args: { Path: path.join(mountDir, 'work', 'data', 'splits', 'dev.txt') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(okSplit.decision, 'allow');
+
+    // Corrupt `project.json` -> fail-closed!
+    fs.writeFileSync(path.join(mountDir, `.${SLUG}`, 'project.json'), '{ corrupt', 'utf8');
+    const failClosed = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't40-spec-corrupt',
+        transcriptPath: specTx,
+        cwd: mountDir,
+        toolCall: { name: 'write_file', args: { Path: path.join(mountDir, 'work', 'data', 'splits', 'dev.txt') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(failClosed.decision, 'deny');
+    assert.match(failClosed.reason, /Corrupt project manifest/);
+
+    // 3. `fast-track` mode crops out `framework/`, `baselines/`, `methods/`, and `experiments/`
+    const fastRes = initProjectWorkspace({ cwd: fastDir, mode: 'fast-track' });
+    assert.equal(fastRes.mode, 'fast-track');
+    assert.equal(fs.existsSync(path.join(fastDir, 'work', 'literature')), true);
+    assert.equal(fs.existsSync(path.join(fastDir, 'work', 'deliverables')), true);
+    assert.equal(fs.existsSync(path.join(fastDir, 'work', 'framework')), false);
+    assert.equal(fs.existsSync(path.join(fastDir, 'work', 'baselines')), false);
+    assert.equal(fs.existsSync(path.join(fastDir, 'work', 'topics', 'T1', 'methods')), false);
+    assert.equal(fs.existsSync(path.join(fastDir, 'work', 'experiments')), false);
+  } finally {
+    fs.rmSync(greenDir, { recursive: true, force: true });
+    fs.rmSync(mountDir, { recursive: true, force: true });
+    fs.rmSync(fastDir, { recursive: true, force: true });
+  }
+});
+
+test('T41. [v1.1 Layout Check] layout-check blocks closed-source baselines lacking UPSTREAM_LOCK.json, *_final.py sprawl, >5MB/.pt in topics/, and splits/test snooping', () => {
+  const tmp = makeTmpDir('eureka-t41-layout-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+
+    // Valid open-source baseline passes cleanly
+    const validBaseDir = path.join(tmp, 'work', 'baselines', 's3fifo');
+    fs.mkdirSync(validBaseDir, { recursive: true });
+    atomicWriteJson(path.join(validBaseDir, 'UPSTREAM_LOCK.json'), {
+      role: 'open-sota',
+      repoUrl: 'https://github.com/Thesys-lab/S3-FIFO',
+      commit: '8f3a1b2c9d',
+    });
+    assert.equal(checkWorkspaceLayout({ cwd: tmp }).ok, true);
+
+    // 1. Hand-rolled closed-source baseline without UPSTREAM_LOCK.json
+    const closedBaseDir = path.join(tmp, 'work', 'baselines', 'closed-paper');
+    fs.mkdirSync(closedBaseDir, { recursive: true });
+    fs.writeFileSync(path.join(closedBaseDir, 'handrolled.py'), '# closed-source reproduction\n', 'utf8');
+
+    // 2. Junk filenames (*_final.py, *_v2.py, *_backup.py, tmp_*)
+    fs.writeFileSync(path.join(tmp, 'run_v2_final.py'), 'print(1)\n', 'utf8');
+    fs.mkdirSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'model_final.py'), 'x = 1\n', 'utf8');
+    fs.writeFileSync(path.join(tmp, 'work', 'framework', 'runner_backup.py'), 'x = 2\n', 'utf8');
+
+    // 3. Model weight (.pt) and >5MB file mixed into `work/topics/T1/`
+    fs.writeFileSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'weights.pt'), 'binary', 'utf8');
+    fs.writeFileSync(path.join(tmp, 'work', 'topics', 'T1', 'huge-cache.dat'), Buffer.alloc(5 * 1024 * 1024 + 64, 1));
+
+    // 4. Anti-test-snooping (`splits/test`) inside `methods/` and `framework/diagnostics/`
+    fs.writeFileSync(
+      path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'plugin.py'),
+      'DATA = open("work/data/splits/test/items.jsonl").read()\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmp, 'work', 'framework', 'diagnostics', 'oracle_probe.py'),
+      'TEST_PATH = "../data/splits/test/labels.json"\n',
+      'utf8'
+    );
+
+    const cliCheck = runCli(LEDGER_CLI, ['layout-check', '--cwd', tmp, '--strict', '--json']);
+    assert.equal(cliCheck.status, 2);
+    const report = JSON.parse(cliCheck.stdout);
+    assert.equal(report.ok, false);
+    const rules = new Set(report.violations.map((v) => v.rule));
+    assert.equal(rules.has('MISSING_UPSTREAM_LOCK'), true);
+    assert.equal(rules.has('JUNK_FILENAME_DETECTED'), true);
+    assert.equal(rules.has('FORBIDDEN_WEIGHT_IN_TOPICS'), true);
+    assert.equal(rules.has('OVERSIZED_FILE_IN_TOPICS'), true);
+    assert.equal(rules.has('TEST_SPLIT_SNOOPING'), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T42. [v1.1 R0 Baseline Lock] memory lock-baselines enforces open-source provenance and locks evaluator, loader, splits, and calibrated baselines read-only', () => {
+  const tmp = makeTmpDir('eureka-t42-baselinelock-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+    const specTx = writeWorkerTranscript(tmp, '.spec.jsonl', 'res-specialist');
+    const devTx = writeWorkerTranscript(tmp, '.dev.jsonl', 'fw-developer');
+
+    // Before R0 lock, @res-specialist and @fw-developer CAN write evaluator and baseline adapter
+    assert.equal(
+      runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: 't42-dev-pre',
+          transcriptPath: devTx,
+          cwd: tmp,
+          toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'framework', 'evaluator', 'eval.py') } },
+        },
+        { PLUGIN_DATA: stateDir }
+      ).decision,
+      'allow'
+    );
+
+    // Closed-source baseline without repoUrl/commit is rejected by `memory lock-baselines`
+    const badLock = runCli(LEDGER_CLI, [
+      'memory',
+      'lock-baselines',
+      '--topic',
+      'T1',
+      '--baselines',
+      JSON.stringify([{ slug: 'closed-sota', repoUrl: 'closed-source', commit: '', metrics: { hitRate: 0.8 } }]),
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(badLock.status, 2);
+    assert.match(badLock.stdout, /CLOSED_OR_INVALID_BASELINE/);
+
+    // Valid open-source SOTA baselines lock cleanly
+    const lockCli = runCli(LEDGER_CLI, [
+      'memory',
+      'lock-baselines',
+      '--topic',
+      'T1',
+      '--baselines',
+      JSON.stringify([
+        {
+          slug: 'lru-default',
+          name: 'Standard LRU',
+          role: 'anchor',
+          repoUrl: 'https://github.com/cachebench/lru-ref',
+          commit: '1122aabb',
+          metrics: { hitRate: 0.61 },
+        },
+        {
+          slug: 's3fifo',
+          name: 'S3-FIFO',
+          role: 'open-sota',
+          repoUrl: 'https://github.com/Thesys-lab/S3-FIFO',
+          commit: '9988ccdd',
+          metrics: { hitRate: 0.72 },
+        },
+      ]),
+      '--skipped',
+      JSON.stringify([{ name: 'BrokenRepo-24', reason: '15-min --smoke failed due to missing C++ header' }]),
+      '--oracle-headroom',
+      '0.16',
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(lockCli.status, 0, lockCli.stderr);
+    const lockRes = JSON.parse(lockCli.stdout);
+    assert.equal(lockRes.baselineLocked, true);
+    assert.equal(lockRes.bestOpenSota.slug, 's3fifo');
+    assert.equal(lockRes.bestOpenSota.primaryMetric, 0.72);
+
+    // After R0 lock: evaluator, loader, data/raw, data/splits, and locked `work/baselines/s3fifo/**` are READ-ONLY!
+    for (const [tx, lockedTarget] of [
+      [devTx, path.join(tmp, 'work', 'framework', 'evaluator', 'eval.py')],
+      [devTx, path.join(tmp, 'work', 'framework', 'loader', 'dataset.py')],
+      [specTx, path.join(tmp, 'work', 'data', 'raw', 'trace.bin')],
+      [specTx, path.join(tmp, 'work', 'data', 'splits', 'test.txt')],
+      [specTx, path.join(tmp, 'work', 'baselines', 's3fifo', 'adapter.py')],
+    ]) {
+      const denied = runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: 't42-post-lock',
+          transcriptPath: tx,
+          cwd: tmp,
+          toolCall: { name: 'edit_file', args: { Path: lockedTarget } },
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(denied.decision, 'deny', `Expected read-only lock on "${lockedTarget}"`);
+      assert.match(denied.reason, /Baseline.*Lock Guard/);
+    }
+
+    // Adding a brand-new unlocked overlap open-source baseline (`OVERLAP_ADDED_BASELINE`) IS permitted!
+    const overlapAllowed = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't42-overlap',
+        transcriptPath: specTx,
+        cwd: tmp,
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(tmp, 'work', 'baselines', 'clock-pro-overlap', 'UPSTREAM_LOCK.json') },
+        },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(overlapAllowed.decision, 'allow');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T43. [v1.1 10-Round Cadence & Round-Seal] Blocks premature <10 round conclusion, flags 3-round exhausted sites, preserves champion, seals methods/rXX, and fixes summarizeLedger PRUNE/negative bug', () => {
+  const tmp = makeTmpDir('eureka-t43-rounds-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', roundsPerTopic: 10 });
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', metrics: { hitRate: 0.72 } }],
+    });
+
+    // R1: initial skeleton on site "ghost-queue" (0.68) -> becomes champion r01
+    const r1 = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      parent: 'R0',
+      site: 'ghost-queue',
+      modality: 'code-plugin',
+      kind: 'explore',
+      beatSota: false,
+      metrics: { hitRate: 0.68 },
+      summary: 'Minimal ghost-queue admission threshold',
+    });
+    assert.equal(r1.champion.roundId, 'r01');
+    assert.equal(r1.champion.methodPath, './methods/r01');
+
+    // R2: degraded attempt on same site (0.63 < 0.68) -> MUST NOT overwrite champion r01!
+    const r2 = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 2,
+      parent: 'r01',
+      site: 'ghost-queue',
+      modality: 'code-plugin',
+      kind: 'explore',
+      beatSota: false,
+      metrics: { hitRate: 0.63 },
+      summary: 'Aggressive decay degraded steady-state hit rate',
+    });
+    assert.equal(r2.champion.roundId, 'r01');
+    assert.equal(r2.siteStatus.status, 'ACTIVE');
+
+    // R3: 3rd attempt without beating SOTA on "ghost-queue" (0.65) -> marks site EXHAUSTED & emits warning!
+    const r3Cli = runCli(LEDGER_CLI, [
+      'memory',
+      'record-round',
+      '--topic',
+      'T1',
+      '--round',
+      '3',
+      '--parent',
+      'r01',
+      '--site',
+      'ghost-queue',
+      '--beat-sota',
+      'false',
+      '--metrics',
+      JSON.stringify({ hitRate: 0.65 }),
+      '--summary',
+      'Static ghost-queue tuning saturated below SOTA',
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(r3Cli.status, 0);
+    const r3 = JSON.parse(r3Cli.stdout);
+    assert.equal(r3.champion.roundId, 'r01');
+    assert.equal(r3.siteStatus.status, 'EXHAUSTED');
+    assert.equal(r3.warnings.length > 0, true);
+    assert.match(r3.warnings[0], /SITE_EXHAUSTED/);
+
+    // Premature conclude-topic at round 3/10 with early-reason=NONE MUST fail!
+    const prematureCli = runCli(LEDGER_CLI, ['memory', 'conclude-topic', '--topic', 'T1', '--cwd', tmp, '--json']);
+    assert.equal(prematureCli.status, 2);
+    assert.match(prematureCli.stdout, /PREMATURE_TOPIC_CONCLUSION/);
+
+    // Round-Seal hard lock: `work/topics/T1/methods/r01` is sealed against edits, while unsealed `r04` is writable!
+    const specTx = writeWorkerTranscript(tmp, '.spec.jsonl', 'res-specialist');
+    const blockedR01 = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't43-seal',
+        transcriptPath: specTx,
+        cwd: tmp,
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'plugin.py') },
+        },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(blockedR01.decision, 'deny');
+    assert.match(blockedR01.reason, /Round-Seal Immutability Guard/);
+
+    const allowedR04 = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't43-unsealed',
+        transcriptPath: specTx,
+        cwd: tmp,
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r04', 'plugin.py') },
+        },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(allowedR04.decision, 'allow');
+
+    // Verify `summarizeLedger` regression fix: large negative regression (-0.18) + PRUNE step on active route triggers DIMINISHING_RETURNS
+    const ledgerDir = makeTmpDir('eureka-t43-ledgerfix-');
+    try {
+      initResearchWorkspace({ cwd: ledgerDir, minSignificantDelta: 0.01, diminishingReturnsLimit: 3 });
+      appendLedgerEntry({ cwd: ledgerDir, entryId: 'L1', round: 1, deltaFromParent: 0, outcomeType: 'POSITIVE', reviewVerdict: 'PASS', evolveDecision: 'KEEP' });
+      appendLedgerEntry({ cwd: ledgerDir, entryId: 'L2', round: 2, parentId: 'L1', deltaFromParent: -0.18, outcomeType: 'NEGATIVE', reviewVerdict: 'PASS', evolveDecision: 'PRUNE' });
+      appendLedgerEntry({ cwd: ledgerDir, entryId: 'L3', round: 3, parentId: 'L1', deltaFromParent: -0.09, outcomeType: 'NEGATIVE', reviewVerdict: 'PASS', evolveDecision: 'MODIFY' });
+      appendLedgerEntry({ cwd: ledgerDir, entryId: 'L4', round: 4, parentId: 'L3', deltaFromParent: 0.002, outcomeType: 'POSITIVE', reviewVerdict: 'PASS', evolveDecision: 'MODIFY' });
+      const sum = summarizeLedger({ cwd: ledgerDir });
+      assert.equal(sum.shouldConclude, true);
+      assert.equal(sum.triggeredCriteria.includes('DIMINISHING_RETURNS'), true);
+    } finally {
+      fs.rmSync(ledgerDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T44. [v1.1 Track B · Paper Evidence] Round 4 SOTA breakthrough switches to paper-evidence, runs lean-down/ablation/stress/scaling/multiseed, and concludes SUCCEEDED', () => {
+  const tmp = makeTmpDir('eureka-t44-succeeded-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', roundsPerTopic: 10 });
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', metrics: { hitRate: 0.72 } }],
+    });
+
+    // Rounds 1..3: explore-sites track
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 1, parent: 'R0', site: 'admission', beatSota: false, metrics: { hitRate: 0.69 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 2, parent: 'r01', site: 'admission', beatSota: false, metrics: { hitRate: 0.71 } });
+    const r3 = memoryRecordRound({ cwd: tmp, topic: 'T1', round: 3, parent: 'r02', site: 'promotion', beatSota: false, metrics: { hitRate: 0.718 } });
+    assert.equal(r3.currentTrack, 'explore-sites');
+
+    // Round 4: breaks open-source SOTA -> auto-switches to `paper-evidence`!
+    const r4 = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 4,
+      parent: 'r03',
+      site: 'promotion+admission',
+      modality: 'code-plugin',
+      kind: 'explore',
+      beatSota: true,
+      metrics: { hitRate: 0.765 },
+      summary: 'Dual-bit variance-aware admission beats S3-FIFO across Zipfian traces',
+    });
+    assert.equal(r4.currentTrack, 'paper-evidence');
+    assert.equal(r4.champion.roundId, 'r04');
+
+    // Rounds 5..10: complete paper-grade evidence chain via `config-override`
+    const r5 = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 5,
+      parent: 'r04',
+      site: 'promotion+admission',
+      modality: 'code-plugin',
+      kind: 'lean-down',
+      beatSota: true,
+      metrics: { hitRate: 0.766, latencyNs: 85 },
+    });
+    assert.equal(r5.champion.roundId, 'r05');
+
+    // Ablations in R6 & R7 drop metric (0.70, 0.71) -> verify champion stays r05!
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 6, parent: 'r05', site: 'ablate-comp1', modality: 'config-override', kind: 'ablation', beatSota: false, metrics: { hitRate: 0.701 } });
+    const r7 = memoryRecordRound({ cwd: tmp, topic: 'T1', round: 7, parent: 'r05', site: 'ablate-comp2', modality: 'config-override', kind: 'ablation', beatSota: false, metrics: { hitRate: 0.712 } });
+    assert.equal(r7.champion.roundId, 'r05');
+    assert.equal(r7.evidenceChecklist.ablation, true);
+
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 8, parent: 'r05', site: 'skew-stress', modality: 'config-override', kind: 'stress', beatSota: true, metrics: { hitRate: 0.742 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 9, parent: 'r05', site: 'cache-scaling', modality: 'config-override', kind: 'scaling', beatSota: true, metrics: { hitRate: 0.764 } });
+    const r10 = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 10,
+      parent: 'r05',
+      site: 'final-3seed',
+      modality: 'config-override',
+      kind: 'multiseed',
+      beatSota: true,
+      metrics: { hitRate: 0.766, std: 0.002, seeds: 3 },
+    });
+    assert.equal(r10.evidenceChecklist.multiseed, true);
+
+    // Write valid 5-channel novelty synthesis & pass novelty-check
+    const novFile = path.join(tmp, 'work', 'literature', 'novelty-T1.md');
+    fs.writeFileSync(
+      novFile,
+      [
+        '# T1 五通道去黑话防撞车核查',
+        '- 底层输入统计量：窗口请求重访间隔方差；底层数据结构原语：2-bit 环形计数队列；具体作用位点：准入过滤与晋升边界；极端退化边界：纯均匀随机扫描退化为标准 FIFO。',
+        '- 通道 1（领域标准术语）与通道 2（数据结构原语）检索完成；通道 3（操作系统经典教材 CLOCK/2Q）核对无重复；通道 4（近半年 arXiv / OpenReview）无撞车。',
+        '- 通道 5（S3-FIFO SOSP 2023 正向施引图谱二次过滤，arXiv:2312.00807）：排查全部施引文献，无相同重访方差准入机制。',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    assert.equal(checkNoveltyAudit({ cwd: tmp, topic: 'T1', stage: 'final', file: 'work/literature/novelty-T1.md', status: 'CLEAR' }).ok, true);
+
+    const concluded = memoryConcludeTopic({ cwd: tmp, topic: 'T1', reproPassed: true });
+    assert.equal(concluded.verdict, 'SUCCEEDED');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T45. [v1.1 Topic Pivot] 10 rounds without beating SOTA verdicts PIVOTED_AFTER_10, seals T1, merges blacklist, and zero-cost activates shared-harness T2', () => {
+  const tmp = makeTmpDir('eureka-t45-pivot-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', roundsPerTopic: 10 });
+
+    // Register candidate topics:
+    // - T_diff: different harness (higher cost)
+    // - T3: same harness (`default`), unrelated bottleneck (`network- framing`)
+    // - T2: same harness (`default`), directly targets exposed bottleneck (`burst-scan-pollution`)!
+    memoryAddTopic({ cwd: tmp, topic: 'T_diff', title: 'Different Harness Topic', sharedHarness: 'custom-vm', bottleneckTarget: 'burst-scan-pollution' });
+    memoryAddTopic({ cwd: tmp, topic: 'T3', title: 'Same Harness Unrelated', sharedHarness: 'default', bottleneckTarget: 'compression-dictionary' });
+    memoryAddTopic({ cwd: tmp, topic: 'T2', title: 'Scan-Resistant Admission', sharedHarness: 'default', bottleneckTarget: 'burst-scan-pollution' });
+
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', metrics: { hitRate: 0.75 } }],
+    });
+
+    const sites = [
+      'eviction-tail',
+      'eviction-tail',
+      'eviction-tail',
+      'burst-scan-pollution',
+      'burst-scan-pollution',
+      'burst-scan-pollution',
+      'prefetch-stride',
+      'prefetch-stride',
+      'hybrid-gate',
+      'final-3seed',
+    ];
+    for (let r = 1; r <= 10; r++) {
+      memoryRecordRound({
+        cwd: tmp,
+        topic: 'T1',
+        round: r,
+        parent: r === 1 ? 'R0' : 'r01',
+        site: sites[r - 1],
+        kind: r === 10 ? 'multiseed' : 'explore',
+        beatSota: false,
+        metrics: { hitRate: 0.70 + r * 0.002 },
+        deadEnd: r === 6 ? 'Static bloom filter overflows under burst-scan-pollution' : '',
+      });
+    }
+
+    const concludeCli = runCli(LEDGER_CLI, [
+      'memory',
+      'conclude-topic',
+      '--topic',
+      'T1',
+      '--repro-passed',
+      'true',
+      '--novelty-clear',
+      'true',
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(concludeCli.status, 0, concludeCli.stderr);
+    const piv = JSON.parse(concludeCli.stdout);
+    assert.equal(piv.verdict, 'PIVOTED_AFTER_10');
+    assert.equal(piv.nextActiveTopic, 'T2');
+    assert.ok(piv.sealedPaths.includes('work/topics/T1'));
+    assert.ok(piv.portfolio.globalDeadEndBlacklist.length >= 2);
+
+    // T1 is now completely sealed read-only
+    const leadTx = writeWorkerTranscript(tmp, '.lead.jsonl', 'res-lead');
+    const denyArchived = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't45-sealed-t1',
+        transcriptPath: leadTx,
+        cwd: tmp,
+        toolCall: { name: 'edit_file', args: { Path: path.join(tmp, 'work', 'topics', 'T1', 'TOPIC.md') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(denyArchived.decision, 'deny');
+    assert.match(denyArchived.reason, /Round-Seal Immutability Guard/);
+
+    // T2 automatically inherited locked open-source SOTA baselines from shared harness (`0.75`)!
+    const t2Brief = memoryQuery({ cwd: tmp, mode: 'brief', topic: 'T2' });
+    assert.equal(t2Brief.status, 'ACTIVE');
+    assert.equal(t2Brief.baselineLocked, true);
+    assert.equal(t2Brief.bestOpenSota.primaryMetric, 0.75);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T46. [v1.1 Fast Memory Query] memory query <brief|best|blacklist|matrix|checklist> executes in <15ms with cross-topic recall', () => {
+  const tmp = makeTmpDir('eureka-t46-query-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topics: 'T1,T2', roundsPerTopic: 10 });
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', metrics: { hitRate: 0.74 } }],
+      skipped: [{ name: 'OldCache-21', reason: 'CUDA 10 build failure' }],
+    });
+    for (let r = 1; r <= 10; r++) {
+      memoryRecordRound({
+        cwd: tmp,
+        topic: 'T1',
+        round: r,
+        parent: r === 1 ? 'R0' : 'r01',
+        site: `site-${Math.ceil(r / 3)}`,
+        beatSota: false,
+        metrics: { hitRate: 0.69 },
+        deadEnd: r === 2 ? 'Hash collision burst under skew' : '',
+      });
+    }
+    memoryConcludeTopic({ cwd: tmp, topic: 'T1', reproPassed: true, noveltyClear: true });
+
+    // Record 4 rounds in newly activated T2 (R03 beats SOTA -> champion r03)
+    memoryRecordRound({ cwd: tmp, topic: 'T2', round: 1, parent: 'R0', site: 'ring-index', beatSota: false, metrics: { hitRate: 0.72 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T2', round: 2, parent: 'r01', site: 'ring-index', beatSota: false, metrics: { hitRate: 0.73 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T2', round: 3, parent: 'r02', site: 'ring-index', beatSota: true, metrics: { hitRate: 0.78 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T2', round: 4, parent: 'r03', site: 'ablate-ring', modality: 'config-override', kind: 'ablation', beatSota: false, metrics: { hitRate: 0.71 } });
+
+    // Warm once & time all 5 queries (< 15ms each)
+    for (const q of ['brief', 'best', 'blacklist', 'matrix', 'checklist']) {
+      const t0 = performance.now();
+      const res = memoryQuery({ cwd: tmp, mode: q, allTopics: q === 'blacklist' });
+      const elapsedMs = performance.now() - t0;
+      assert.equal(res.ok, true);
+      assert.ok(elapsedMs < 15, `Expected memory query "${q}" < 15ms, took ${elapsedMs.toFixed(2)}ms`);
+
+      if (q === 'brief') {
+        assert.equal(res.topicId, 'T2');
+        assert.equal(res.currentTrack, 'paper-evidence');
+        assert.equal(res.champion.roundId, 'r03');
+      } else if (q === 'best') {
+        assert.equal(res.champion.methodPath, './methods/r03');
+        assert.equal(res.champion.primaryMetric, 0.78);
+      } else if (q === 'blacklist') {
+        assert.equal(res.allTopics, true);
+        assert.ok(res.deadEndBlacklist.some((d) => d.topicId === 'T1' && /Hash collision/.test(d.reason)));
+        assert.ok(res.skippedBaselines.some((s) => s.name === 'OldCache-21'));
+      } else if (q === 'matrix') {
+        assert.equal(res.baselines.length, 1);
+        assert.equal(res.rounds.length, 4);
+      } else if (q === 'checklist') {
+        assert.equal(res.evidenceChecklist.beatSota, true);
+        assert.equal(res.evidenceChecklist.ablation, true);
+        assert.ok(res.missingItems.includes('multiseed'));
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T47. [v1.1 Anti-Rubber-Stamp Novelty] novelty-check rejects stubs missing 4 elements, citing-graph filter, or real citations', () => {
+  const tmp = makeTmpDir('eureka-t47-novelty-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+    const relNov = 'work/literature/novelty-T1.md';
+    const absNov = path.join(tmp, relNov);
+
+    // 1. Missing file -> rejected
+    assert.equal(checkNoveltyAudit({ cwd: tmp, topic: 'T1', stage: 'init', file: relNov, status: 'CLEAR' }).ok, false);
+
+    // 2. Rubber-stamp stub -> rejected
+    fs.writeFileSync(absNov, '# Novelty Check\nEverything is completely novel and clear.\n', 'utf8');
+    const stubCli = runCli(LEDGER_CLI, [
+      'novelty-check',
+      '--topic',
+      'T1',
+      '--stage',
+      'method',
+      '--file',
+      relNov,
+      '--status',
+      'CLEAR',
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(stubCli.status, 2);
+    assert.match(stubCli.stdout, /NOVELTY_RUBBER_STAMP_REJECTED/);
+
+    // 3. Has 4 elements, but missing forward citing-papers graph & concrete citation ID -> rejected
+    fs.writeFileSync(
+      absNov,
+      [
+        '# 查重底稿',
+        '- 输入统计量：梯度范数比值；底层原语：指数滑动平均算子；具体作用位点：注意力输出缩放层；退化边界：小批量极端噪声下退化为恒等映射。',
+        '- 通道 1 领域术语与通道 2 数学原语检索完毕，arXiv:XXXX.XXXXX 占位待补。',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const noCite = checkNoveltyAudit({ cwd: tmp, topic: 'T1', stage: 'method', file: relNov, status: 'CLEAR' });
+    assert.equal(noCite.ok, false);
+
+    // 4. Genuine 5-channel de-jargoned synthesis with forward citing-graph & real arXiv/Conference anchor -> PASS!
+    fs.writeFileSync(
+      absNov,
+      [
+        '# T1 五通道去黑话防撞车底稿',
+        '- 输入统计量：每步激活值二阶矩漂移；底层数学原语：低秩正交投影算子；作用位点：残差分支合并前；退化边界：序列长度小于 64 时开销与收益打平。',
+        '- 通道 1（领域术语）、通道 2（低秩投影原语）、通道 3（矩阵论经典教材）、通道 4（近半年 arXiv / OpenReview 预印本）均已完成交叉检索。',
+        '- 通道 5（基线 FlashAttention-2 ICLR 2024 / arXiv:2307.08691 正向施引图谱二次过滤）：筛查全部施引论文，确认无同原语同位点方案。',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const validCli = runCli(LEDGER_CLI, [
+      'novelty-check',
+      '--topic',
+      'T1',
+      '--stage',
+      'method',
+      '--file',
+      relNov,
+      '--status',
+      'CLEAR',
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(validCli.status, 0, validCli.stderr);
+    const validJson = JSON.parse(validCli.stdout);
+    assert.equal(validJson.ok, true);
+    assert.equal(validJson.noveltyStatus.method, 'CLEAR');
+    assert.equal(validJson.noveltyStatus.latest, 'CLEAR');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T48. [v1.1 Pure Human Reports] doc check & stop-gate reject >100 lines, machine jargon (with term & line), and >8-line code blocks', () => {
+  const tmp = makeTmpDir('eureka-t48-doccheck-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topics: 'T1,T2' });
+
+    // 1. Over-length PORTFOLIO.md (85 lines > 80) and TOPIC.md (104 lines > 100)
+    fs.writeFileSync(
+      path.join(tmp, 'work', 'PORTFOLIO.md'),
+      Array.from({ length: 85 }, (_, i) => `Line ${i + 1}: clean summary`).join('\n') + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmp, 'work', 'topics', 'T1', 'TOPIC.md'),
+      Array.from({ length: 104 }, (_, i) => `Line ${i + 1}: clean topic summary`).join('\n') + '\n',
+      'utf8'
+    );
+
+    // 2. Machine jargon + 10-line code block inside `work/topics/T1/rounds/round-01.md`
+    fs.writeFileSync(
+      path.join(tmp, 'work', 'topics', 'T1', 'rounds', 'round-01.md'),
+      [
+        '# 第 01 轮：初始自适应门控实验',
+        '- 本轮状态：passedGuardrails=true 且 configFingerprint 已记录',
+        '- 流程节点：STAGE: SCOPED 通过 Gate N2 校验，无 HARD_COLLISION，对比 Tier-2 基线',
+        '- 排错记录：mechanismId 在 att1 触发 DIMINISHING_RETURNS',
+        '```python',
+        'line1 = 1',
+        'line2 = 2',
+        'line3 = 3',
+        'line4 = 4',
+        'line5 = 5',
+        'line6 = 6',
+        'line7 = 7',
+        'line8 = 8',
+        'line9 = 9',
+        '```',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const badDocCli = runCli(LEDGER_CLI, ['doc', 'check', '--topic', 'T1', '--cwd', tmp, '--json']);
+    assert.equal(badDocCli.status, 2);
+    const badDoc = JSON.parse(badDocCli.stdout);
+    assert.equal(badDoc.ok, false);
+
+    assert.ok(badDoc.violations.some((v) => v.file === 'work/PORTFOLIO.md' && v.rule === 'MAX_LINES_EXCEEDED'));
+    assert.ok(badDoc.violations.some((v) => v.file === 'work/topics/T1/TOPIC.md' && v.rule === 'MAX_LINES_EXCEEDED'));
+    assert.ok(badDoc.violations.some((v) => v.rule === 'CODE_BLOCK_TOO_LONG' && v.line === 5));
+
+    for (const expectedTerm of [
+      'passedGuardrails',
+      'configFingerprint',
+      'STAGE: SCOPED',
+      'Gate N2',
+      'HARD_COLLISION',
+      'Tier-2',
+      'mechanismId',
+      'att1',
+      'DIMINISHING_RETURNS',
+    ]) {
+      assert.ok(
+        badDoc.violations.some((v) => v.rule === 'MACHINE_JARGON_FORBIDDEN' && v.term === expectedTerm && v.line >= 2),
+        `Expected doc check to report forbidden jargon "${expectedTerm}" with line number`
+      );
+    }
+
+    // 3. Stop Gate blocks `@res-evolver` when human reports contain machine jargon or exceed 100 lines!
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 1, parent: 'R0', site: 'gate', beatSota: false, metrics: { acc: 0.81 } });
+    const evoSkillPath = path.join(PLUGIN_DIR, 'skills', `${SLUG}-evolver`, 'SKILL.md');
+    const evoTx = writeWorkerTranscript(tmp, '.evolver.jsonl', 'res-evolver', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: evoSkillPath } }] },
+      { type: 'PLANNER_RESPONSE', content: 'EVOLVE_DECISION: KEEP — recorded round 01.' },
+    ]);
+    const blockedEvo = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't48-evo-dirty',
+        transcriptPath: evoTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(blockedEvo.decision, 'continue');
+    assert.match(blockedEvo.reason, /human report purity check failed/);
+
+    // 4. Clean up human reports to <=100 lines, zero machine jargon, <=8-line code block -> both `doc check` and Stop Gate PASS!
+    fs.writeFileSync(path.join(tmp, 'work', 'PORTFOLIO.md'), '# 多课题总览\n\n- T1：进行中（第 1/10 轮）\n', 'utf8');
+    fs.writeFileSync(path.join(tmp, 'work', 'topics', 'T1', 'TOPIC.md'), '# T1：低开销自适应门控\n\n- 当前状态：进行中（第 1/10 轮）\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tmp, 'work', 'topics', 'T1', 'rounds', 'round-01.md'),
+      [
+        '# 第 01 轮：建立最小门控核心骨架',
+        '- **出发基准**：基于开源基线底座',
+        '- **本轮核心结论**：在开发集将准确率提升至 81.0%，验证门控分支有效。',
+        '```python',
+        'gate = sigmoid(proj(x))',
+        '```',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const cleanDoc = checkHumanDocs({ cwd: tmp, topic: 'T1' });
+    assert.equal(cleanDoc.ok, true, JSON.stringify(cleanDoc.violations));
+
+    const cleanEvoStop = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't48-evo-clean',
+        transcriptPath: evoTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.deepEqual(cleanEvoStop, {});
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

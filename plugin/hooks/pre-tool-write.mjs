@@ -7,7 +7,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { checkSwarmOwnership, ownershipFilePath, sanitizeId, stateRoot } from './lib-swarm-scope.mjs';
+import { checkSwarmOwnership, ownershipFilePath, projectFilePath, sanitizeId, stateRoot } from './lib-swarm-scope.mjs';
 
 let raw = '';
 process.stdin.setEncoding('utf8');
@@ -49,6 +49,7 @@ process.stdin.on('end', () => {
     const convId = payload?.conversationId || '';
     const hasActiveGuard =
       fs.existsSync(ownershipFilePath(cwd)) ||
+      fs.existsSync(projectFilePath(cwd)) ||
       (convId && fs.existsSync(path.join(stateRoot(), 'locks', `${sanitizeId(convId)}.json`))) ||
       (convId && fs.existsSync(path.join(stateRoot(), 'freeze-sessions', `${sanitizeId(convId)}.txt`)));
 

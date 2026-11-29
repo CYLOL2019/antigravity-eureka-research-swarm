@@ -99,6 +99,8 @@ export const BUILT_IN_INVARIANTS = [
     matchRole: isVerifierRole,
     allowOnlyGlobs: ['work/reviews/**'],
     denyGlobs: [
+      'work/topics/**',
+      'work/baselines/**',
       'work/deliverables/**',
       'work/drafts/**',
       'work/experiments/**',
@@ -116,6 +118,8 @@ export const BUILT_IN_INVARIANTS = [
     matchRole: isReproducerRole,
     allowOnlyGlobs: ['work/repro-reports/**'],
     denyGlobs: [
+      'work/topics/**',
+      'work/baselines/**',
       'work/framework/**',
       'work/experiments/**',
       'work/deliverables/**',
@@ -131,6 +135,8 @@ export const BUILT_IN_INVARIANTS = [
     name: 'planner-lead-no-raw-or-deliverable-edits',
     matchRole: isPlannerOrLeadRole,
     denyGlobs: [
+      'work/topics/*/methods/**',
+      'work/baselines/**',
       'work/experiments/**',
       'work/framework/**',
       'work/deliverables/**',
@@ -219,6 +225,51 @@ export function freezeSessionsDir() {
 
 export function ownershipFilePath(cwd) {
   return path.join(cwd, `.${pluginSlug()}`, 'ownership.json');
+}
+
+export function projectFilePath(cwd) {
+  return path.join(cwd, `.${pluginSlug()}`, 'project.json');
+}
+
+export function readProjectConfig(baseDir, slug = pluginSlug()) {
+  const p = path.join(baseDir, `.${slug}`, 'project.json');
+  if (!fs.existsSync(p)) {
+    return { exists: false, corrupt: false, project: null, path: p };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch {
+    return {
+      exists: true,
+      corrupt: true,
+      project: null,
+      path: p,
+      reason: `[${slug}-lock] Corrupt project manifest ${p} (fail closed).`,
+    };
+  }
+  if (!isPlainObject(parsed)) {
+    return {
+      exists: true,
+      corrupt: true,
+      project: null,
+      path: p,
+      reason: `[${slug}-lock] Corrupt project manifest ${p}: root must be a JSON object (fail closed).`,
+    };
+  }
+  for (const arrField of ['mountedReadOnlyPaths', 'sealedPaths', 'lockedBaselines']) {
+    const val = safeOwnGet(parsed, arrField);
+    if (val !== undefined && !Array.isArray(val)) {
+      return {
+        exists: true,
+        corrupt: true,
+        project: null,
+        path: p,
+        reason: `[${slug}-lock] Corrupt project manifest ${p}: "${arrField}" must be an array (fail closed).`,
+      };
+    }
+  }
+  return { exists: true, corrupt: false, project: parsed, path: p };
 }
 
 export function sanitizeId(id) {
@@ -486,6 +537,117 @@ function applyRule(rule, workerLabel, normFile, rawPath, baseDir, slug, options 
   return { allowed: true };
 }
 
+function matchesProtectedEntry(rawEntry, normFile, baseDir) {
+  if (typeof rawEntry !== 'string') return false;
+  const trimmed = rawEntry.trim();
+  if (!trimmed) return false;
+  const strippedGlob = trimmed.replace(/\/+\*\*$/g, '').replace(/\/+$/g, '');
+  if (/[*?]/.test(strippedGlob)) {
+    return globToRegExp(trimmed, baseDir).test(normFile);
+  }
+  const normTarget = normalizePosix(strippedGlob, baseDir).replace(/\/+$/g, '');
+  if (!normTarget) return false;
+  return normFile === normTarget || normFile.startsWith(normTarget + '/');
+}
+
+function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slug, toolName, appendMode, role, baseRole }) {
+  // Protect `.eureka-research-swarm/project.json` from tampering by non-lead/non-evolver workers
+  const normProjPath = normalizePosix(path.join(baseDir, `.${slug}`, 'project.json'), baseDir);
+  if (role && normFile === normProjPath && baseRole !== 'res-lead' && baseRole !== 'res-evolver') {
+    return {
+      allowed: false,
+      reason: `[${slug}-lock] Zero-Trust Project Manifest Guard: Worker "@${role}" cannot modify "${filePath}".`,
+    };
+  }
+
+  // (a) `mountedReadOnlyPaths[]`: strictly read-only for ALL roles & sessions (zero mutation of user's original repo/data)
+  const mountedList = Array.isArray(project.mountedReadOnlyPaths) ? project.mountedReadOnlyPaths : [];
+  for (const rawMount of mountedList) {
+    if (matchesProtectedEntry(rawMount, normFile, baseDir)) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Mounted Read-Only Guard: "${filePath}" is inside protected user path "${rawMount}" (mount mode forbids modifying original user data or source files).`,
+      };
+    }
+  }
+
+  // (b) `baselineLocked === true`: freeze referee (`evaluator/`, `loader/`), `data/{raw,splits}`, and locked `baselines/<slug>`
+  if (project.baselineLocked === true) {
+    const refereeGlobs = [
+      'work/framework/evaluator/**',
+      'work/framework/loader/**',
+      'work/data/raw/**',
+      'work/data/splits/**',
+      'work/data/DATA_MANIFEST.json',
+    ];
+    if (refereeGlobs.some((g) => globToRegExp(g, baseDir).test(normFile))) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Baseline & Referee Lock Guard: "${filePath}" is read-only after R0 baseline calibration (evaluator, loader, and data splits cannot be modified).`,
+      };
+    }
+
+    if (Array.isArray(project.lockedBaselines)) {
+      for (const bSlug of project.lockedBaselines) {
+        if (typeof bSlug === 'string' && bSlug.trim()) {
+          if (matchesProtectedEntry(`work/baselines/${bSlug.trim()}`, normFile, baseDir)) {
+            return {
+              allowed: false,
+              reason: `[${slug}-lock] Baseline Lock Guard: Locked open-source baseline "${bSlug.trim()}" ("${filePath}") is read-only after R0 calibration.`,
+            };
+          }
+        }
+      }
+    } else if (globToRegExp('work/baselines/**', baseDir).test(normFile)) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Baseline Lock Guard: "work/baselines/**" ("${filePath}") is read-only after R0 calibration.`,
+      };
+    }
+  }
+
+  // (c) `sealedPaths[]`: freeze completed historical round method dirs (`work/topics/<T>/methods/rXX/**`) and archived topics
+  const sealedList = Array.isArray(project.sealedPaths) ? project.sealedPaths : [];
+  for (const rawSeal of sealedList) {
+    if (matchesProtectedEntry(rawSeal, normFile, baseDir)) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Round-Seal Immutability Guard: "${filePath}" is inside permanently sealed path "${rawSeal}". Develop in the next unsealed round directory (methods/rXX/) instead of overwriting sealed history.`,
+      };
+    }
+  }
+
+  // (d) Raw experimental outputs append-only guard across all `work/experiments/**/raw/**` (even when invoked without worker role)
+  if (globToRegExp('work/experiments/**/raw/**', baseDir).test(normFile)) {
+    const normalizedTool = String(toolName || '').toLowerCase();
+    if (normalizedTool === 'edit_file') {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Raw experimental record "${filePath}" is immutable once written ("edit_file" is forbidden under raw/).`,
+      };
+    }
+    const resolvedTarget = resolveDeepestRealPath(path.resolve(baseDir, filePath));
+    if (fs.existsSync(resolvedTarget)) {
+      try {
+        const st = fs.statSync(resolvedTarget);
+        if (st.isFile() && st.size > 0 && !appendMode) {
+          return {
+            allowed: false,
+            reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Raw experimental record "${filePath}" is immutable once written (cannot overwrite existing non-empty raw log without Append: true).`,
+          };
+        }
+      } catch {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Unable to verify raw experimental record "${filePath}" (fail closed).`,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 function enforceHardKernelInvariants({ role, baseRole, normFile, filePath, baseDir, slug, toolName, appendMode }) {
   // 1. Role-specific allowOnly / deny invariants (Verifier, Reproducer, Lead/Planner)
   for (const inv of BUILT_IN_INVARIANTS) {
@@ -674,11 +836,12 @@ export function checkSwarmOwnership({
 
   // 3. Multi-Swarm Coexistence Gate: check if THIS plugin owns this workspace or transcript
   const repoOwnership = ownershipFilePath(baseDir);
+  const projState = readProjectConfig(baseDir, slug);
   const hasOwnershipFile = fs.existsSync(repoOwnership);
   const head = readTranscriptHead(transcriptPath);
   const inThisTranscript = transcriptMatchesThisPlugin(head, slug);
 
-  if (!hasOwnershipFile && !inThisTranscript) {
+  if (!hasOwnershipFile && !projState.exists && !inThisTranscript) {
     // Fast-path exit: unrelated chat or a different Swarm plugin is running
     return { allowed: true, skipped: true };
   }
@@ -690,9 +853,35 @@ export function checkSwarmOwnership({
     };
   }
 
+  // Fail-closed if `.eureka-research-swarm/project.json` exists and is corrupt
+  if (projState.exists && projState.corrupt) {
+    return {
+      allowed: false,
+      reason: projState.reason,
+    };
+  }
+
   const role = detectSwarmWorkerRole(conversationId, transcriptPath, head);
+  const baseRole = role ? baseShardRole(role) : '';
+
+  // Dynamic Project Locks (`mountedReadOnlyPaths`, `baselineLocked`, `sealedPaths`, `experiments/**/raw/**`)
+  // execute BEFORE `ownership.json` and hold unconditionally across roles and sessions
+  if (projState.exists && projState.project) {
+    const dynViolation = enforceProjectDynamicGuards({
+      project: projState.project,
+      normFile,
+      filePath,
+      baseDir,
+      slug,
+      toolName,
+      appendMode,
+      role,
+      baseRole,
+    });
+    if (dynViolation) return dynViolation;
+  }
+
   if (!role) return { allowed: true };
-  const baseRole = baseShardRole(role);
 
   // TCB Guard: Swarm workers can NEVER modify `<stateRoot>` (`locks/`, `freeze-sessions/`, `stop-gate/`)
   if (isOwnStateTarget) {

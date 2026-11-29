@@ -29,12 +29,46 @@ import {
   ownershipFilePath,
   pluginRoot,
   pluginSlug,
+  readProjectConfig,
   resolveDeepestRealPath,
   safeOwnGet,
   sanitizeId,
   stateRoot,
   transcriptMatchesThisPlugin,
 } from './lib-swarm-scope.mjs';
+import { checkHumanDocs } from './research-ledger-cli.mjs';
+
+function hasNonEmptyMemoryRounds(cwd, slug) {
+  const topicsDir = path.join(cwd, `.${slug}`, 'memory', 'topics');
+  if (!fs.existsSync(topicsDir)) return false;
+  try {
+    for (const entry of fs.readdirSync(topicsDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && hasNonEmptyFile(path.join(topicsDir, entry.name, 'rounds.jsonl'))) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function verifyProjectDocPurityIfActive(ctx) {
+  if (!ctx.hasExplicitCwd) return { ok: true };
+  const projState = readProjectConfig(ctx.cwd, ctx.slug);
+  if (!projState.exists) return { ok: true };
+  if (projState.corrupt) return { ok: false, detail: projState.reason };
+  if (projState.project.mode === 'fast-track') return { ok: true };
+  const docRes = checkHumanDocs({ cwd: ctx.cwd, requireTopicDoc: false });
+  if (!docRes.ok) {
+    const first = docRes.violations[0];
+    return {
+      ok: false,
+      detail: `human report purity check failed (${first.rule}): ${first.detail}`,
+    };
+  }
+  return { ok: true };
+}
 
 function hasNonEmptyFile(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return false;
@@ -271,6 +305,8 @@ export const ROLE_CONTRACTS = {
             detail: 'claimed SYNTHESIS_STATUS ready, but no non-empty deliverable exists under "work/deliverables/" or "work/drafts/" on disk',
           };
         }
+        const purity = verifyProjectDocPurityIfActive(ctx);
+        if (!purity.ok) return purity;
       }
       return { ok: true };
     },
@@ -309,12 +345,15 @@ export const ROLE_CONTRACTS = {
       if (ctx.hasExplicitCwd) {
         const hasLedger = hasNonEmptyFile(path.join(ctx.cwd, `.${ctx.slug}`, 'ledger.jsonl'));
         const hasEvoDoc = hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'plan', 'evolution'));
-        if (!hasLedger && !hasEvoDoc) {
+        const hasMemRounds = hasNonEmptyMemoryRounds(ctx.cwd, ctx.slug);
+        if (!hasLedger && !hasEvoDoc && !hasMemRounds) {
           return {
             ok: false,
-            detail: `declared EVOLVE_DECISION, but neither ".${ctx.slug}/ledger.jsonl" nor "work/plan/evolution/" has non-empty content on disk`,
+            detail: `declared EVOLVE_DECISION, but neither ".${ctx.slug}/ledger.jsonl", ".${ctx.slug}/memory/topics/*/rounds.jsonl", nor "work/plan/evolution/" has non-empty content on disk`,
           };
         }
+        const purity = verifyProjectDocPurityIfActive(ctx);
+        if (!purity.ok) return purity;
       }
       return { ok: true };
     },
