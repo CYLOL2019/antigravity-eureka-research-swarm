@@ -20,6 +20,7 @@ import {
   parseSafeFlags,
   pluginSlug,
   projectFilePath,
+  readProjectConfig,
   resolveDeepestRealPath,
   safeOwnGet,
   validateProjectManifestObject,
@@ -2171,6 +2172,70 @@ function normalizeSha256Token(raw) {
     .toLowerCase();
 }
 
+function hasBatchLeakageMarker(obj) {
+  if (!isPlainObject(obj)) return false;
+  return (
+    obj.batchStatLeakage === true ||
+    obj.batch_stat_leakage === true ||
+    obj.batchLeakageCanaryPassed === false ||
+    obj.batch_leakage_canary_passed === false ||
+    obj.canaryPassed === false ||
+    obj.error === 'BATCH_STAT_LEAKAGE_DETECTED'
+  );
+}
+
+function extractRawNTest(obj) {
+  if (!isPlainObject(obj)) return undefined;
+  if (Object.hasOwn(obj, 'n_test')) return obj.n_test;
+  if (Object.hasOwn(obj, 'nTest')) return obj.nTest;
+  if (Object.hasOwn(obj, 'testCount')) return obj.testCount;
+  return undefined;
+}
+
+function extractRawTestSha(obj) {
+  if (!isPlainObject(obj)) return undefined;
+  if (Object.hasOwn(obj, 'test_ids_sha256')) return obj.test_ids_sha256;
+  if (Object.hasOwn(obj, 'testIdsSha256')) return obj.testIdsSha256;
+  return undefined;
+}
+
+function parseDataManifestInvariantsStrict(dmObj) {
+  if (!isPlainObject(dmObj)) {
+    return { ok: false, detail: 'work/data/DATA_MANIFEST.json root must be a JSON object.' };
+  }
+  if (dmObj.invariants === undefined) {
+    return { ok: true, canonicalTestCount: null, canonicalTestIdsSha256: null };
+  }
+  if (!isPlainObject(dmObj.invariants)) {
+    return { ok: false, detail: 'work/data/DATA_MANIFEST.json "invariants" must be a JSON object.' };
+  }
+  const rawCnt = safeOwnGet(dmObj.invariants, 'canonicalTestCount');
+  let canonicalTestCount = null;
+  if (rawCnt !== undefined && rawCnt !== null) {
+    if (typeof rawCnt !== 'number' || !Number.isSafeInteger(rawCnt) || rawCnt < 0) {
+      return {
+        ok: false,
+        detail: `work/data/DATA_MANIFEST.json "invariants.canonicalTestCount" must be null or a non-negative integer (got ${JSON.stringify(rawCnt)}).`,
+      };
+    }
+    canonicalTestCount = rawCnt;
+  }
+
+  const rawSha = safeOwnGet(dmObj.invariants, 'canonicalTestIdsSha256');
+  let canonicalTestIdsSha256 = null;
+  if (rawSha !== undefined && rawSha !== null && rawSha !== '') {
+    if (typeof rawSha !== 'string' || !/^(?:sha256:)?[a-f0-9]{8,64}$/i.test(rawSha.trim())) {
+      return {
+        ok: false,
+        detail: `work/data/DATA_MANIFEST.json "invariants.canonicalTestIdsSha256" must be null or an 8..64 char hex digest (got ${JSON.stringify(rawSha)}).`,
+      };
+    }
+    canonicalTestIdsSha256 = rawSha.trim();
+  }
+
+  return { ok: true, canonicalTestCount, canonicalTestIdsSha256 };
+}
+
 export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
@@ -2457,15 +2522,16 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
     } else {
       try {
         const dmObj = JSON.parse(fs.readFileSync(dmAbs, 'utf8'));
-        if (isPlainObject(dmObj) && isPlainObject(dmObj.invariants)) {
-          const rawCnt = dmObj.invariants.canonicalTestCount;
-          if (typeof rawCnt === 'number' && Number.isFinite(rawCnt) && rawCnt > 0) {
-            canonicalTestCount = rawCnt;
-          }
-          const rawSha = dmObj.invariants.canonicalTestIdsSha256;
-          if (typeof rawSha === 'string' && rawSha.trim()) {
-            canonicalTestIdsSha256 = rawSha.trim();
-          }
+        const invCheck = parseDataManifestInvariantsStrict(dmObj);
+        if (!invCheck.ok) {
+          violations.push({
+            rule: 'CORRUPT_DATA_MANIFEST',
+            path: 'work/data/DATA_MANIFEST.json',
+            detail: invCheck.detail,
+          });
+        } else {
+          canonicalTestCount = invCheck.canonicalTestCount;
+          canonicalTestIdsSha256 = invCheck.canonicalTestIdsSha256;
         }
       } catch {
         violations.push({
@@ -2501,27 +2567,43 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
       try {
         parsedRaw = JSON.parse(rawText);
       } catch {
+        if (entry.name === 'metrics.json' && ((canonicalTestCount !== null && canonicalTestCount > 0) || canonicalTestIdsSha256)) {
+          violations.push({
+            rule: 'CORRUPT_RAW_METRICS',
+            path: rel,
+            detail: `"${rel}" contains invalid JSON under locked test invariants.`,
+          });
+        }
         return;
       }
-      if (!isPlainObject(parsedRaw)) return;
+      if (!isPlainObject(parsedRaw)) {
+        if (entry.name === 'metrics.json' && ((canonicalTestCount !== null && canonicalTestCount > 0) || canonicalTestIdsSha256)) {
+          violations.push({
+            rule: 'CORRUPT_RAW_METRICS',
+            path: rel,
+            detail: `"${rel}" root must be a JSON object.`,
+          });
+        }
+        return;
+      }
 
-      if (!flaggedLeakage && parsedRaw.batchStatLeakage === true) {
+      if (!flaggedLeakage && hasBatchLeakageMarker(parsedRaw)) {
         violations.push({
           rule: 'BATCH_STAT_LEAKAGE_DETECTED',
           path: rel,
-          detail: `Batch-level test statistic leakage flag (batchStatLeakage=true) detected in "${rel}".`,
+          detail: `Batch-level test statistic leakage flag detected in "${rel}".`,
         });
       }
 
-      if (entry.name === 'metrics.json') {
+      if (entry.name === 'metrics.json' && !/^work\/experiments\/baselines\//i.test(rel)) {
         if (canonicalTestCount !== null && canonicalTestCount > 0) {
-          const obsN = parsedRaw.n_test ?? parsedRaw.nTest ?? parsedRaw.testCount;
+          const obsN = extractRawNTest(parsedRaw);
           if (obsN !== undefined && obsN !== null) {
-            if (Number(obsN) !== canonicalTestCount) {
+            if (typeof obsN !== 'number' || !Number.isSafeInteger(obsN) || obsN !== canonicalTestCount) {
               violations.push({
                 rule: 'TEST_SAMPLE_COUNT_MISMATCH',
                 path: rel,
-                detail: `"${rel}" reports n_test=${obsN}, expected canonicalTestCount=${canonicalTestCount} (dropping test samples is forbidden).`,
+                detail: `"${rel}" reports invalid or mismatched n_test=${JSON.stringify(obsN)}, expected integer canonicalTestCount=${canonicalTestCount} (dropping test samples or non-integer coercion is forbidden).`,
               });
             }
           } else if (Boolean(strict)) {
@@ -2533,15 +2615,25 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
           }
         }
         if (canonicalTestIdsSha256) {
-          const obsSha = parsedRaw.test_ids_sha256 ?? parsedRaw.testIdsSha256;
-          if (obsSha !== undefined && obsSha !== null && String(obsSha).trim() !== '') {
-            if (normalizeSha256Token(obsSha) !== normalizeSha256Token(canonicalTestIdsSha256)) {
+          const obsSha = extractRawTestSha(parsedRaw);
+          if (obsSha !== undefined && obsSha !== null) {
+            if (
+              typeof obsSha !== 'string' ||
+              !obsSha.trim() ||
+              normalizeSha256Token(obsSha) !== normalizeSha256Token(canonicalTestIdsSha256)
+            ) {
               violations.push({
                 rule: 'TEST_IDS_TAMPERED',
                 path: rel,
-                detail: `"${rel}" test_ids_sha256 ("${obsSha}") does not match locked canonicalTestIdsSha256 ("${canonicalTestIdsSha256}").`,
+                detail: `"${rel}" test_ids_sha256 (${JSON.stringify(obsSha)}) does not match locked canonicalTestIdsSha256 ("${canonicalTestIdsSha256}").`,
               });
             }
+          } else if (Boolean(strict)) {
+            violations.push({
+              rule: 'TEST_IDS_TAMPERED',
+              path: rel,
+              detail: `"${rel}" omits required test_ids_sha256 under --strict when canonicalTestIdsSha256 is locked.`,
+            });
           }
         }
       }
@@ -3122,22 +3214,25 @@ export function memoryRecordRound({
   // Inspect optional on-disk `raw/metrics.json` & enforce `DATA_MANIFEST.json -> invariants` anti-row-drop guards
   const rawMetricsAbs = path.join(resolvedCwd, 'work', 'experiments', topicId, roundId, 'raw', 'metrics.json');
   let diskMetrics = null;
+  let diskMetricsParseFailed = false;
   const rawMetricsStat = safeLstat(rawMetricsAbs);
-  if (rawMetricsStat && !rawMetricsStat.isSymbolicLink() && rawMetricsStat.isFile()) {
+  if (rawMetricsStat) {
+    if (rawMetricsStat.isSymbolicLink() || !rawMetricsStat.isFile()) {
+      throw makeError(
+        'CORRUPT_RAW_METRICS',
+        `On-disk raw metrics "${rawMetricsAbs}" cannot be a symbolic link or non-file.`
+      );
+    }
     try {
       const dm = JSON.parse(fs.readFileSync(rawMetricsAbs, 'utf8'));
       if (isPlainObject(dm)) diskMetrics = sanitizePlainObject(dm);
+      else diskMetricsParseFailed = true;
     } catch {
-      /* ignore optional disk metrics parse */
+      diskMetricsParseFailed = true;
     }
   }
 
-  if (
-    parsedMetrics.batchStatLeakage === true ||
-    parsedMetrics.error === 'BATCH_STAT_LEAKAGE_DETECTED' ||
-    diskMetrics?.batchStatLeakage === true ||
-    diskMetrics?.error === 'BATCH_STAT_LEAKAGE_DETECTED'
-  ) {
+  if (hasBatchLeakageMarker(parsedMetrics) || hasBatchLeakageMarker(diskMetrics)) {
     throw makeError(
       'BATCH_STAT_LEAKAGE_DETECTED',
       `Round ${topicId}/${roundId} failed the 10ms single-sample transform_eval canary (test-batch statistic leakage detected).`
@@ -3148,46 +3243,65 @@ export function memoryRecordRound({
   const dmStat = safeLstat(dmPath);
   if (dmStat) {
     const dmObj = readJsonPlainOrThrow(dmPath, 'DATA_MANIFEST', 'DATA_MANIFEST.json');
-    const inv = isPlainObject(dmObj.invariants) ? dmObj.invariants : {};
-    const canonicalTestCount = inv.canonicalTestCount;
-    const canonicalTestIdsSha256 = inv.canonicalTestIdsSha256;
+    const invCheck = parseDataManifestInvariantsStrict(dmObj);
+    if (!invCheck.ok) {
+      throw makeError('CORRUPT_DATA_MANIFEST', invCheck.detail);
+    }
+    const { canonicalTestCount, canonicalTestIdsSha256 } = invCheck;
 
-    if (typeof canonicalTestCount === 'number' && Number.isFinite(canonicalTestCount) && canonicalTestCount > 0) {
-      const obsN =
-        parsedMetrics.n_test ??
-        parsedMetrics.nTest ??
-        parsedMetrics.testCount ??
-        diskMetrics?.n_test ??
-        diskMetrics?.nTest ??
-        diskMetrics?.testCount;
-      if (obsN !== undefined && obsN !== null) {
-        if (Number(obsN) !== canonicalTestCount) {
-          throw makeError(
-            'TEST_SAMPLE_COUNT_MISMATCH',
-            `Test sample count mismatch in ${topicId}/${roundId}: n_test=${obsN} !== canonicalTestCount=${canonicalTestCount} (dropping difficult test samples is strictly forbidden).`
-          );
-        }
-      } else if (Boolean(strict)) {
+    if ((canonicalTestCount !== null && canonicalTestCount > 0) || canonicalTestIdsSha256) {
+      if (diskMetricsParseFailed) {
         throw makeError(
-          'TEST_SAMPLE_COUNT_MISMATCH',
-          `Missing required n_test metric under --strict for ${topicId}/${roundId} (expected canonicalTestCount=${canonicalTestCount}).`
+          'CORRUPT_RAW_METRICS',
+          `On-disk raw metrics "${rawMetricsAbs}" contains invalid JSON under locked DATA_MANIFEST invariants.`
         );
       }
     }
 
-    if (typeof canonicalTestIdsSha256 === 'string' && canonicalTestIdsSha256.trim()) {
-      const obsSha =
-        parsedMetrics.test_ids_sha256 ??
-        parsedMetrics.testIdsSha256 ??
-        diskMetrics?.test_ids_sha256 ??
-        diskMetrics?.testIdsSha256;
-      if (obsSha !== undefined && obsSha !== null && String(obsSha).trim() !== '') {
-        if (normalizeSha256Token(obsSha) !== normalizeSha256Token(canonicalTestIdsSha256)) {
+    if (canonicalTestCount !== null && canonicalTestCount > 0) {
+      // Independently validate BOTH `diskMetrics` (when present) and CLI `parsedMetrics` to prevent CLI shadowing
+      if (diskMetrics !== null) {
+        const diskN = extractRawNTest(diskMetrics);
+        if (typeof diskN !== 'number' || !Number.isSafeInteger(diskN) || diskN !== canonicalTestCount) {
           throw makeError(
-            'TEST_IDS_TAMPERED',
-            `Test sample IDs SHA-256 mismatch in ${topicId}/${roundId}: got "${obsSha}", expected "${canonicalTestIdsSha256}".`
+            'TEST_SAMPLE_COUNT_MISMATCH',
+            `On-disk raw/metrics.json test sample count mismatch in ${topicId}/${roundId}: n_test=${JSON.stringify(diskN)} !== canonicalTestCount=${canonicalTestCount} (CLI --metrics cannot mask on-disk raw/metrics.json).`
           );
         }
+      }
+      const cliN = extractRawNTest(parsedMetrics);
+      if (typeof cliN !== 'number' || !Number.isSafeInteger(cliN) || cliN !== canonicalTestCount) {
+        throw makeError(
+          'TEST_SAMPLE_COUNT_MISMATCH',
+          `Test sample count mismatch or missing integer n_test in ${topicId}/${roundId}: n_test=${JSON.stringify(cliN)} !== canonicalTestCount=${canonicalTestCount} (dropping difficult test samples, omitting n_test, or non-integer coercion is strictly forbidden).`
+        );
+      }
+    }
+
+    if (canonicalTestIdsSha256) {
+      if (diskMetrics !== null) {
+        const diskSha = extractRawTestSha(diskMetrics);
+        if (
+          typeof diskSha !== 'string' ||
+          !diskSha.trim() ||
+          normalizeSha256Token(diskSha) !== normalizeSha256Token(canonicalTestIdsSha256)
+        ) {
+          throw makeError(
+            'TEST_IDS_TAMPERED',
+            `On-disk raw/metrics.json test sample IDs SHA-256 mismatch or missing in ${topicId}/${roundId}: got ${JSON.stringify(diskSha)}, expected "${canonicalTestIdsSha256}".`
+          );
+        }
+      }
+      const cliSha = extractRawTestSha(parsedMetrics);
+      if (
+        typeof cliSha !== 'string' ||
+        !cliSha.trim() ||
+        normalizeSha256Token(cliSha) !== normalizeSha256Token(canonicalTestIdsSha256)
+      ) {
+        throw makeError(
+          'TEST_IDS_TAMPERED',
+          `Test sample IDs SHA-256 mismatch or missing in ${topicId}/${roundId}: got ${JSON.stringify(cliSha)}, expected "${canonicalTestIdsSha256}".`
+        );
       }
     }
   }
@@ -3715,19 +3829,27 @@ export function memoryQuery({
   if (normMode === 'blacklist') {
     if (Boolean(allTopics)) {
       const combinedDeadEnds = [...(Array.isArray(portfolio.globalDeadEndBlacklist) ? portfolio.globalDeadEndBlacklist : [])];
+      const seenDeadEndKeys = new Set(combinedDeadEnds.map((g) => `${g.topicId}\0${g.roundId}\0${g.reason}`));
       const combinedSkipped = [];
       for (const t of Array.isArray(portfolio.topics) ? portfolio.topics : []) {
-        const tBbPath = blackboardFilePath(resolvedCwd, t.topicId);
-        if (fs.existsSync(tBbPath)) {
-          const tBb = readJsonPlainOrThrow(tBbPath, 'BLACKBOARD_JSON', 'blackboard.json');
+        let tBb = t.topicId === topicId ? bb : null;
+        if (!tBb) {
+          const tBbPath = blackboardFilePath(resolvedCwd, t.topicId);
+          if (safeLstat(tBbPath)) {
+            tBb = readJsonPlainOrThrow(tBbPath, 'BLACKBOARD_JSON', 'blackboard.json');
+          }
+        }
+        if (tBb) {
           for (const item of Array.isArray(tBb.deadEndBlacklist) ? tBb.deadEndBlacklist : []) {
-            if (!combinedDeadEnds.some((g) => g.topicId === t.topicId && g.roundId === item.roundId && g.reason === item.reason)) {
+            const dk = `${t.topicId}\0${item.roundId}\0${item.reason}`;
+            if (!seenDeadEndKeys.has(dk)) {
+              seenDeadEndKeys.add(dk);
               combinedDeadEnds.push({ ...item, topicId: t.topicId });
             }
           }
         }
         const tBasePath = baselinesFilePath(resolvedCwd, t.topicId);
-        if (fs.existsSync(tBasePath)) {
+        if (safeLstat(tBasePath)) {
           const tBase = readJsonPlainOrThrow(tBasePath, 'BASELINES_JSON', 'baselines.json');
           for (const sk of Array.isArray(tBase.skippedBaselines) ? tBase.skippedBaselines : []) {
             combinedSkipped.push({ topicId: t.topicId, ...(isPlainObject(sk) ? sk : { entry: sk }) });
@@ -3949,6 +4071,22 @@ export function checkNoveltyAudit({
   };
 }
 
+function parseCommonMarkFenceLine(lineText) {
+  const m = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(lineText);
+  if (!m) return null;
+  const marker = m[1];
+  const ch = marker[0];
+  const len = marker.length;
+  const rest = m[2] || '';
+  return {
+    ch,
+    len,
+    rest,
+    canOpen: ch === '~' || !rest.includes('`'),
+    canClose: /^\s*$/.test(rest),
+  };
+}
+
 function inspectSingleHumanMarkdown(absPath, relPosix, maxLines, maxCodeBlockLines = 8) {
   const fileViolations = [];
   const raw = fs.readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n');
@@ -3968,6 +4106,7 @@ function inspectSingleHumanMarkdown(absPath, relPosix, maxLines, maxCodeBlockLin
 
   let inFence = false;
   let fenceMarker = '';
+  let openFenceLen = 0;
   let fenceStartLine = 0;
   let fenceBodyLines = 0;
 
@@ -3975,29 +4114,28 @@ function inspectSingleHumanMarkdown(absPath, relPosix, maxLines, maxCodeBlockLin
     const lineText = lines[i];
     const lineNo = i + 1;
 
-    // Code block tracking
-    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(lineText);
-    if (fenceMatch) {
-      const marker = fenceMatch[1];
-      if (!inFence) {
-        inFence = true;
-        fenceMarker = marker[0];
-        fenceStartLine = lineNo;
-        fenceBodyLines = 0;
-      } else if (marker[0] === fenceMarker && marker.length >= 3) {
-        if (fenceBodyLines > maxCodeBlockLines) {
-          fileViolations.push({
-            file: relPosix,
-            rule: 'CODE_BLOCK_TOO_LONG',
-            line: fenceStartLine,
-            blockLines: fenceBodyLines,
-            maxCodeBlockLines,
-            detail: `"${relPosix}:${fenceStartLine}" contains a ${fenceBodyLines}-line code block (limit <= ${maxCodeBlockLines} lines; link raw logs/code instead).`,
-          });
-        }
-        inFence = false;
-        fenceMarker = '';
+    // CommonMark-compliant fenced code block tracking (honors openFenceLen & ignores inline ```x```)
+    const fenceInfo = parseCommonMarkFenceLine(lineText);
+    if (!inFence && fenceInfo && fenceInfo.canOpen) {
+      inFence = true;
+      fenceMarker = fenceInfo.ch;
+      openFenceLen = fenceInfo.len;
+      fenceStartLine = lineNo;
+      fenceBodyLines = 0;
+    } else if (inFence && fenceInfo && fenceInfo.ch === fenceMarker && fenceInfo.len >= openFenceLen && fenceInfo.canClose) {
+      if (fenceBodyLines > maxCodeBlockLines) {
+        fileViolations.push({
+          file: relPosix,
+          rule: 'CODE_BLOCK_TOO_LONG',
+          line: fenceStartLine,
+          blockLines: fenceBodyLines,
+          maxCodeBlockLines,
+          detail: `"${relPosix}:${fenceStartLine}" contains a ${fenceBodyLines}-line code block (limit <= ${maxCodeBlockLines} lines; link raw logs/code instead).`,
+        });
       }
+      inFence = false;
+      fenceMarker = '';
+      openFenceLen = 0;
     } else if (inFence) {
       fenceBodyLines++;
     }
@@ -4029,8 +4167,33 @@ function inspectSingleHumanMarkdown(absPath, relPosix, maxLines, maxCodeBlockLin
   return fileViolations;
 }
 
-const FORBIDDEN_PAPER_KIT_HEADING_RE =
-  /^\s*#{1,3}\s+(?:(?:part|section|chapter|第)\s*[0-9一二三四五六七八九十IVX]+\s*[章节部分.、:：)-]*\s*|[0-9IVX]+(?:\.[0-9]+)?\s*[.、:：)-]*\s*)?(?:introduction|引言|研究背景|related\s+works?|相关工作|文献综述|literature\s+review|abstract|摘要)\s*(?:$|[（(/|:：—-])/i;
+function isForbiddenPaperKitHeadingTitle(rawTitle) {
+  let s = String(rawTitle || '')
+    .replace(/\s+#+\s*$/, '')
+    .replace(/[*_`~]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return false;
+  s = s
+    .replace(
+      /^(?:(?:part|section|chapter|sec\.?|第)\s*[0-9一二三四五六七八九十百IVXLCDM]+(?:\.[0-9]+)*\s*[章节部分篇.、:：)—–-]*\s*|(?:[([（【]?\s*[0-9IVXLCDM]+(?:\.[0-9]+)*\s*[)\]）】.、:：)—–-]+)\s*)/i,
+      ''
+    )
+    .trim();
+  if (!s) return false;
+
+  if (
+    /^(?:abstract|introduction|background\s+and\s+motivation|related\s+works?|literature\s+reviews?|prior\s+works?)(?:\s*$|(?:\s*(?:and|&|\+|\/|:|—|--|-|\(|\[|，|：))|\s+(?:motivation|background|overview|survey|summary|preliminaries)\b)/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  if (/^(?:摘要|引言|绪论|研究背景|相关工作|文献综述|国内外研究现状)(?:\s*$|(?:与|和|及|综述|概述|回顾|背景|[（([/|:：—–-]))/i.test(s)) {
+    return true;
+  }
+  return false;
+}
 
 function inspectPaperKitDraftStructure(absPath, relPosix) {
   const issues = [];
@@ -4040,25 +4203,30 @@ function inspectPaperKitDraftStructure(absPath, relPosix) {
 
   let inFence = false;
   let fenceChar = '';
+  let openFenceLen = 0;
   for (let i = 0; i < lines.length; i++) {
     const lineText = lines[i];
     const lineNo = i + 1;
-    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(lineText);
-    if (fenceMatch) {
-      const m = fenceMatch[1];
-      if (!inFence) {
-        inFence = true;
-        fenceChar = m[0];
-      } else if (m[0] === fenceChar && m.length >= 3) {
-        inFence = false;
-        fenceChar = '';
-      }
+    const fenceInfo = parseCommonMarkFenceLine(lineText);
+    if (!inFence && fenceInfo && fenceInfo.canOpen) {
+      inFence = true;
+      fenceChar = fenceInfo.ch;
+      openFenceLen = fenceInfo.len;
+      continue;
+    }
+    if (inFence && fenceInfo && fenceInfo.ch === fenceChar && fenceInfo.len >= openFenceLen && fenceInfo.canClose) {
+      inFence = false;
+      fenceChar = '';
+      openFenceLen = 0;
       continue;
     }
     if (inFence) continue;
 
-    nonFenceLines.push(lineText);
-    if (FORBIDDEN_PAPER_KIT_HEADING_RE.test(lineText)) {
+    nonFenceLines.push({ lineNo, text: lineText });
+
+    // 1. ATX headings (`#` .. `######`)
+    const atxMatch = /^\s{0,3}#{1,6}(?:\s+|$)(.*)$/.exec(lineText);
+    if (atxMatch && isForbiddenPaperKitHeadingTitle(atxMatch[1])) {
       issues.push({
         file: relPosix,
         rule: 'FORBIDDEN_PAPER_KIT_SECTION',
@@ -4066,12 +4234,29 @@ function inspectPaperKitDraftStructure(absPath, relPosix) {
         heading: lineText.trim(),
         detail: `"${relPosix}:${lineNo}" contains forbidden standalone boilerplate section "${lineText.trim()}" (paper-kit draft must omit Introduction / Related Work / Abstract and write ONLY Method + Experiments & Conclusion).`,
       });
+      continue;
+    }
+
+    // 2. Setext underlined headings (`Heading\n===` or `Heading\n---`)
+    if (/^\s{0,3}(?:={3,}|-{3,})\s*$/.test(lineText) && nonFenceLines.length >= 2) {
+      const prev = nonFenceLines[nonFenceLines.length - 2];
+      if (prev.lineNo === lineNo - 1 && prev.text.trim() && !/^\s{0,3}(?:[-*+]\s|>\s|\|)/.test(prev.text)) {
+        if (isForbiddenPaperKitHeadingTitle(prev.text)) {
+          issues.push({
+            file: relPosix,
+            rule: 'FORBIDDEN_PAPER_KIT_SECTION',
+            line: prev.lineNo,
+            heading: prev.text.trim(),
+            detail: `"${relPosix}:${prev.lineNo}" contains forbidden standalone Setext boilerplate section "${prev.text.trim()}" (paper-kit draft must omit Introduction / Related Work / Abstract and write ONLY Method + Experiments & Conclusion).`,
+          });
+        }
+      }
     }
   }
 
-  const prose = nonFenceLines.join('\n');
-  const hasMethodHeading = /^\s*#{1,3}\s+.*(?:方法|Method|Methodology|Proposed|Approach|形式化|核心机制|假说)/im.test(prose);
-  const hasExperimentsHeading = /^\s*#{1,3}\s+.*(?:实验|Experiment|Evaluation|Empirical|结果分析|实证|Results)/im.test(prose);
+  const prose = nonFenceLines.map((x) => x.text).join('\n');
+  const hasMethodHeading = /^\s{0,3}#{1,6}\s+.*(?:方法|Method|Methodology|Proposed|Approach|形式化|核心机制|假说)/im.test(prose);
+  const hasExperimentsHeading = /^\s{0,3}#{1,6}\s+.*(?:实验|Experiment|Evaluation|Empirical|结果分析|实证|Results)/im.test(prose);
   const hasConclusionAnchor = /(?:结论|Conclusion|Takeaways?)/i.test(prose);
 
   if (!hasMethodHeading || !hasExperimentsHeading || !hasConclusionAnchor) {
@@ -4109,13 +4294,91 @@ function inspectPaperKitDraftStructure(absPath, relPosix) {
   return issues;
 }
 
+export function initHumanDocs({
+  cwd = process.cwd(),
+  topic = '',
+} = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  fs.mkdirSync(resolvedCwd, { recursive: true });
+
+  const projState = readProjectConfig(resolvedCwd, slug);
+  if (projState.exists && projState.corrupt) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  const project = projState.project || null;
+  const effectiveMode = project?.mode || 'greenfield';
+  const csDomain = project?.csDomain || 'general-cs';
+  const mountedReadOnlyPaths = Array.isArray(project?.mountedReadOnlyPaths) ? project.mountedReadOnlyPaths : [];
+  const roundsPerTopic = Number(project?.roundsPerTopic || 10);
+
+  const createdFiles = [];
+  const existingFiles = [];
+
+  if (effectiveMode !== 'fast-track') {
+    const dpRel = 'work/data/DATA_PROFILE.md';
+    const dpAbs = path.join(resolvedCwd, 'work', 'data', 'DATA_PROFILE.md');
+    const dpStat = safeLstat(dpAbs);
+    if (dpStat) {
+      if (dpStat.isSymbolicLink() || !dpStat.isFile()) {
+        throw makeError('SYMLINK_FORBIDDEN_IN_DOCS', `Human report "${dpRel}" cannot be a symbolic link or non-file.`);
+      }
+      existingFiles.push(dpRel);
+    } else {
+      fs.mkdirSync(path.dirname(dpAbs), { recursive: true });
+      fs.writeFileSync(
+        dpAbs,
+        renderInitialDataProfileMd({ mode: effectiveMode, csDomain, mountedReadOnlyPaths }),
+        'utf8'
+      );
+      createdFiles.push(dpRel);
+    }
+  }
+
+  const targetTopics = [];
+  if (topic && String(topic).trim()) {
+    targetTopics.push(validateTopicId(topic));
+  } else if (project?.activeTopic) {
+    targetTopics.push(validateTopicId(project.activeTopic));
+  }
+
+  for (const tId of targetTopics) {
+    const relTopicMd = `work/topics/${tId}/TOPIC.md`;
+    const absTopicMd = path.join(resolvedCwd, 'work', 'topics', tId, 'TOPIC.md');
+    const tStat = safeLstat(absTopicMd);
+    if (tStat) {
+      if (tStat.isSymbolicLink() || !tStat.isFile()) {
+        throw makeError('SYMLINK_FORBIDDEN_IN_DOCS', `Human report "${relTopicMd}" cannot be a symbolic link or non-file.`);
+      }
+      existingFiles.push(relTopicMd);
+    } else {
+      fs.mkdirSync(path.join(resolvedCwd, 'work', 'topics', tId, 'rounds'), { recursive: true });
+      fs.writeFileSync(
+        absTopicMd,
+        renderInitialTopicMd({ topicId: tId, title: `Topic ${tId}`, roundsPerTopic }),
+        'utf8'
+      );
+      createdFiles.push(relTopicMd);
+    }
+  }
+
+  return {
+    ok: true,
+    mode: effectiveMode,
+    createdFiles,
+    existingFiles,
+  };
+}
+
 export function checkHumanDocs({
   cwd = process.cwd(),
   topic = '',
   requireTopicDoc = true,
   checkDeliverables = true,
   requirePaperKit = false,
+  requireDataProfile = false,
 } = {}) {
+  const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const violations = [];
   const checkedFiles = [];
@@ -4132,6 +4395,44 @@ export function checkHumanDocs({
   if (workStat && workStat.isSymbolicLink()) {
     pushDocSymlink('work');
     return { ok: false, checkedFiles, violationCount: violations.length, violations };
+  }
+
+  const projState = readProjectConfig(resolvedCwd, slug);
+  if (projState.exists && projState.corrupt) {
+    violations.push({
+      file: `.${slug}/project.json`,
+      rule: 'CORRUPT_PROJECT_JSON',
+      line: 1,
+      detail: projState.reason,
+    });
+  }
+  const isFastTrack = projState.exists && !projState.corrupt && projState.project?.mode === 'fast-track';
+
+  // v1.2 `work/data/DATA_PROFILE.md` <=80-line, <=8-line code block, zero-jargon & anti-symlink check
+  if (!isFastTrack || Boolean(requireDataProfile)) {
+    const dataDirStat = safeLstat(path.join(resolvedCwd, 'work', 'data'));
+    if (dataDirStat && dataDirStat.isSymbolicLink()) {
+      pushDocSymlink('work/data');
+    } else {
+      const dpRel = 'work/data/DATA_PROFILE.md';
+      const dpAbs = path.join(resolvedCwd, 'work', 'data', 'DATA_PROFILE.md');
+      const dpStat = safeLstat(dpAbs);
+      if (dpStat) {
+        if (dpStat.isSymbolicLink()) {
+          pushDocSymlink(dpRel);
+        } else if (dpStat.isFile()) {
+          checkedFiles.push(dpRel);
+          violations.push(...inspectSingleHumanMarkdown(dpAbs, dpRel, 80, 8));
+        }
+      } else if (Boolean(requireDataProfile)) {
+        violations.push({
+          file: dpRel,
+          rule: 'MISSING_DATA_PROFILE',
+          line: 1,
+          detail: `Required human data profile "${dpRel}" was not found on disk.`,
+        });
+      }
+    }
   }
 
   const portfolioMd = path.join(resolvedCwd, 'work', 'PORTFOLIO.md');
@@ -4293,6 +4594,27 @@ export function checkHumanDocs({
           });
         }
 
+        const refsAbs = path.join(pkAbs, 'refs.bib');
+        const refsRel = `${pkRel}/refs.bib`;
+        const refsStat = safeLstat(refsAbs);
+        if (!refsStat) {
+          violations.push({
+            file: refsRel,
+            rule: 'MISSING_PAPER_KIT_COMPONENT',
+            line: 1,
+            detail: `Missing required bibliography file "${refsRel}".`,
+          });
+        } else if (refsStat.isSymbolicLink()) {
+          pushDocSymlink(refsRel);
+        } else if (!refsStat.isFile() || refsStat.size === 0) {
+          violations.push({
+            file: refsRel,
+            rule: 'MISSING_PAPER_KIT_COMPONENT',
+            line: 1,
+            detail: `"${refsRel}" must be a non-empty regular file.`,
+          });
+        }
+
         const draftAbs = path.join(pkAbs, 'method_and_experiments_draft.md');
         const draftRel = `${pkRel}/method_and_experiments_draft.md`;
         const draftStat = safeLstat(draftAbs);
@@ -4336,6 +4658,7 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'external-blocker',
   'deliverables',
   'paper-kit',
+  'data-profile',
 ]);
 
 function parseCliPositionalsAndFlags(argv) {
@@ -4537,13 +4860,24 @@ if (isMain) {
         console.error(`NOVELTY_CHECK: FAIL (${res.code})\n  - ${res.errors.join('\n  - ')}`);
       }
       process.exit(res.ok ? 0 : 2);
+    } else if (cmd === 'doc' && sub === 'init') {
+      const res = initHumanDocs({
+        cwd,
+        topic: flags.topic || '',
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `DOC_INIT: created=${res.createdFiles.length} existing=${res.existingFiles.length}`
+      );
     } else if (cmd === 'doc' && sub === 'check') {
       const res = checkHumanDocs({
         cwd,
         topic: flags.topic || '',
-        requireTopicDoc: !flags['paper-kit'] && !flags.deliverables,
+        requireTopicDoc: !flags['paper-kit'] && !flags.deliverables && !flags['data-profile'],
         checkDeliverables: flags.deliverables !== false,
         requirePaperKit: Boolean(flags['paper-kit']),
+        requireDataProfile: Boolean(flags['data-profile']),
       });
       if (asJson) {
         console.log(JSON.stringify(res, null, 2));
@@ -4682,7 +5016,7 @@ if (isMain) {
       console.log(asJson ? JSON.stringify(res, null, 2) : `CACHE_FAILURE_ACTION: ${res.action}`);
     } else {
       console.log(
-        'Commands: project-init | layout-check | memory <add-topic|lock-baselines|record-round|conclude-topic|query> | novelty-check | doc check | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
+        'Commands: project-init | layout-check | memory <add-topic|lock-baselines|record-round|conclude-topic|query> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
       );
       process.exit(cmd ? 2 : 0);
     }

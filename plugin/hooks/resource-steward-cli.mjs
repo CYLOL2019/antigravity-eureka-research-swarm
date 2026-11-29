@@ -24,13 +24,17 @@ import * as path from 'node:path';
 import {
   FORBIDDEN_OBJECT_KEYS,
   atomicWriteJson,
+  freezeSessionsDir,
   hasWindowsAdsStream,
   isPlainObject,
+  locksDir,
+  normalizePosix,
   parseSafeFlags,
   pluginSlug,
   readProjectConfig,
   resolveDeepestRealPath,
   safeOwnGet,
+  stateRoot,
 } from './lib-swarm-scope.mjs';
 import {
   approveSchedule,
@@ -52,7 +56,29 @@ export const VALID_ALLOC_DECISIONS = new Set([
   'BLOCKED_DISK_FULL',
 ]);
 
-export const VALID_WORKLOAD_TYPES = new Set(['general', 'standard', 'latency-bench']);
+export const VALID_WORKLOAD_TYPES = new Set([
+  'general',
+  'standard',
+  'latency-bench',
+  'multi-seed',
+  'multiseed',
+  'ablation-sweep',
+  'data-pipeline',
+  'sota-repro',
+]);
+const SHARDED_WORKLOAD_TYPES = new Set([
+  'multi-seed',
+  'multiseed',
+  'ablation-sweep',
+  'data-pipeline',
+  'sota-repro',
+]);
+const INACTIVE_PID_STATUSES = new Set([
+  'EXITED',
+  'TERMINATED_BY_SWEEP',
+  'RELEASED',
+  'SKIPPED_UNOWNED_OR_RECYCLED',
+]);
 export const VALID_CLEANUP_SCOPES = new Set(['topic', 'final']);
 
 const WEIGHT_FILE_EXT_RE = /\.(?:pt|pth|ckpt|bin|safetensors|onnx|gguf|h5)$/i;
@@ -1470,7 +1496,9 @@ export function allocateResources({
   topic = '',
   round = 1,
   route = 'main',
-  shards = 1,
+  shards,
+  gpus,
+  requestedGpus,
   minVramGb,
   reqVramMb,
   minRamGb,
@@ -1480,6 +1508,7 @@ export function allocateResources({
   minFreePct = 10,
   ddpCapable = false,
   workloadType = 'general',
+  workload,
   profile,
   autoGc = true,
   device = 'auto',
@@ -1493,22 +1522,36 @@ export function allocateResources({
   fs.mkdirSync(resolvedCwd, { recursive: true });
 
   const normRound = normalizeRoundId(round);
-  const numShards = Math.floor(requireFiniteNonNegative(shards ?? 1, 'shards'));
+  const effectiveWorkloadRaw = String(profile || workload || workloadType || 'general').trim().toLowerCase();
+  if (!VALID_WORKLOAD_TYPES.has(effectiveWorkloadRaw)) {
+    throw makeError(
+      'INVALID_WORKLOAD_TYPE',
+      `--workload-type / --workload must be one of [${[...VALID_WORKLOAD_TYPES].join(', ')}] (got "${profile || workload || workloadType}").`
+    );
+  }
+  const normWorkload = effectiveWorkloadRaw === 'standard' ? 'general' : effectiveWorkloadRaw;
+  const isShardedWorkload = SHARDED_WORKLOAD_TYPES.has(effectiveWorkloadRaw);
+  const boolDdp = parseOptionalBoolean(ddpCapable, 'ddp-capable', false);
+  const boolAutoGc = parseOptionalBoolean(autoGc, 'auto-gc', true);
+  const boolApprove = parseOptionalBoolean(approve, 'approve', false);
+
+  const hasExplicitShards = shards !== undefined && shards !== null && shards !== '';
+  let numShards = hasExplicitShards ? Math.floor(requireFiniteNonNegative(shards, 'shards')) : 1;
   if (numShards < 1) {
     throw makeError('INVALID_SHARDS', `--shards must be >= 1 (got "${shards}").`);
   }
 
-  const effectiveWorkloadRaw = String(profile || workloadType || 'general').trim().toLowerCase();
-  if (!VALID_WORKLOAD_TYPES.has(effectiveWorkloadRaw)) {
-    throw makeError(
-      'INVALID_WORKLOAD_TYPE',
-      `--workload-type must be "general" or "latency-bench" (got "${profile || workloadType}").`
-    );
+  const rawGpusParam = gpus !== undefined && gpus !== null && gpus !== '' ? gpus : requestedGpus;
+  const hasExplicitGpus = rawGpusParam !== undefined && rawGpusParam !== null && rawGpusParam !== '';
+  let numRequestedGpus = null;
+  if (hasExplicitGpus) {
+    numRequestedGpus = Math.floor(requireFiniteNonNegative(rawGpusParam, 'gpus'));
+    if (!boolDdp && numRequestedGpus > 0 && (numRequestedGpus > 1 || isShardedWorkload) && !hasExplicitShards) {
+      numShards = Math.max(numShards, numRequestedGpus);
+    }
+  } else if (!boolDdp && isShardedWorkload && !hasExplicitShards) {
+    numShards = 3;
   }
-  const normWorkload = effectiveWorkloadRaw === 'standard' ? 'general' : effectiveWorkloadRaw;
-  const boolDdp = parseOptionalBoolean(ddpCapable, 'ddp-capable', false);
-  const boolAutoGc = parseOptionalBoolean(autoGc, 'auto-gc', true);
-  const boolApprove = parseOptionalBoolean(approve, 'approve', false);
 
   const effectiveMinDiskGb = requireFiniteNonNegative(minDiskGb ?? minFreeGb ?? 15, 'minDiskGb');
   const effectiveMinFreePct = requireFiniteNonNegative(minFreePct ?? 10, 'minFreePct');
@@ -1522,7 +1565,7 @@ export function allocateResources({
   const topicId = validateTopicToken(topic || projState.project?.activeTopic || 'T1');
 
   // Determine VRAM requirement per shard / GPU
-  let explicitCpuOnly = String(device || 'auto').trim().toLowerCase() === 'cpu';
+  let explicitCpuOnly = String(device || 'auto').trim().toLowerCase() === 'cpu' || numRequestedGpus === 0;
   let effectiveReqVramMb = 4096;
   if (minVramGb !== undefined && minVramGb !== null && minVramGb !== '') {
     const gb = requireFiniteNonNegative(minVramGb, 'minVramGb');
@@ -1573,7 +1616,7 @@ export function allocateResources({
   }
 
   const hardDiskFloorGb = Math.min(0.25, effectiveMinDiskGb);
-  if (hw.diskFreeGb < hardDiskFloorGb && hw.diskFreeGb <= 0) {
+  if (effectiveMinDiskGb > 0 && hw.diskFreeGb < hardDiskFloorGb) {
     return {
       ok: false,
       decision: 'BLOCKED_DISK_FULL',
@@ -1758,7 +1801,11 @@ export function allocateResources({
 
   // Decision B: `MULTI_GPU_DDP` (ddpCapable === true and >= 2 eligible GPUs)
   if (boolDdp && eligibleGpus.length >= 2) {
-    const nprocPerNode = largestPowerOfTwoAtMost(eligibleGpus.length);
+    const ddpCap =
+      numRequestedGpus !== null && numRequestedGpus >= 2
+        ? Math.min(eligibleGpus.length, numRequestedGpus)
+        : largestPowerOfTwoAtMost(eligibleGpus.length);
+    const nprocPerNode = Math.max(2, ddpCap);
     const chosenGpus = eligibleGpus.slice(0, nprocPerNode);
     const [masterPort] = findAvailableLocalPorts(1, usedPorts);
     const gpuIndices = chosenGpus.map((g) => g.index);
@@ -1895,6 +1942,7 @@ export function registerManagedPid({
   const argList = Array.isArray(args) ? args.map(String) : [];
   const cmdHint = [String(cmd || ''), ...argList].filter(Boolean).join(' ').slice(0, 400);
   const mergedPorts = Array.isArray(ports) && ports.length > 0 ? ports.map(Number) : lease?.ports || [];
+  const liveIdentity = isPidAlive(numPid) ? inspectLiveProcessIdentity(numPid) : null;
 
   state.pidRegistry[String(numPid)] = {
     pid: numPid,
@@ -1908,6 +1956,8 @@ export function registerManagedPid({
     cmdHint,
     gpuIndices: lease?.gpuIndices || [],
     ports: mergedPorts,
+    procStartFingerprint: liveIdentity?.startFingerprint || null,
+    procStartedEpochMs: Number.isFinite(liveIdentity?.startedEpochMs) ? liveIdentity.startedEpochMs : null,
     status: 'RUNNING',
     startedAt: nowIso,
   };
@@ -1944,8 +1994,11 @@ export function releaseResource({
   if (cleanLeaseId && Object.hasOwn(state.gpuLeases, cleanLeaseId)) {
     const lease = state.gpuLeases[cleanLeaseId];
     if (lease?.pid && Object.hasOwn(state.pidRegistry, String(lease.pid))) {
-      state.pidRegistry[String(lease.pid)].status = isPidAlive(lease.pid) ? 'RELEASED' : 'EXITED';
-      state.pidRegistry[String(lease.pid)].releasedAt = nowIso;
+      const pRec = state.pidRegistry[String(lease.pid)];
+      if (isPlainObject(pRec) && !INACTIVE_PID_STATUSES.has(String(pRec.status || '').toUpperCase())) {
+        pRec.status = isPidAlive(lease.pid) ? 'RELEASED' : 'EXITED';
+        pRec.releasedAt = nowIso;
+      }
       releasedPid = true;
     }
     delete state.gpuLeases[cleanLeaseId];
@@ -1954,12 +2007,16 @@ export function releaseResource({
 
   if (numPid !== null && Object.hasOwn(state.pidRegistry, String(numPid))) {
     const rec = state.pidRegistry[String(numPid)];
-    rec.status = isPidAlive(numPid) ? 'RELEASED' : 'EXITED';
-    rec.releasedAt = nowIso;
-    releasedPid = true;
-    if (rec.leaseId && Object.hasOwn(state.gpuLeases, rec.leaseId)) {
-      delete state.gpuLeases[rec.leaseId];
-      releasedLease = true;
+    if (isPlainObject(rec)) {
+      if (!INACTIVE_PID_STATUSES.has(String(rec.status || '').toUpperCase())) {
+        rec.status = isPidAlive(numPid) ? 'RELEASED' : 'EXITED';
+        rec.releasedAt = nowIso;
+      }
+      releasedPid = true;
+      if (rec.leaseId && Object.hasOwn(state.gpuLeases, rec.leaseId)) {
+        delete state.gpuLeases[rec.leaseId];
+        releasedLease = true;
+      }
     }
   }
 
@@ -1991,6 +2048,7 @@ function inspectLiveProcessIdentity(pid) {
 
   if (process.platform === 'linux') {
     try {
+      if (!fs.existsSync(`/proc/${numPid}`)) return null;
       const cmdline = fs.existsSync(`/proc/${numPid}/cmdline`)
         ? fs.readFileSync(`/proc/${numPid}/cmdline`, 'utf8').replace(/\0+/g, ' ').trim()
         : '';
@@ -2003,7 +2061,22 @@ function inspectLiveProcessIdentity(pid) {
       } catch {
         procCwd = '';
       }
-      return { cmdline, environ, procCwd };
+      let startFingerprint = null;
+      try {
+        if (fs.existsSync(`/proc/${numPid}/stat`)) {
+          const statRaw = fs.readFileSync(`/proc/${numPid}/stat`, 'utf8');
+          const closeParen = statRaw.lastIndexOf(')');
+          if (closeParen > 0) {
+            const fieldsAfterComm = statRaw.slice(closeParen + 2).trim().split(/\s+/);
+            if (fieldsAfterComm[19]) {
+              startFingerprint = `linux-ticks:${fieldsAfterComm[19]}`;
+            }
+          }
+        }
+      } catch {
+        startFingerprint = null;
+      }
+      return { cmdline, environ, procCwd, startFingerprint, startedEpochMs: null };
     } catch {
       return null;
     }
@@ -2018,11 +2091,20 @@ function inspectLiveProcessIdentity(pid) {
             '-NoProfile',
             '-NonInteractive',
             '-Command',
-            `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${numPid}" -ErrorAction SilentlyContinue; if ($p) { $p.CommandLine }`,
+            `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${numPid}" -ErrorAction SilentlyContinue; if ($p) { $ms = if ($p.CreationDate) { ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() } else { '' }; "START_MS:$ms"; "CMD:$($p.CommandLine)" }`,
           ],
           { encoding: 'utf8', timeout: 4500, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
         );
-        return { cmdline: String(out || '').trim(), environ: '', procCwd: '' };
+        const rawOut = String(out || '').replace(/\r\n/g, '\n').trim();
+        if (!rawOut || !rawOut.startsWith('START_MS:')) return null;
+        const nlIdx = rawOut.indexOf('\n');
+        const startLine = nlIdx >= 0 ? rawOut.slice(0, nlIdx) : rawOut;
+        const cmdLinePart = nlIdx >= 0 ? rawOut.slice(nlIdx + 1) : '';
+        const rawMs = startLine.slice('START_MS:'.length).trim();
+        const startedEpochMs = rawMs && Number.isFinite(Number(rawMs)) ? Number(rawMs) : null;
+        const startFingerprint = startedEpochMs !== null ? `win32-ms:${startedEpochMs}` : null;
+        const cmdline = cmdLinePart.replace(/^CMD:/, '').trim();
+        return { cmdline, environ: '', procCwd: '', startFingerprint, startedEpochMs };
       } catch {
         /* try next shell */
       }
@@ -2037,7 +2119,25 @@ function inspectLiveProcessIdentity(pid) {
       timeout: 3000,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    return { cmdline: String(out || '').trim(), environ: '', procCwd: '' };
+    const cmdline = String(out || '').trim();
+    if (!cmdline) return null;
+    let startFingerprint = null;
+    let startedEpochMs = null;
+    try {
+      const lstartOut = execFileSync('ps', ['-p', String(numPid), '-o', 'lstart='], {
+        encoding: 'utf8',
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (lstartOut) {
+        startFingerprint = `bsd-lstart:${lstartOut}`;
+        const parsedMs = Date.parse(lstartOut);
+        if (Number.isFinite(parsedMs)) startedEpochMs = parsedMs;
+      }
+    } catch {
+      /* ignore optional lstart */
+    }
+    return { cmdline, environ: '', procCwd: '', startFingerprint, startedEpochMs };
   } catch {
     return null;
   }
@@ -2048,29 +2148,76 @@ function verifyManagedProcessOwnership(pid, rec, resolvedCwd, wsHash) {
   if (!Number.isInteger(numPid) || numPid <= 1) return false;
   if (numPid === process.pid || numPid === process.ppid) return false;
   if (!isPlainObject(rec) || rec.workspaceHash !== wsHash) return false;
+  if (INACTIVE_PID_STATUSES.has(String(rec.status || '').toUpperCase())) return false;
 
   const live = inspectLiveProcessIdentity(numPid);
   if (!live) return false;
 
-  const normCwdFwd = resolvedCwd.replace(/\\/g, '/').toLowerCase();
-  const normCwdBack = resolvedCwd.replace(/\//g, '\\').toLowerCase();
+  // Enforce OS process birth-time fingerprint anti-PID-recycling guard
+  if (typeof rec.procStartFingerprint === 'string' && rec.procStartFingerprint && live.startFingerprint) {
+    if (rec.procStartFingerprint !== live.startFingerprint) {
+      return false;
+    }
+  }
+  if (rec.startedAt && Number.isFinite(live.startedEpochMs)) {
+    const recStartedMs = Date.parse(String(rec.startedAt));
+    if (Number.isFinite(recStartedMs) && live.startedEpochMs > recStartedMs + 2500) {
+      return false;
+    }
+  }
+
+  const realWs = resolveDeepestRealPath(resolvedCwd);
+  const normWorkFwd = `${resolvedCwd.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')}/work/`;
+  const normWorkBack = `${resolvedCwd.replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '')}\\work\\`;
+  const realWorkFwd = `${realWs.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')}/work/`;
+  const realWorkBack = `${realWs.replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '')}\\work\\`;
+  const wsTmpFwd = workspaceTmpDirPath(resolvedCwd).replace(/\\/g, '/').toLowerCase();
+  const wsTmpBack = workspaceTmpDirPath(resolvedCwd).replace(/\//g, '\\').toLowerCase();
+
   const lowerCmd = String(live.cmdline || '').toLowerCase();
   const lowerEnv = String(live.environ || '').toLowerCase();
   const lowerProcCwd = String(live.procCwd || '').replace(/\\/g, '/').toLowerCase();
 
-  // Direct cryptographic hash or workspace directory match in environ / cwd / cmdline
+  // 1. Direct cryptographic workspace hash in live process environment or command line
   if (lowerEnv.includes(`eureka_swarm_workspace_hash=${wsHash.toLowerCase()}`)) return true;
   if (lowerCmd.includes(wsHash.toLowerCase())) return true;
-  if (lowerCmd.includes(normCwdFwd) || lowerCmd.includes(normCwdBack)) return true;
-  if (lowerProcCwd && (lowerProcCwd === normCwdFwd || lowerProcCwd.startsWith(`${normCwdFwd}/`))) return true;
 
-  // Secondary check for Windows registered processes where CommandLine has relative args:
-  // Require non-empty registered args/cmdHint to match the live OS CommandLine AND not be a bare interpreter
+  // 2. Live command line or process cwd strictly anchored inside `<cwd>/work/` or workspace tmpdir (never bare repo root!)
+  if (
+    lowerCmd.includes(normWorkFwd) ||
+    lowerCmd.includes(normWorkBack) ||
+    lowerCmd.includes(realWorkFwd) ||
+    lowerCmd.includes(realWorkBack) ||
+    lowerCmd.includes(wsTmpFwd) ||
+    lowerCmd.includes(wsTmpBack)
+  ) {
+    return true;
+  }
+  if (
+    lowerProcCwd &&
+    (lowerProcCwd === normWorkFwd.slice(0, -1) ||
+      lowerProcCwd.startsWith(normWorkFwd) ||
+      lowerProcCwd === realWorkFwd.slice(0, -1) ||
+      lowerProcCwd.startsWith(realWorkFwd))
+  ) {
+    return true;
+  }
+
+  // 3. Relative script path fallback: NEVER match `--*` flags or bare filenames (e.g. `train.py`);
+  //    only match path-qualified arguments that resolve strictly inside `<cwd>/work/`!
+  const realWorkDir = path.join(realWs, 'work');
   const registeredArgs = Array.isArray(rec.args) ? rec.args.map((a) => String(a).trim()).filter(Boolean) : [];
   if (registeredArgs.length > 0 && lowerCmd) {
-    const distinctiveArg = registeredArgs.find((a) => a.length >= 4 && a !== '-e' && a !== '-c');
-    if (distinctiveArg && lowerCmd.includes(distinctiveArg.toLowerCase())) {
-      return true;
+    for (const rawArg of registeredArgs) {
+      if (rawArg.startsWith('-')) continue;
+      if (!rawArg.includes('/') && !rawArg.includes('\\')) continue;
+      const argAbs = resolveDeepestRealPath(path.resolve(resolvedCwd, rawArg));
+      if (!isStrictSubpathOf(realWorkDir, argAbs)) continue;
+      const fwdArg = rawArg.replace(/\\/g, '/').toLowerCase();
+      const backArg = rawArg.replace(/\//g, '\\').toLowerCase();
+      if (lowerCmd.includes(rawArg.toLowerCase()) || lowerCmd.includes(fwdArg) || lowerCmd.includes(backArg)) {
+        return true;
+      }
     }
   }
   return false;
@@ -2202,6 +2349,7 @@ export function runCleanupSweep({
 
   for (const [pidKey, rec] of Object.entries(state.pidRegistry || {})) {
     if (FORBIDDEN_OBJECT_KEYS.has(pidKey) || !isPlainObject(rec)) continue;
+    if (INACTIVE_PID_STATUSES.has(String(rec.status || '').toUpperCase())) continue;
     if (filterTopic && rec.topicId && rec.topicId !== filterTopic) continue;
     const numPid = Number(rec.pid ?? pidKey);
     if (!isPidAlive(numPid)) {
@@ -2351,16 +2499,19 @@ export function runCleanupSweep({
   const reclaimedGb = Number((totalReclaimedBytes / 1024 ** 3).toFixed(6));
   const cacheEntriesUpdated = !dryRun ? syncEvictedCacheEntries(resolvedCwd, deletedRelPaths, nowIso) : 0;
 
-  // 4. Clean session-scoped locks on `final` (or when `--session` / `--all-sessions` provided)
+  // 4. Clean session-scoped locks on `final` (strictly confined to THIS workspace unless `--all-sessions` is passed!)
   let sessionLocksRemoved = 0;
   if (!dryRun && normScope === 'final') {
     const cleanSess = String(session || '').trim();
-    if (Boolean(allSessions) || !cleanSess) {
+    if (parseOptionalBoolean(allSessions, 'all-sessions', false)) {
       const sRes = cleanupSessionState({ all: true });
       sessionLocksRemoved = sRes.removed.length;
-    } else {
+    } else if (cleanSess) {
       const sRes = cleanupSessionState({ sessionId: cleanSess, all: false });
       sessionLocksRemoved = sRes.removed.length;
+    } else {
+      const wsRes = cleanupWorkspaceScopedLocks(resolvedCwd);
+      sessionLocksRemoved = wsRes.removed.length;
     }
   } else if (!dryRun && session && String(session).trim()) {
     const sRes = cleanupSessionState({ sessionId: String(session).trim(), all: false });
@@ -2388,11 +2539,16 @@ export function runCleanupSweep({
 
   // 5. Verify `paper-kit/` presence for report & write `<=42`-line `work/plan/schedule/cleanup-report.md`
   const pkDir = path.join(resolvedCwd, 'work', 'deliverables', 'paper-kit');
+  const isNonEmptyRegularFile = (targetFile) => {
+    const st = safeLstat(targetFile);
+    return Boolean(st && !st.isSymbolicLink() && st.isFile() && st.size > 0);
+  };
   const paperKitReady =
     computeFileTreeBytes(path.join(pkDir, 'code')) > 0 &&
     computeFileTreeBytes(path.join(pkDir, 'results')) > 0 &&
-    computeFileTreeBytes(path.join(pkDir, 'method_and_experiments_draft.md')) > 0 &&
-    computeFileTreeBytes(path.join(pkDir, 'MANIFEST.md')) > 0;
+    isNonEmptyRegularFile(path.join(pkDir, 'method_and_experiments_draft.md')) &&
+    isNonEmptyRegularFile(path.join(pkDir, 'MANIFEST.md')) &&
+    isNonEmptyRegularFile(path.join(pkDir, 'refs.bib'));
 
   const reportRelPath = 'work/plan/schedule/cleanup-report.md';
   const reportAbsPath = path.join(resolvedCwd, 'work', 'plan', 'schedule', 'cleanup-report.md');
@@ -2452,11 +2608,82 @@ export function runCleanupSweep({
   };
 }
 
+function cleanupWorkspaceScopedLocks(resolvedCwd) {
+  const normWs = normalizePosix(resolvedCwd, resolvedCwd).replace(/\/+$/, '');
+  const matchesWorkspace = (candidateRaw) => {
+    if (typeof candidateRaw !== 'string' || !candidateRaw.trim()) return false;
+    const normCand = normalizePosix(candidateRaw.trim(), resolvedCwd).replace(/\/+$/, '');
+    return Boolean(normCand) && (normCand === normWs || normCand.startsWith(`${normWs}/`));
+  };
+
+  const lDir = locksDir();
+  const fDir = freezeSessionsDir();
+  const gDir = path.join(stateRoot(), 'stop-gate');
+  const removed = [];
+  const matchedSessionBases = new Set();
+
+  if (fs.existsSync(lDir)) {
+    for (const entry of fs.readdirSync(lDir)) {
+      if (!entry.endsWith('.json') || entry === '.role-cache.json') continue;
+      const full = path.join(lDir, entry);
+      try {
+        const lst = safeLstat(full);
+        if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
+        const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+        if (isPlainObject(parsed) && matchesWorkspace(parsed.cwd)) {
+          fs.unlinkSync(full);
+          removed.push(full);
+          matchedSessionBases.add(entry.slice(0, -5));
+        }
+      } catch {
+        /* skip unreadable or foreign lock */
+      }
+    }
+  }
+
+  if (fs.existsSync(fDir)) {
+    for (const entry of fs.readdirSync(fDir)) {
+      if (!entry.endsWith('.txt')) continue;
+      const full = path.join(fDir, entry);
+      try {
+        const lst = safeLstat(full);
+        if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
+        const frozenTarget = fs.readFileSync(full, 'utf8').trim();
+        if (matchesWorkspace(frozenTarget)) {
+          fs.unlinkSync(full);
+          removed.push(full);
+          matchedSessionBases.add(entry.slice(0, -4));
+        }
+      } catch {
+        /* skip unreadable freeze */
+      }
+    }
+  }
+
+  if (matchedSessionBases.size > 0 && fs.existsSync(gDir)) {
+    for (const base of matchedSessionBases) {
+      const gateFile = path.join(gDir, `${base}.json`);
+      if (fs.existsSync(gateFile)) {
+        try {
+          fs.unlinkSync(gateFile);
+          removed.push(gateFile);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  return { ok: true, scope: 'workspace', removed };
+}
+
 export async function runManagedProcess({
   cwd = process.cwd(),
   topic = 'T1',
   round = 1,
   leaseId = '',
+  workload = '',
+  gpus,
   command,
   args = [],
 } = {}) {
@@ -2467,6 +2694,18 @@ export async function runManagedProcess({
   }
   const topicId = validateTopicToken(topic);
   const { roundId } = normalizeRoundId(round);
+  if (workload && String(workload).trim()) {
+    const normWl = String(workload).trim().toLowerCase();
+    if (!VALID_WORKLOAD_TYPES.has(normWl)) {
+      throw makeError(
+        'INVALID_WORKLOAD_TYPE',
+        `--workload-type / --workload must be one of [${[...VALID_WORKLOAD_TYPES].join(', ')}] (got "${workload}").`
+      );
+    }
+  }
+  if (gpus !== undefined && gpus !== null && gpus !== '') {
+    requireFiniteNonNegative(gpus, 'gpus');
+  }
   const state = readResourceState(resolvedCwd);
   const wsHash = state.workspaceHash || computeWorkspaceHash(resolvedCwd);
   const cleanLeaseId = String(leaseId || '').trim();
@@ -2475,6 +2714,7 @@ export async function runManagedProcess({
   const childEnv = {
     ...process.env,
     ...(isPlainObject(lease?.env) ? lease.env : {}),
+    ...(workload && String(workload).trim() ? { EUREKA_SWARM_WORKLOAD: String(workload).trim().toLowerCase() } : {}),
     EUREKA_SWARM_WORKSPACE_HASH: wsHash,
     EUREKA_SWARM_TOPIC: topicId,
     EUREKA_SWARM_ROUND: roundId,
@@ -2603,7 +2843,8 @@ if (isMain) {
           topic: flags.topic || '',
           round: flags.round ?? 1,
           route: flags.route || 'main',
-          shards: flags.shards ?? 1,
+          shards: flags.shards,
+          gpus: flags.gpus ?? flags['requested-gpus'],
           minVramGb: flags['min-vram-gb'],
           reqVramMb: flags['req-vram-mb'] ?? flags['min-vram-mb'],
           minRamGb: flags['min-ram-gb'],
@@ -2612,7 +2853,8 @@ if (isMain) {
           minFreeGb: flags['min-free-gb'],
           minFreePct: flags['min-free-pct'] ?? 10,
           ddpCapable: flags['ddp-capable'] ?? false,
-          workloadType: flags['workload-type'] || 'general',
+          workloadType: flags['workload-type'] || flags.workload || 'general',
+          workload: flags.workload,
           profile: flags.profile,
           autoGc: flags['auto-gc'] ?? true,
           device: flags.device || 'auto',
@@ -2639,6 +2881,8 @@ if (isMain) {
           topic: flags.topic || 'T1',
           round: flags.round ?? 1,
           leaseId: flags['lease-id'] || flags.lease || '',
+          workload: flags.workload || flags['workload-type'] || '',
+          gpus: flags.gpus ?? flags['requested-gpus'],
           command: tailCommand[0],
           args: tailCommand.slice(1),
         });

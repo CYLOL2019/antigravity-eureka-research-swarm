@@ -390,6 +390,13 @@ export const ROLE_CONTRACTS = {
               detail: 'declared SCHEDULE_STATUS: CLEANUP_DONE, but non-empty "work/plan/schedule/cleanup-report.md" does not exist on disk',
             };
           }
+          const resStateFile = path.join(ctx.cwd, `.${ctx.slug}`, 'resource-state.json');
+          if (!hasNonEmptyFile(resStateFile)) {
+            return {
+              ok: false,
+              detail: `declared SCHEDULE_STATUS: CLEANUP_DONE, but non-empty ".${ctx.slug}/resource-state.json" does not exist on disk`,
+            };
+          }
         }
         return { ok: true };
       }

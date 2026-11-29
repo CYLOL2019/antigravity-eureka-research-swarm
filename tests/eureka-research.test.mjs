@@ -4230,6 +4230,7 @@ test('T57. [v1.2 Cleanup Sweep & Managed PIDs] run-managed injects workspace has
     fs.writeFileSync(path.join(pkRoot, 'results', 'main_comparison.csv'), 'method,score\nours,0.80\n', 'utf8');
     fs.writeFileSync(path.join(pkRoot, 'method_and_experiments_draft.md'), '## 1. 方法描述\nx\n## 2. 实验与结论\n支撑依据、适用条件、未决问题。\n', 'utf8');
     fs.writeFileSync(path.join(pkRoot, 'MANIFEST.md'), '# Manifest\n', 'utf8');
+    fs.writeFileSync(path.join(pkRoot, 'refs.bib'), '@inproceedings{s3fifo23, title={S3-FIFO}, year={2023}}\n', 'utf8');
 
     runCli(LOCK_CLI, ['set', '--id', 'sess-sweep-1', '--allow', 'work/plan/**', '--cwd', tmp], { PLUGIN_DATA: stateDir });
 
@@ -4308,7 +4309,7 @@ test('T57. [v1.2 Cleanup Sweep & Managed PIDs] run-managed injects workspace has
         }
       }
     }
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
   }
 });
 
@@ -4583,21 +4584,22 @@ test('T61. [v1.2 Paper-Kit Gate · 4 Components & Pseudocode Allowance] Verifies
     const pkDir = path.join(tmp, 'work', 'deliverables', 'paper-kit');
     fs.mkdirSync(pkDir, { recursive: true });
 
-    // 1. Incomplete `paper-kit/` (missing `code/`, `results/`, `MANIFEST.md`, `method_and_experiments_draft.md`) fails `doc check`
+    // 1. Incomplete `paper-kit/` (missing `code/`, `results/`, `MANIFEST.md`, `refs.bib`, `method_and_experiments_draft.md`) fails `doc check`
     const missingRes = checkHumanDocs({ cwd: tmp, topic: 'T1' });
     assert.equal(missingRes.ok, false);
     assert.equal(
       missingRes.violations.filter((v) => v.rule === 'MISSING_PAPER_KIT_COMPONENT').length,
-      4
+      5
     );
 
-    // 2. Populate all 4 components with a 135-line draft containing a 20-line Algorithm pseudocode block -> PASSES!
+    // 2. Populate all required components with a 135-line draft containing a 20-line Algorithm pseudocode block -> PASSES!
     fs.mkdirSync(path.join(pkDir, 'code', 'method'), { recursive: true });
     fs.mkdirSync(path.join(pkDir, 'results', 'figures'), { recursive: true });
     fs.writeFileSync(path.join(pkDir, 'code', 'method', 'solver.py'), 'def solve(x):\n    return x\n', 'utf8');
     fs.writeFileSync(path.join(pkDir, 'code', 'reproduce.sh'), 'CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0} python method/solver.py\n', 'utf8');
     fs.writeFileSync(path.join(pkDir, 'results', 'main_comparison.csv'), 'method,acc\ns3fifo,0.72\nours,0.82\n', 'utf8');
     fs.writeFileSync(path.join(pkDir, 'MANIFEST.md'), '# Claim-to-Artifact Manifest\n\n- Claim 1 -> `results/main_comparison.csv`\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'refs.bib'), '@inproceedings{s3fifo23, title={S3-FIFO}, year={2023}}\n', 'utf8');
 
     const longAlgoBlock = Array.from({ length: 20 }, (_, i) => `  step_${i + 1}: theta <- update(theta, x_${i + 1})`).join('\n');
     const fillerAnalysisLines = Array.from({ length: 95 }, (_, i) => `- 定量观测条目 ${i + 1}：在测试分桶上保持稳定增益。`).join('\n');
@@ -4659,6 +4661,7 @@ test('T62. [v1.2 Paper-Kit Gate · Anti-Boilerplate Section Blocker] Mechanicall
     fs.writeFileSync(path.join(pkDir, 'code', 'run.py'), 'print("ok")\n', 'utf8');
     fs.writeFileSync(path.join(pkDir, 'results', 'main.csv'), 'a,b\n1,2\n', 'utf8');
     fs.writeFileSync(path.join(pkDir, 'MANIFEST.md'), '# Manifest\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'refs.bib'), '@inproceedings{ref24, title={Ref}, year={2024}}\n', 'utf8');
     const draftPath = path.join(pkDir, 'method_and_experiments_draft.md');
 
     const forbiddenHeadings = [
@@ -4804,6 +4807,7 @@ test('T63. [v1.2 Security & Full Lifecycle Loop] Prototype-key sanitization on r
     fs.writeFileSync(path.join(pk, 'code', 'data_pipeline', 'pipeline.py'), 'def fit_transform_train(d): return d\n', 'utf8');
     fs.writeFileSync(path.join(pk, 'results', 'data_pipeline_variants.csv'), 'variant,score\nv0,0.69\nr02,0.78\n', 'utf8');
     fs.writeFileSync(path.join(pk, 'MANIFEST.md'), '# Manifest\n- Claim -> `results/data_pipeline_variants.csv`\n', 'utf8');
+    fs.writeFileSync(path.join(pk, 'refs.bib'), '@inproceedings{s3fifo23, title={S3-FIFO}, year={2023}}\n', 'utf8');
     fs.writeFileSync(
       path.join(pk, 'method_and_experiments_draft.md'),
       [
@@ -4834,6 +4838,594 @@ test('T63. [v1.2 Security & Full Lifecycle Loop] Prototype-key sanitization on r
 
     const postSweepLayout = checkWorkspaceLayout({ cwd: tmp, strict: true });
     assert.equal(postSweepLayout.ok, true, JSON.stringify(postSweepLayout.violations));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T64. [QA ISSUE-001 & CSO-V12-05] resource-steward-cli supports --workload / --gpus aliases, multi-seed 4-GPU sharding, and <0.25GB BLOCKED_DISK_FULL breaker', () => {
+  const tmp = makeTmpDir('eureka-t64-aliases-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+
+    // 1. Exact QA Repro 1: `--workload latency-bench` at 42% CPU busy (>= 35% ceiling) returns `WAIT_CPU_RAM`
+    const repro1 = runCli(
+      STEWARD_CLI,
+      ['allocate', '--cwd', tmp, '--topic', 'T1', '--round', '1', '--workload', 'latency-bench', '--json'],
+      {
+        EUREKA_MOCK_HARDWARE_JSON: JSON.stringify({
+          logicalCores: 16,
+          cpuBusyPct: 42,
+          totalRamGb: 64,
+          availableRamGb: 32,
+          diskTotalGb: 500,
+          diskFreeGb: 120,
+          gpus: [],
+        }),
+      }
+    );
+    assert.equal(repro1.status, 0, repro1.stderr);
+    const r1Json = JSON.parse(repro1.stdout);
+    assert.equal(r1Json.decision, 'WAIT_CPU_RAM');
+    assert.equal(r1Json.scheduleStatus, 'QUEUED');
+
+    // 2. Exact QA Repro 2: 4x24GB GPUs each with 8GB external occupancy + `--gpus 4 --min-vram-gb 10 --workload multi-seed` -> `MULTI_GPU_SHARDED` across all 4 cards
+    const repro2 = runCli(
+      STEWARD_CLI,
+      ['allocate', '--cwd', tmp, '--topic', 'T1', '--round', '10', '--gpus', '4', '--min-vram-gb', '10', '--workload', 'multi-seed', '--json'],
+      {
+        EUREKA_MOCK_HARDWARE_JSON: JSON.stringify({
+          logicalCores: 32,
+          cpuBusyPct: 18,
+          totalRamGb: 128,
+          availableRamGb: 96,
+          diskTotalGb: 500,
+          diskFreeGb: 200,
+          gpus: [
+            { index: 0, totalMb: 24576, freeMb: 16384, utilPct: 20 },
+            { index: 1, totalMb: 24576, freeMb: 16384, utilPct: 20 },
+            { index: 2, totalMb: 24576, freeMb: 16384, utilPct: 20 },
+            { index: 3, totalMb: 24576, freeMb: 16384, utilPct: 20 },
+          ],
+        }),
+      }
+    );
+    assert.equal(repro2.status, 0, repro2.stderr);
+    const r2Json = JSON.parse(repro2.stdout);
+    assert.equal(r2Json.decision, 'MULTI_GPU_SHARDED');
+    assert.equal(r2Json.allocatedShards, 4);
+    const shardDevices = new Set(r2Json.shardPlans.map((s) => s.env.CUDA_VISIBLE_DEVICES));
+    assert.deepEqual([...shardDevices].sort(), ['0', '1', '2', '3']);
+    releaseResource({ cwd: tmp, leaseId: r2Json.leaseId });
+
+    // 3. CSO-V12-05: Critical < 0.25 GB disk free (`diskFreeGb: 0.12`) triggers `BLOCKED_DISK_FULL` (exit 3)
+    const diskFullCli = runCli(
+      STEWARD_CLI,
+      ['allocate', '--cwd', tmp, '--topic', 'T1', '--round', '2', '--json'],
+      {
+        EUREKA_MOCK_HARDWARE_JSON: JSON.stringify({
+          logicalCores: 16,
+          cpuBusyPct: 10,
+          totalRamGb: 64,
+          availableRamGb: 32,
+          diskTotalGb: 500,
+          diskFreeGb: 0.12,
+          gpus: [],
+        }),
+      }
+    );
+    assert.equal(diskFullCli.status, 3);
+    const fullJson = JSON.parse(diskFullCli.stdout);
+    assert.equal(fullJson.ok, false);
+    assert.equal(fullJson.decision, 'BLOCKED_DISK_FULL');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T65. [QA ISSUE-002] batchLeakageCanaryPassed: false & canaryPassed: false trigger BATCH_STAT_LEAKAGE_DETECTED in record-round and layout-check', () => {
+  const tmp = makeTmpDir('eureka-t65-canary-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', roundsPerTopic: 10 });
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      canonicalTestCount: 500,
+      baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', primary: 0.72 }],
+    });
+
+    for (const badMetrics of [
+      { primary: 0.95, n_test: 500, batchLeakageCanaryPassed: false },
+      { primary: 0.95, n_test: 500, batch_leakage_canary_passed: false },
+      { primary: 0.95, n_test: 500, canaryPassed: false },
+    ]) {
+      const leakCli = runCli(LEDGER_CLI, [
+        'memory',
+        'record-round',
+        '--cwd',
+        tmp,
+        '--topic',
+        'T1',
+        '--round',
+        '1',
+        '--site',
+        'data-representation',
+        '--modality',
+        'data-pipeline',
+        '--beat-sota',
+        'true',
+        '--metrics',
+        JSON.stringify(badMetrics),
+        '--json',
+      ]);
+      assert.equal(leakCli.status, 2);
+      assert.match(leakCli.stdout, /BATCH_STAT_LEAKAGE_DETECTED/);
+    }
+
+    const r01Raw = path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw', 'metrics.json');
+    fs.mkdirSync(path.dirname(r01Raw), { recursive: true });
+    fs.writeFileSync(r01Raw, JSON.stringify({ primary: 0.88, n_test: 500, batchLeakageCanaryPassed: false }) + '\n', 'utf8');
+    const layoutRes = checkWorkspaceLayout({ cwd: tmp, strict: true });
+    assert.equal(layoutRes.ok, false);
+    assert.ok(layoutRes.violations.some((v) => v.rule === 'BATCH_STAT_LEAKAGE_DETECTED'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T66. [QA ISSUE-003 & ISSUE-004] Idempotent doc init, doc check + Stop-Gate coverage of DATA_PROFILE.md, and paper-kit/refs.bib enforcement', () => {
+  const tmp = makeTmpDir('eureka-t66-doc-refs-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+    const dpPath = path.join(tmp, 'work', 'data', 'DATA_PROFILE.md');
+    fs.unlinkSync(dpPath);
+
+    // 1. `doc init` restores missing `DATA_PROFILE.md` without clobbering existing `TOPIC.md`
+    const customTopicPath = path.join(tmp, 'work', 'topics', 'T1', 'TOPIC.md');
+    fs.writeFileSync(customTopicPath, '# Custom Topic Header\n\n- Keep me intact.\n', 'utf8');
+    const docInitCli = runCli(LEDGER_CLI, ['doc', 'init', '--cwd', tmp, '--topic', 'T1', '--json']);
+    assert.equal(docInitCli.status, 0, docInitCli.stderr);
+    const initJson = JSON.parse(docInitCli.stdout);
+    assert.deepEqual(initJson.createdFiles, ['work/data/DATA_PROFILE.md']);
+    assert.ok(initJson.existingFiles.includes('work/topics/T1/TOPIC.md'));
+    assert.match(fs.readFileSync(customTopicPath, 'utf8'), /Custom Topic Header/);
+
+    // 2. Bloated (97 lines) or jargon-tainted `DATA_PROFILE.md` fails `doc check` AND `@res-specialist` Stop-Gate!
+    fs.writeFileSync(
+      dpPath,
+      Array.from({ length: 97 }, (_, i) => `- Profile line ${i + 1} (${i === 0 ? 'passedGuardrails' : 'clean'})`).join('\n') + '\n',
+      'utf8'
+    );
+    const badDpCli = runCli(LEDGER_CLI, ['doc', 'check', '--cwd', tmp, '--topic', 'T1', '--json']);
+    assert.equal(badDpCli.status, 2);
+    const badDpJson = JSON.parse(badDpCli.stdout);
+    assert.ok(badDpJson.checkedFiles.includes('work/data/DATA_PROFILE.md'));
+    assert.ok(badDpJson.violations.some((v) => v.file === 'work/data/DATA_PROFILE.md' && v.rule === 'MAX_LINES_EXCEEDED'));
+    assert.ok(badDpJson.violations.some((v) => v.file === 'work/data/DATA_PROFILE.md' && v.rule === 'MACHINE_JARGON_FORBIDDEN'));
+
+    fs.mkdirSync(path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw', 'smoke.json'), '{"ok":true}\n', 'utf8');
+    const specSkill = path.join(PLUGIN_DIR, 'skills', `${SLUG}-specialist`, 'SKILL.md');
+    const specTx = writeWorkerTranscript(tmp, '.spec-dp.jsonl', 'res-specialist', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: specSkill } }] },
+      { type: 'PLANNER_RESPONSE', content: 'EXPERIMENT_STATUS: READY_FOR_REVIEW' },
+    ]);
+    const stopBlockedDp = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't66-spec-dp',
+        transcriptPath: specTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(stopBlockedDp.decision, 'continue');
+    assert.match(stopBlockedDp.reason, /MAX_LINES_EXCEEDED/);
+
+    // Restore valid `DATA_PROFILE.md`
+    fs.unlinkSync(dpPath);
+    runCli(LEDGER_CLI, ['doc', 'init', '--cwd', tmp, '--json']);
+
+    // 3. `paper-kit/` missing `refs.bib` is rejected by `doc check`, `@res-synthesizer` Stop-Gate, and `paperKitReady`!
+    const pkDir = path.join(tmp, 'work', 'deliverables', 'paper-kit');
+    fs.mkdirSync(path.join(pkDir, 'code'), { recursive: true });
+    fs.mkdirSync(path.join(pkDir, 'results'), { recursive: true });
+    fs.writeFileSync(path.join(pkDir, 'code', 'run.py'), 'print(1)\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'results', 'table.csv'), 'a,b\n1,2\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'MANIFEST.md'), '# Manifest\n', 'utf8');
+    fs.writeFileSync(
+      path.join(pkDir, 'method_and_experiments_draft.md'),
+      '## 1. 方法描述\n公式。\n## 2. 实验与核心结论\n支撑依据、适用条件、未决问题。\n',
+      'utf8'
+    );
+
+    const noBibCli = runCli(LEDGER_CLI, ['doc', 'check', '--cwd', tmp, '--deliverables', '--paper-kit', '--json']);
+    assert.equal(noBibCli.status, 2);
+    assert.match(noBibCli.stdout, /refs\.bib/);
+
+    const sweepNoBib = runCleanupSweep({
+      cwd: tmp,
+      scope: 'final',
+      dryRun: true,
+      mockHardware: { logicalCores: 8, cpuBusyPct: 10, totalRamGb: 32, availableRamGb: 16, diskTotalGb: 100, diskFreeGb: 40, gpus: [] },
+    });
+    assert.equal(sweepNoBib.paperKitReady, false);
+
+    fs.writeFileSync(path.join(pkDir, 'refs.bib'), '@article{key24, title={Paper}, year={2024}}\n', 'utf8');
+    const withBibCli = runCli(LEDGER_CLI, ['doc', 'check', '--cwd', tmp, '--deliverables', '--paper-kit', '--json']);
+    assert.equal(withBibCli.status, 0, withBibCli.stdout);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T67. [Security · CSO-V12-01] Anti-PID-recycling guard skips EXITED entries, verifies OS process start-time fingerprint, and rejects bare filename / --flag / repo-root IDE matches', async () => {
+  const tmp = makeTmpDir('eureka-t67-pid-reuse-');
+  const spawned = [];
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+    const wsHash = computeWorkspaceHash(tmp);
+
+    // 1) Process A: simulates an OS-recycled PID occupying a historical `EXITED` slot in `pidRegistry`
+    const recycledExitedProc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], {
+      cwd: tmp,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    spawned.push(recycledExitedProc);
+
+    // 2) Process B: simulates a stale `RUNNING` entry where PID was reused 10s later by an IDE/external script (`train.py --seed 42`) in repo root
+    const recycledRunningProc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)', '--', 'train.py', '--seed', '42'], {
+      cwd: tmp,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    spawned.push(recycledRunningProc);
+
+    // 3) Process C: legitimate active managed experiment running a relative path inside `<cwd>/work/`
+    const workScript = path.join(tmp, 'work', 'framework', 'active_worker.mjs');
+    fs.writeFileSync(workScript, 'setInterval(() => {}, 10000);\n', 'utf8');
+    const legitWorkProc = spawn(process.execPath, ['work/framework/active_worker.mjs'], {
+      cwd: tmp,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    spawned.push(legitWorkProc);
+
+    registerManagedPid({
+      cwd: tmp,
+      pid: legitWorkProc.pid,
+      topic: 'T1',
+      round: 'r01',
+      cmd: process.execPath,
+      args: ['work/framework/active_worker.mjs'],
+    });
+
+    const stateFile = path.join(tmp, `.${SLUG}`, 'resource-state.json');
+    const st = readResourceState(tmp);
+    st.pidRegistry[String(recycledExitedProc.pid)] = {
+      pid: recycledExitedProc.pid,
+      workspaceHash: wsHash,
+      cwd: tmp,
+      topicId: 'T1',
+      roundId: 'r01',
+      cmd: process.execPath,
+      args: [workScript],
+      status: 'EXITED',
+      startedAt: new Date(Date.now() - 60000).toISOString(),
+    };
+    st.pidRegistry[String(recycledRunningProc.pid)] = {
+      pid: recycledRunningProc.pid,
+      workspaceHash: wsHash,
+      cwd: tmp,
+      topicId: 'T1',
+      roundId: 'r01',
+      cmd: 'python',
+      args: ['train.py', '--seed', '42'],
+      procStartFingerprint: 'stale-fingerprint-from-dead-proc',
+      status: 'RUNNING',
+      startedAt: new Date(Date.now() - 15000).toISOString(),
+    };
+    atomicWriteJson(stateFile, st);
+
+    const sweep = runCleanupSweep({
+      cwd: tmp,
+      scope: 'topic',
+      topic: 'T1',
+      mockHardware: { logicalCores: 8, cpuBusyPct: 10, totalRamGb: 32, availableRamGb: 20, diskTotalGb: 200, diskFreeGb: 80, gpus: [] },
+    });
+
+    assert.ok(sweep.terminatedPids.includes(legitWorkProc.pid), 'Legitimate work/ script process must be terminated');
+    assert.equal(sweep.terminatedPids.includes(recycledExitedProc.pid), false, 'EXITED PID entry must never be killed');
+    assert.equal(sweep.terminatedPids.includes(recycledRunningProc.pid), false, 'Recycled PID with mismatched start fingerprint / bare train.py must never be killed');
+    assert.ok(sweep.skippedExternalPids.includes(recycledRunningProc.pid));
+
+    // Confirm both recycled processes are still alive!
+    for (const aliveProc of [recycledExitedProc, recycledRunningProc]) {
+      let alive = false;
+      try {
+        process.kill(aliveProc.pid, 0);
+        alive = true;
+      } catch {
+        alive = false;
+      }
+      assert.equal(alive, true);
+    }
+  } finally {
+    await Promise.all(
+      spawned.map(
+        (p) =>
+          new Promise((resolve) => {
+            if (!p || !p.pid || p.exitCode !== null) return resolve();
+            const timer = setTimeout(resolve, 1000);
+            p.once('exit', () => {
+              clearTimeout(timer);
+              resolve();
+            });
+            try {
+              p.kill('SIGKILL');
+            } catch {
+              clearTimeout(timer);
+              resolve();
+            }
+          })
+      )
+    );
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+  }
+});
+
+test('T68. [Security · CSO-V12-02] Strict n_test & test_ids_sha256 invariants block undefined omission, string/array coercion, CLI shadowing of disk raw/metrics.json, and corrupt DATA_MANIFEST', () => {
+  const tmp = makeTmpDir('eureka-t68-ntest-strict-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', roundsPerTopic: 10 });
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      canonicalTestCount: 500,
+      canonicalTestIdsSha256: 'abcdef0123456789',
+      baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', primary: 0.72 }],
+    });
+
+    // 1. Omitting `n_test` WITHOUT `--strict` is unconditionally rejected!
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmp,
+          topic: 'T1',
+          round: 1,
+          site: 'core',
+          beatSota: true,
+          metrics: { primary: 0.90, test_ids_sha256: 'abcdef0123456789' },
+        }),
+      /TEST_SAMPLE_COUNT_MISMATCH/
+    );
+
+    // 2. String `"500"` or array `[500]` coercion attempts are rejected!
+    for (const coerced of ['500', [500], 500.5]) {
+      assert.throws(
+        () =>
+          memoryRecordRound({
+            cwd: tmp,
+            topic: 'T1',
+            round: 1,
+            site: 'core',
+            beatSota: true,
+            metrics: { primary: 0.90, n_test: coerced, test_ids_sha256: 'abcdef0123456789' },
+          }),
+        /TEST_SAMPLE_COUNT_MISMATCH/
+      );
+    }
+
+    // 3. Omitting `test_ids_sha256` when `canonicalTestIdsSha256` is locked is rejected!
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmp,
+          topic: 'T1',
+          round: 1,
+          site: 'core',
+          beatSota: true,
+          metrics: { primary: 0.90, n_test: 500 },
+        }),
+      /TEST_IDS_TAMPERED/
+    );
+
+    // 4. Anti-CLI-shadowing: disk `raw/metrics.json` has dropped rows (`n_test: 485`) while CLI passes `n_test: 500` -> rejected!
+    const r01Raw = path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw', 'metrics.json');
+    fs.mkdirSync(path.dirname(r01Raw), { recursive: true });
+    fs.writeFileSync(
+      r01Raw,
+      JSON.stringify({ primary: 0.92, n_test: 485, test_ids_sha256: 'abcdef0123456789' }) + '\n',
+      'utf8'
+    );
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmp,
+          topic: 'T1',
+          round: 1,
+          site: 'core',
+          beatSota: true,
+          metrics: { primary: 0.92, n_test: 500, test_ids_sha256: 'abcdef0123456789' },
+        }),
+      /TEST_SAMPLE_COUNT_MISMATCH/
+    );
+
+    // String `"500"` on disk `raw/metrics.json` also fails `layout-check`
+    fs.writeFileSync(
+      r01Raw,
+      JSON.stringify({ primary: 0.92, n_test: '500', test_ids_sha256: 'abcdef0123456789' }) + '\n',
+      'utf8'
+    );
+    const strLayout = checkWorkspaceLayout({ cwd: tmp });
+    assert.equal(strLayout.ok, false);
+    assert.ok(strLayout.violations.some((v) => v.rule === 'TEST_SAMPLE_COUNT_MISMATCH'));
+    fs.unlinkSync(r01Raw);
+
+    // 5. Corrupt `DATA_MANIFEST.json -> invariants.canonicalTestCount` (string `"500"` or `-1`) fails closed with `CORRUPT_DATA_MANIFEST`!
+    const dmPath = path.join(tmp, 'work', 'data', 'DATA_MANIFEST.json');
+    const origDm = JSON.parse(fs.readFileSync(dmPath, 'utf8'));
+    atomicWriteJson(dmPath, { ...origDm, invariants: { ...origDm.invariants, canonicalTestCount: '500' } });
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmp,
+          topic: 'T1',
+          round: 1,
+          site: 'core',
+          beatSota: true,
+          metrics: { primary: 0.80, n_test: 500, test_ids_sha256: 'abcdef0123456789' },
+        }),
+      /CORRUPT_DATA_MANIFEST/
+    );
+    const corruptLayout = checkWorkspaceLayout({ cwd: tmp });
+    assert.equal(corruptLayout.ok, false);
+    assert.ok(corruptLayout.violations.some((v) => v.rule === 'CORRUPT_DATA_MANIFEST'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T69. [Security · CSO-V12-03 & CSO-V12-06] cleanup-sweep --scope final without --session isolates shared stateRoot locks per workspace, and Stop-Gate CLEANUP_DONE requires resource-state.json', () => {
+  const wsA = makeTmpDir('eureka-t69-wsA-');
+  const wsB = makeTmpDir('eureka-t69-wsB-');
+  const sharedStateRoot = makeTmpDir('eureka-t69-stateroot-');
+  try {
+    initProjectWorkspace({ cwd: wsA, mode: 'greenfield', topic: 'T1' });
+    initProjectWorkspace({ cwd: wsB, mode: 'greenfield', topic: 'T1' });
+
+    // Set locks & session freezes for both wsA and wsB in the shared `PLUGIN_DATA`
+    runCli(LOCK_CLI, ['set', '--id', 'sess-wsA', '--allow', 'work/plan/**', '--cwd', wsA], { PLUGIN_DATA: sharedStateRoot });
+    runCli(LOCK_CLI, ['freeze-session', '--session', 'freeze-wsA', '--dir', path.join(wsA, 'work')], { PLUGIN_DATA: sharedStateRoot });
+    runCli(LOCK_CLI, ['set', '--id', 'sess-wsB', '--allow', 'work/plan/**', '--cwd', wsB], { PLUGIN_DATA: sharedStateRoot });
+    runCli(LOCK_CLI, ['freeze-session', '--session', 'freeze-wsB', '--dir', path.join(wsB, 'work')], { PLUGIN_DATA: sharedStateRoot });
+
+    // Run `cleanup-sweep --scope final` on wsA WITHOUT `--session` and WITHOUT `--all-sessions`
+    const sweepWsA = runCli(
+      STEWARD_CLI,
+      ['cleanup-sweep', '--scope', 'final', '--cwd', wsA, '--json'],
+      {
+        PLUGIN_DATA: sharedStateRoot,
+        EUREKA_MOCK_HARDWARE_JSON: JSON.stringify({
+          logicalCores: 8,
+          cpuBusyPct: 10,
+          totalRamGb: 32,
+          availableRamGb: 20,
+          diskTotalGb: 200,
+          diskFreeGb: 80,
+          gpus: [],
+        }),
+      }
+    );
+    assert.equal(sweepWsA.status, 0, sweepWsA.stderr);
+
+    // wsA's lock & freeze are removed, while wsB's lock & freeze in shared stateRoot remain 100% intact!
+    assert.equal(fs.existsSync(path.join(sharedStateRoot, 'locks', 'sess-wsA.json')), false);
+    assert.equal(fs.existsSync(path.join(sharedStateRoot, 'freeze-sessions', 'freeze-wsA.txt')), false);
+    assert.equal(fs.existsSync(path.join(sharedStateRoot, 'locks', 'sess-wsB.json')), true);
+    assert.equal(fs.existsSync(path.join(sharedStateRoot, 'freeze-sessions', 'freeze-wsB.txt')), true);
+
+    // CSO-V12-06: If `cleanup-report.md` exists in wsB, but `.eureka-research-swarm/resource-state.json` is missing, Stop-Gate blocks `CLEANUP_DONE`!
+    const fakeReport = path.join(wsB, 'work', 'plan', 'schedule', 'cleanup-report.md');
+    fs.mkdirSync(path.dirname(fakeReport), { recursive: true });
+    fs.writeFileSync(fakeReport, '# Fake Handwritten Report\n', 'utf8');
+    const schedSkill = path.join(PLUGIN_DIR, 'skills', `${SLUG}-scheduler`, 'SKILL.md');
+    const schedTxB = writeWorkerTranscript(wsB, '.sched-b.jsonl', 'res-scheduler', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: schedSkill } }] },
+      { type: 'PLANNER_RESPONSE', content: 'SCHEDULE_STATUS: CLEANUP_DONE' },
+    ]);
+    const blockedNoState = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't69-sched-nostate',
+        transcriptPath: schedTxB,
+        cwd: wsB,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: sharedStateRoot }
+    );
+    assert.equal(blockedNoState.decision, 'continue');
+    assert.match(blockedNoState.reason, /resource-state\.json/);
+  } finally {
+    fs.rmSync(wsA, { recursive: true, force: true });
+    fs.rmSync(wsB, { recursive: true, force: true });
+    fs.rmSync(sharedStateRoot, { recursive: true, force: true });
+  }
+});
+
+test('T70. [Security · CSO-V12-04] paper-kit anti-boilerplate gate blocks bold/h4/Setext/compound Intro & Related Work headings and 4-backtick / inline-backtick fence escapes', () => {
+  const tmp = makeTmpDir('eureka-t70-paperkit-hardened-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+    const pkDir = path.join(tmp, 'work', 'deliverables', 'paper-kit');
+    fs.mkdirSync(path.join(pkDir, 'code'), { recursive: true });
+    fs.mkdirSync(path.join(pkDir, 'results'), { recursive: true });
+    fs.writeFileSync(path.join(pkDir, 'code', 'run.py'), 'print(1)\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'results', 'main.csv'), 'a,b\n1,2\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'MANIFEST.md'), '# Manifest\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'refs.bib'), '@article{k24, title={T}, year={2024}}\n', 'utf8');
+    const draftPath = path.join(pkDir, 'method_and_experiments_draft.md');
+
+    const baseBody = [
+      '## 1. 方法描述',
+      '核心形式化定义。',
+      '## 2. 实验设置与核心结论',
+      '- 支撑依据：主表；适用条件：偏斜负载；未决问题：多机扩展。',
+    ].join('\n');
+
+    // 1. Bold/italic/h4/compound/Setext boilerplate section titles MUST all be caught!
+    const adversarialHeadings = [
+      '## **1. Introduction**',
+      '#### 1. Introduction and Motivation',
+      '### __Related Work & Background__',
+      '## 引言与研究动机',
+      '## 相关工作综述',
+      'Introduction\n============',
+      'Related Work\n------------',
+      'Use inline ```code``` span first\n## Related Work',
+    ];
+    for (const snippet of adversarialHeadings) {
+      fs.writeFileSync(draftPath, `${snippet}\n\n${baseBody}\n`, 'utf8');
+      const res = checkHumanDocs({ cwd: tmp, topic: 'T1', requirePaperKit: true });
+      assert.equal(res.ok, false, `Expected adversarial boilerplate snippet to be blocked:\n${snippet}`);
+      assert.ok(res.violations.some((v) => v.rule === 'FORBIDDEN_PAPER_KIT_SECTION'));
+    }
+
+    // 2. A 4-backtick outer fence containing an inner 3-backtick fence and `# Introduction` inside code MUST NOT prematurely close or false-positive,
+    //    while a `## Related Work` AFTER the 4-backtick outer fence closes IS caught!
+    fs.writeFileSync(
+      draftPath,
+      [
+        '````markdown',
+        '```text',
+        '# Introduction inside nested code example',
+        '```',
+        'still inside 4-backtick block: ## Related Work',
+        '````',
+        '',
+        baseBody,
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const validNestedFence = checkHumanDocs({ cwd: tmp, topic: 'T1', requirePaperKit: true });
+    assert.equal(validNestedFence.ok, true, JSON.stringify(validNestedFence.violations));
+
+    // Unclosed 4-backtick fence (only inner 3-backtick present) is caught as `UNCLOSED_CODE_BLOCK`!
+    fs.writeFileSync(
+      draftPath,
+      ['````markdown', 'inner line', '```', baseBody].join('\n') + '\n',
+      'utf8'
+    );
+    const unclosedFourTick = checkHumanDocs({ cwd: tmp, topic: 'T1', requirePaperKit: true });
+    assert.equal(unclosedFourTick.ok, false);
+    assert.ok(unclosedFourTick.violations.some((v) => v.rule === 'UNCLOSED_CODE_BLOCK'));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
