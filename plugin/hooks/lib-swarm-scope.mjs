@@ -652,19 +652,17 @@ function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slu
     }
   }
 
-  // (b) `baselineLocked === true`: freeze referee (`evaluator/`, `loader/`), `data/{raw,splits}`, and locked `baselines/<slug>`
+  // (b) `baselineLocked === true`: freeze referee (`evaluator/`, `loader/`), entire `work/data/**`, and locked `baselines/<slug>`
   if (project.baselineLocked === true) {
     const refereeGlobs = [
       'work/framework/evaluator/**',
       'work/framework/loader/**',
-      'work/data/raw/**',
-      'work/data/splits/**',
-      'work/data/DATA_MANIFEST.json',
+      'work/data/**',
     ];
     if (refereeGlobs.some((g) => globToRegExp(g, baseDir).test(normFile))) {
       return {
         allowed: false,
-        reason: `[${slug}-lock] Baseline & Referee Lock Guard: "${filePath}" is read-only after R0 baseline calibration (evaluator, loader, and data splits cannot be modified).`,
+        reason: `[${slug}-lock] Baseline & Referee Lock Guard: "${filePath}" is read-only after R0 baseline calibration (evaluator, loader, and work/data/** cannot be modified).`,
       };
     }
 

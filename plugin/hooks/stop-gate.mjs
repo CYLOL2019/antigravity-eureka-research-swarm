@@ -304,8 +304,18 @@ export const ROLE_CONTRACTS = {
             detail: 'claimed SYNTHESIS_STATUS ready, but no non-empty deliverable exists under "work/deliverables/" or "work/drafts/" on disk',
           };
         }
-        const purity = verifyProjectDocPurityIfActive(ctx);
-        if (!purity.ok) return purity;
+        const projState = readProjectConfig(ctx.cwd, ctx.slug);
+        if (projState.exists && projState.corrupt) {
+          return { ok: false, detail: projState.reason };
+        }
+        const docRes = checkHumanDocs({ cwd: ctx.cwd, requireTopicDoc: false, checkDeliverables: true });
+        if (!docRes.ok) {
+          const first = docRes.violations[0];
+          return {
+            ok: false,
+            detail: `human report purity check failed (${first.rule}): ${first.detail}`,
+          };
+        }
       }
       return { ok: true };
     },
@@ -362,14 +372,27 @@ export const ROLE_CONTRACTS = {
 
   scheduler: {
     check: (text, ctx) => {
-      const m = /SCHEDULE_STATUS:\s*(APPROVED|QUEUED|CACHE_HIT|BUDGET_EXHAUSTED|BLOCKED)/i.exec(text);
+      const m = /SCHEDULE_STATUS:\s*(APPROVED|QUEUED|CACHE_HIT|BUDGET_EXHAUSTED|CLEANUP_DONE|BLOCKED)/i.exec(text);
       if (!m) {
         return {
           ok: false,
-          detail: 'missing "SCHEDULE_STATUS: APPROVED|QUEUED|CACHE_HIT|BUDGET_EXHAUSTED|BLOCKED"',
+          detail: 'missing "SCHEDULE_STATUS: APPROVED|QUEUED|CACHE_HIT|BUDGET_EXHAUSTED|CLEANUP_DONE|BLOCKED"',
         };
       }
-      if (m[1].toUpperCase() === 'BLOCKED') return { ok: true };
+      const status = m[1].toUpperCase();
+      if (status === 'BLOCKED') return { ok: true };
+      if (status === 'CLEANUP_DONE') {
+        if (ctx.hasExplicitCwd) {
+          const reportFile = path.join(ctx.cwd, 'work', 'plan', 'schedule', 'cleanup-report.md');
+          if (!hasNonEmptyFile(reportFile)) {
+            return {
+              ok: false,
+              detail: 'declared SCHEDULE_STATUS: CLEANUP_DONE, but non-empty "work/plan/schedule/cleanup-report.md" does not exist on disk',
+            };
+          }
+        }
+        return { ok: true };
+      }
       if (ctx.hasExplicitCwd && !fs.existsSync(path.join(ctx.cwd, `.${ctx.slug}`, 'budget.json'))) {
         return {
           ok: false,
@@ -379,7 +402,7 @@ export const ROLE_CONTRACTS = {
       return { ok: true };
     },
     missingReason: (skillName, detail) =>
-      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, ensure budget.json exists via research-ledger-cli.mjs and include "SCHEDULE_STATUS: APPROVED|QUEUED|CACHE_HIT|BUDGET_EXHAUSTED".'}`,
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, ensure budget.json (or cleanup-report.md for CLEANUP_DONE) exists on disk and include "SCHEDULE_STATUS: APPROVED|QUEUED|CACHE_HIT|BUDGET_EXHAUSTED|CLEANUP_DONE".'}`,
   },
 
   arch: {

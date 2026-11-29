@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -38,6 +38,18 @@ import {
   summarizeLedger,
 } from '../plugin/hooks/research-ledger-cli.mjs';
 import { evaluateStopContract } from '../plugin/hooks/stop-gate.mjs';
+import {
+  allocateResources,
+  assertDeletableArtifactTarget,
+  computeWorkspaceHash,
+  probeHardware,
+  readResourceState,
+  registerManagedPid,
+  releaseResource,
+  runCleanupSweep,
+  runGarbageCollection,
+  workspaceTmpDirPath,
+} from '../plugin/hooks/resource-steward-cli.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const PLUGIN_DIR = path.join(REPO_ROOT, 'plugin');
@@ -47,6 +59,7 @@ const STOP_HOOK = path.join(PLUGIN_DIR, 'hooks', 'stop-gate.mjs');
 const FORGE_CLI = path.join(PLUGIN_DIR, 'hooks', 'forge-agent-cli.mjs');
 const LEDGER_CLI = path.join(PLUGIN_DIR, 'hooks', 'research-ledger-cli.mjs');
 const LOCK_CLI = path.join(PLUGIN_DIR, 'hooks', 'swarm-lock-cli.mjs');
+const STEWARD_CLI = path.join(PLUGIN_DIR, 'hooks', 'resource-steward-cli.mjs');
 
 function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -3710,6 +3723,1117 @@ test('T53. [Security · CSO-05] Dynamic ext-* 4-quadrant kernel blacklist, forge
       assert.equal(blocked.decision, 'continue', `Expected Stop-Gate purity block for ${cid}`);
       assert.match(blocked.reason, /human report purity check failed/);
     }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T54. [v1.2 Resource Steward] Real & mocked hardware probe + all 6 scheduling decisions (4-GPU external light load MULTI_GPU_SHARDED, MULTI_GPU_DDP, latency-bench WAIT_CPU_RAM, soft VRAM leases)', () => {
+  const tmp = makeTmpDir('eureka-t54-steward-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+
+    // 0. Real runtime `probe` succeeds without throwing on any OS/GPU/CPU machine and persists hardwareSummary
+    const realProbeCli = runCli(STEWARD_CLI, ['probe', '--sample-ms', '40', '--cwd', tmp, '--json']);
+    assert.equal(realProbeCli.status, 0, realProbeCli.stderr);
+    const realProbe = JSON.parse(realProbeCli.stdout);
+    assert.equal(realProbe.ok, true);
+    assert.ok(realProbe.hardwareSummary.logicalCores >= 1);
+    assert.ok(realProbe.hardwareSummary.diskTotalGb > 0);
+    assert.equal(fs.existsSync(path.join(tmp, `.${SLUG}`, 'resource-state.json')), true);
+
+    // 1. CPU_ONLY_APPROVED when machine has 0 GPUs -> reserves >=2 cores
+    const cpuOnly = allocateResources({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      mockHardware: {
+        logicalCores: 16,
+        effectiveCores: 16,
+        cpuBusyPct: 10,
+        totalRamGb: 64,
+        availableRamGb: 48,
+        diskTotalGb: 500,
+        diskFreeGb: 120,
+        gpus: [],
+      },
+    });
+    assert.equal(cpuOnly.decision, 'CPU_ONLY_APPROVED');
+    assert.equal(cpuOnly.scheduleStatus, 'APPROVED');
+    assert.equal(cpuOnly.env.CUDA_VISIBLE_DEVICES, '');
+    assert.ok(Number(cpuOnly.env.OMP_NUM_THREADS) <= 14 && Number(cpuOnly.env.OMP_NUM_THREADS) >= 1);
+
+    // 2. WAIT_CPU_RAM: `latency-bench` queues at 42% CPU busy (>= 35% noise threshold), whereas `general` approves at 42% and queues at >= 88%!
+    const benchWait = allocateResources({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      workloadType: 'latency-bench',
+      mockHardware: {
+        logicalCores: 32,
+        cpuBusyPct: 42,
+        totalRamGb: 128,
+        availableRamGb: 96,
+        diskTotalGb: 500,
+        diskFreeGb: 200,
+        gpus: [],
+      },
+    });
+    assert.equal(benchWait.decision, 'WAIT_CPU_RAM');
+    assert.equal(benchWait.scheduleStatus, 'QUEUED');
+
+    const generalBusyWait = allocateResources({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      workloadType: 'general',
+      minRamGb: 16,
+      mockHardware: {
+        logicalCores: 32,
+        cpuBusyPct: 91,
+        totalRamGb: 128,
+        availableRamGb: 64,
+        diskTotalGb: 500,
+        diskFreeGb: 200,
+        gpus: [],
+      },
+    });
+    assert.equal(generalBusyWait.decision, 'WAIT_CPU_RAM');
+
+    // 3. WAIT_GPU: GPUs exist, but none meet `minVramGb`
+    const gpuWait = allocateResources({
+      cwd: tmp,
+      topic: 'T1',
+      round: 2,
+      minVramGb: 16,
+      mockHardware: {
+        logicalCores: 32,
+        cpuBusyPct: 20,
+        totalRamGb: 128,
+        availableRamGb: 80,
+        diskTotalGb: 500,
+        diskFreeGb: 200,
+        gpus: [
+          { index: 0, name: 'RTX 4090', totalMb: 24576, freeMb: 6000, utilPct: 92 },
+          { index: 1, name: 'RTX 4090', totalMb: 24576, freeMb: 8192, utilPct: 75 },
+        ],
+      },
+    });
+    assert.equal(gpuWait.decision, 'WAIT_GPU');
+    assert.equal(gpuWait.scheduleStatus, 'QUEUED');
+
+    // 4. MULTI_GPU_SHARDED via CLI `EUREKA_MOCK_HARDWARE_JSON`:
+    //    All 4 GPUs have light external occupancy (2~5 GB used, 8~22% util), yet all 4 still have >= 12 GB free!
+    //    Requesting `--shards 3 --min-vram-gb 12` allocates 3 cards simultaneously with distinct CUDA_VISIBLE_DEVICES & free ports!
+    const fourGpuLightLoadMock = JSON.stringify({
+      logicalCores: 64,
+      cpuBusyPct: 18,
+      totalRamGb: 256,
+      availableRamGb: 180,
+      diskTotalGb: 1000,
+      diskFreeGb: 250,
+      gpus: [
+        { index: 0, name: 'A100-40GB', totalMb: 40960, freeMb: 35000, utilPct: 18 },
+        { index: 1, name: 'A100-40GB', totalMb: 40960, freeMb: 38200, utilPct: 8 },
+        { index: 2, name: 'A100-40GB', totalMb: 40960, freeMb: 36500, utilPct: 12 },
+        { index: 3, name: 'A100-40GB', totalMb: 40960, freeMb: 33000, utilPct: 22 },
+      ],
+    });
+    const shardCli = runCli(
+      STEWARD_CLI,
+      ['allocate', '--topic', 'T1', '--round', '10', '--shards', '3', '--min-vram-gb', '12', '--cwd', tmp, '--json'],
+      { EUREKA_MOCK_HARDWARE_JSON: fourGpuLightLoadMock }
+    );
+    assert.equal(shardCli.status, 0, shardCli.stderr);
+    const shardRes = JSON.parse(shardCli.stdout);
+    assert.equal(shardRes.decision, 'MULTI_GPU_SHARDED');
+    assert.equal(shardRes.allocatedShards, 3);
+    assert.deepEqual(shardRes.gpuIndices, [1, 2, 0]);
+    const uniqueShardCudas = new Set(shardRes.shardPlans.map((s) => s.env.CUDA_VISIBLE_DEVICES));
+    const uniqueShardPorts = new Set(shardRes.shardPlans.map((s) => s.masterPort));
+    assert.equal(uniqueShardCudas.size, 3);
+    assert.equal(uniqueShardPorts.size, 3);
+    assert.equal(uniqueShardPorts.has(29500), false);
+
+    // Release the sharded lease so we can test DDP & SINGLE_GPU_PINNED soft-lease stacking cleanly
+    releaseResource({ cwd: tmp, leaseId: shardRes.leaseId });
+
+    // 5. MULTI_GPU_DDP: single heavy run with `--ddp-capable true` across 4 eligible GPUs
+    const ddpCli = runCli(
+      STEWARD_CLI,
+      ['allocate', '--topic', 'T1', '--round', '4', '--ddp-capable', 'true', '--min-vram-gb', '16', '--cwd', tmp, '--json'],
+      { EUREKA_MOCK_HARDWARE_JSON: fourGpuLightLoadMock }
+    );
+    assert.equal(ddpCli.status, 0, ddpCli.stderr);
+    const ddpRes = JSON.parse(ddpCli.stdout);
+    assert.equal(ddpRes.decision, 'MULTI_GPU_DDP');
+    assert.equal(ddpRes.nprocPerNode, 4);
+    assert.equal(ddpRes.env.CUDA_VISIBLE_DEVICES.split(',').length, 4);
+    assert.ok(ddpRes.masterPort > 0 && ddpRes.masterPort !== 29500);
+    releaseResource({ cwd: tmp, leaseId: ddpRes.leaseId });
+
+    // 6. SINGLE_GPU_PINNED + 120s Soft Lease Anti-Collision:
+    //    2 GPUs with 20 GB free each; two back-to-back 14 GB allocations bind GPU 1 first, then GPU 0 (never double-booking GPU 1!)
+    const twoGpuMock = {
+      logicalCores: 32,
+      cpuBusyPct: 15,
+      totalRamGb: 128,
+      availableRamGb: 90,
+      diskTotalGb: 500,
+      diskFreeGb: 120,
+      gpus: [
+        { index: 0, name: 'RTX 4090', totalMb: 24576, freeMb: 20000, utilPct: 10 },
+        { index: 1, name: 'RTX 4090', totalMb: 24576, freeMb: 21500, utilPct: 5 },
+      ],
+    };
+    const pin1 = allocateResources({ cwd: tmp, topic: 'T1', round: 5, minVramGb: 14, mockHardware: twoGpuMock });
+    const pin2 = allocateResources({ cwd: tmp, topic: 'T1', round: 6, minVramGb: 14, mockHardware: twoGpuMock });
+    assert.equal(pin1.decision, 'SINGLE_GPU_PINNED');
+    assert.equal(pin2.decision, 'SINGLE_GPU_PINNED');
+    assert.equal(pin1.gpuIndex, 1);
+    assert.equal(pin2.gpuIndex, 0);
+    assert.notEqual(pin1.masterPort, pin2.masterPort);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T55. [v1.2 Progressive 3-Tier GC] Low-disk auto-GC reclaims Tier 1->2->3 while pinning champion weights, champion.dataParent processed-data, and active runs', () => {
+  const tmp = makeTmpDir('eureka-t55-gc-');
+  const wsTmp = workspaceTmpDirPath(tmp);
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', roundsPerTopic: 10 });
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', primary: 0.72 }],
+    });
+
+    // R01: dead-end round (`deadEndBlacklist`)
+    memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      parent: 'R0',
+      site: 'bad-branch',
+      beatSota: false,
+      metrics: { primary: 0.61 },
+      deadEnd: 'Gradient explosion on outlier bucket',
+    });
+    // R02: data-pipeline innovation round (will become `dataParent` of R04 champion!)
+    memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 2,
+      parent: 'R0',
+      site: 'data-cleaning',
+      modality: 'data-pipeline',
+      beatSota: true,
+      metrics: { primary: 0.75 },
+      summary: 'OOF noise pruning on train split',
+    });
+    // R03: non-champion historical round
+    memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 3,
+      parent: 'r02',
+      dataParent: 'R0',
+      site: 'alt-head',
+      beatSota: false,
+      metrics: { primary: 0.70 },
+    });
+    // R04: current `champion` inheriting R02's data pipeline (`dataParent: "r02"`)!
+    const r4 = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 4,
+      parent: 'r02',
+      dataParent: 'r02',
+      site: 'core-kernel',
+      modality: 'code-plugin',
+      beatSota: true,
+      metrics: { primary: 0.81 },
+      summary: 'Champion model on top of R02 cleaned train data',
+    });
+    assert.equal(r4.champion.roundId, 'r04');
+    assert.equal(r4.champion.dataParent, 'r02');
+
+    // Mark R05 as an active in-flight run in budget.json
+    const smokeR5 = 'work/experiments/T1/r05/raw/smoke.json';
+    fs.mkdirSync(path.join(tmp, 'work', 'experiments', 'T1', 'r05', 'raw'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, smokeR5), '{"ok":true}\n', 'utf8');
+    recordSmokeGate({ cwd: tmp, round: 5, route: 'main', passed: true, artifact: smokeR5 });
+    approveSchedule({ cwd: tmp, round: 5, route: 'main' });
+
+    // Populate Tier 1 / Tier 2 / Tier 3 artifacts + protected assets
+    fs.mkdirSync(wsTmp, { recursive: true });
+    fs.writeFileSync(path.join(wsTmp, 'unpack.tmp'), Buffer.alloc(4096, 1));
+
+    const writeDummy = (rel, sizeBytes = 4096) => {
+      const abs = path.join(tmp, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, Buffer.alloc(sizeBytes, 7));
+      return abs;
+    };
+
+    // Tier 1 targets
+    const r01Sandbox = writeDummy('work/experiments/T1/r01/artifacts/sandbox/build.o', 1024 * 512);
+    const r04StepCkpt = writeDummy('work/experiments/T1/r04/artifacts/checkpoint-step-200.pt', 1024 * 512);
+    // Tier 2 targets (dead-end r01 weight + non-champion r02/r03 weights)
+    const r01DeadWeight = writeDummy('work/experiments/T1/r01/artifacts/weights/dead.safetensors');
+    const r02OldWeight = writeDummy('work/experiments/T1/r02/artifacts/model.pt');
+    const r03OldWeight = writeDummy('work/experiments/T1/r03/artifacts/model.pt');
+    // Tier 3 targets (r01 & r03 processed-data, while r02 processed-data is PINNED via champion.dataParent!)
+    const r01Proc = writeDummy('work/experiments/T1/r01/artifacts/processed-data/shard.arrow');
+    const r03Proc = writeDummy('work/experiments/T1/r03/artifacts/processed-data/shard.arrow');
+    // Protected targets (MUST NOT BE DELETED!)
+    const r04ChampWeight = writeDummy('work/experiments/T1/r04/artifacts/model_best.safetensors');
+    const r02PinnedProc = writeDummy('work/experiments/T1/r02/artifacts/processed-data/clean_train.parquet');
+    const r05InFlightWeight = writeDummy('work/experiments/T1/r05/artifacts/in_flight.pt');
+    const r04RawMetrics = writeDummy('work/experiments/T1/r04/raw/metrics.json', 128);
+
+    // Register R03 in cache-index.json to verify `artifactsEvictedAt` sync
+    recordCacheSuccess({
+      cwd: tmp,
+      fingerprint: 'sha256:r03cachefp',
+      artifactDir: 'work/experiments/T1/r03/artifacts',
+      metrics: { primary: 0.70 },
+      round: 3,
+    });
+
+    // 1. Progressive stop test: Tier 1 alone (~1 MB) crosses `targetFreeGb` (from 0.0005 GB to > 0.001 GB) -> Tier 2 & 3 untouched!
+    const tier1Only = runGarbageCollection({
+      cwd: tmp,
+      targetFreeGb: 0.001,
+      maxTier: 3,
+      mockHardware: { diskTotalGb: 100, diskFreeGb: 0.0005, gpus: [] },
+    });
+    assert.deepEqual(tier1Only.tiersExecuted, [1]);
+    assert.equal(fs.existsSync(r01Sandbox), false);
+    assert.equal(fs.existsSync(r04StepCkpt), false);
+    assert.equal(fs.existsSync(r01DeadWeight), true, 'Tier 2 must not run when Tier 1 satisfied targetFreeGb');
+
+    // 2. Low-disk `allocate` (`diskFreeGb: 6 < minDiskGb: 15`) triggers full Tier 1->2->3 auto-GC!
+    const allocLowDisk = allocateResources({
+      cwd: tmp,
+      topic: 'T1',
+      round: 6,
+      minDiskGb: 15,
+      autoGc: true,
+      mockHardware: {
+        logicalCores: 16,
+        cpuBusyPct: 10,
+        totalRamGb: 64,
+        availableRamGb: 40,
+        diskTotalGb: 200,
+        diskFreeGb: 6,
+        gpus: [{ index: 0, name: 'A100', totalMb: 40960, freeMb: 36000, utilPct: 5 }],
+      },
+    });
+    assert.equal(allocLowDisk.autoGcTriggered, true);
+    assert.deepEqual(allocLowDisk.autoGc.tiersExecuted, [1, 2, 3]);
+    assert.equal(allocLowDisk.decision, 'SINGLE_GPU_PINNED');
+
+    // Eliminated Tier 2 & Tier 3 files are gone
+    assert.equal(fs.existsSync(r01DeadWeight), false);
+    assert.equal(fs.existsSync(r02OldWeight), false);
+    assert.equal(fs.existsSync(r03OldWeight), false);
+    assert.equal(fs.existsSync(r01Proc), false);
+    assert.equal(fs.existsSync(r03Proc), false);
+
+    // Protected champion weight, champion.dataParent processed-data, active R05, and raw metrics are 100% intact!
+    assert.equal(fs.existsSync(r04ChampWeight), true);
+    assert.equal(fs.existsSync(r02PinnedProc), true);
+    assert.equal(fs.existsSync(r05InFlightWeight), true);
+    assert.equal(fs.existsSync(r04RawMetrics), true);
+
+    // Verify cache-index.json marked `artifactsEvictedAt` for R03
+    const cacheAfter = JSON.parse(fs.readFileSync(path.join(tmp, `.${SLUG}`, 'cache-index.json'), 'utf8'));
+    assert.ok(cacheAfter.entries['sha256:r03cachefp'].artifactsEvictedAt);
+  } finally {
+    fs.rmSync(wsTmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T56. [v1.2 Security · 7-Guard Deletion Whitelist & Dual-Plane Scope] Blocks symlinks/junctions & protected zones while keeping @res-scheduler kernel write-lock strict', () => {
+  const tmp = makeTmpDir('eureka-t56-7guards-');
+  const outsideDir = makeTmpDir('eureka-t56-outside-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    fs.mkdirSync(path.join(tmp, 'user_dataset'), { recursive: true });
+    const mountedFile = path.join(tmp, 'user_dataset', 'precious.csv');
+    fs.writeFileSync(mountedFile, 'id,val\n1,42\n', 'utf8');
+
+    initProjectWorkspace({ cwd: tmp, csDomain: 'ai-ml', topic: 'T1' });
+
+    const outsideSecret = path.join(outsideDir, 'outside-secret.txt');
+    fs.writeFileSync(outsideSecret, 'DO_NOT_DELETE\n', 'utf8');
+
+    // Create an NTFS junction / directory symlink inside `artifacts/` pointing to `outsideDir`
+    const r01ArtDir = path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'artifacts');
+    fs.mkdirSync(r01ArtDir, { recursive: true });
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const sneakyLink = path.join(r01ArtDir, 'processed-data');
+    fs.symlinkSync(outsideDir, sneakyLink, dirLinkType);
+
+    // 1. Direct `assertDeletableArtifactTarget` rejects all 7 protected zones + symlink/junction
+    for (const [badPath, expectedCodeRe] of [
+      [sneakyLink, /SYMLINK_FORBIDDEN_IN_GC/],
+      [outsideSecret, /NEVER_TOUCH_OUTSIDE_WORKSPACE/],
+      [mountedFile, /NEVER_TOUCH_MOUNTED_READONLY/],
+      [path.join(tmp, 'work', 'data', 'DATA_MANIFEST.json'), /NEVER_TOUCH_CORE_BASE/],
+      [path.join(tmp, 'work', 'framework', 'loader', 'base_pipeline.py'), /NEVER_TOUCH_CORE_BASE/],
+      [path.join(tmp, 'work', 'topics', 'T1', 'TOPIC.md'), /NEVER_TOUCH_METHODS_OR_TOPICS/],
+      [path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw', 'metrics.json'), /NEVER_TOUCH_IMMUTABLE_EVIDENCE/],
+      [path.join(tmp, 'work', 'deliverables', 'paper-kit', 'MANIFEST.md'), /NEVER_TOUCH_IMMUTABLE_EVIDENCE/],
+      [path.join(tmp, `.${SLUG}`, 'project.json'), /NEVER_TOUCH_CONTROL_PLANE/],
+    ]) {
+      assert.throws(() => assertDeletableArtifactTarget(badPath, { cwd: tmp }), expectedCodeRe);
+    }
+
+    // 2. Running `gc` skips the junction inside `artifacts/` without penetrating or deleting `outsideSecret`!
+    const gcRes = runGarbageCollection({ cwd: tmp, maxTier: 3 });
+    assert.ok(gcRes.blockedCount >= 1);
+    assert.equal(fs.existsSync(outsideSecret), true);
+    assert.equal(fs.readFileSync(mountedFile, 'utf8'), 'id,val\n1,42\n');
+
+    // 3. Dual-plane verification: `@res-scheduler` CAN write `resource-state.json` & `work/plan/schedule/cleanup-report.md`,
+    //    but is STILL blocked by Hard Kernel Invariants from `write_file` under `work/experiments/**`!
+    const schedTx = writeWorkerTranscript(tmp, '.sched.jsonl', 'res-scheduler');
+    const allowResState = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't56-sched',
+        transcriptPath: schedTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(tmp, `.${SLUG}`, 'resource-state.json') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(allowResState.decision, 'allow');
+
+    const denyExpWrite = runHook(
+      PRE_TOOL_HOOK,
+      {
+        conversationId: 't56-sched',
+        transcriptPath: schedTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'hack.txt') } },
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(denyExpWrite.decision, 'deny');
+    assert.match(denyExpWrite.reason, /Zero-Trust Planner\/Lead Guard/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('T57. [v1.2 Cleanup Sweep & Managed PIDs] run-managed injects workspace hash, cleanup-sweep kills managed PID with 0 external false-kills, preserves paper-kit & champion, and satisfies Stop-Gate CLEANUP_DONE', () => {
+  const tmp = makeTmpDir('eureka-t57-cleanup-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  let managedProc = null;
+  let externalProc = null;
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', roundsPerTopic: 10 });
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', primary: 0.72 }],
+    });
+    memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      parent: 'R0',
+      site: 'core',
+      beatSota: true,
+      metrics: { primary: 0.80 },
+    });
+
+    // 1. Verify `run-managed` CLI injects EUREKA_SWARM_WORKSPACE_HASH and records EXITED process
+    const expectedHash = computeWorkspaceHash(tmp);
+    const envOutFile = path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'artifacts', 'env-probe.txt');
+    fs.mkdirSync(path.dirname(envOutFile), { recursive: true });
+    const managedCli = runCli(STEWARD_CLI, [
+      'run-managed',
+      '--topic',
+      'T1',
+      '--round',
+      'r01',
+      '--cwd',
+      tmp,
+      '--',
+      process.execPath,
+      '-e',
+      `require('node:fs').writeFileSync(${JSON.stringify(envOutFile)}, process.env.EUREKA_SWARM_WORKSPACE_HASH || '')`,
+    ]);
+    assert.equal(managedCli.status, 0, managedCli.stderr);
+    assert.equal(fs.readFileSync(envOutFile, 'utf8'), expectedHash);
+
+    // 2. Spawn a live workspace-managed background child AND an unrelated external user process
+    const managedScriptPath = path.join(tmp, 'work', 'framework', 'managed_sleeper.mjs');
+    fs.writeFileSync(managedScriptPath, 'setInterval(() => {}, 10000);\n', 'utf8');
+    managedProc = spawn(process.execPath, [managedScriptPath], {
+      cwd: tmp,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    registerManagedPid({
+      cwd: tmp,
+      pid: managedProc.pid,
+      topic: 'T1',
+      round: 'r01',
+      cmd: process.execPath,
+      args: [managedScriptPath],
+      ports: [29511],
+    });
+
+    externalProc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], {
+      cwd: os.tmpdir(),
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    // Simulate a recycled/stale PID entry pointing to the external process -> MUST NOT BE KILLED!
+    const stateFile = path.join(tmp, `.${SLUG}`, 'resource-state.json');
+    const st = readResourceState(tmp);
+    st.pidRegistry[String(externalProc.pid)] = {
+      pid: externalProc.pid,
+      workspaceHash: '0000deadbeef',
+      cwd: os.tmpdir(),
+      topicId: 'T1',
+      roundId: 'r01',
+      cmd: 'python',
+      args: ['unrelated_external_job.py'],
+      status: 'RUNNING',
+      startedAt: new Date().toISOString(),
+    };
+    atomicWriteJson(stateFile, st);
+
+    // Seed champion weight (`r01`), non-champion (`r02`) artifacts, `paper-kit/`, and a session lock
+    const champWeight = path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'artifacts', 'model_best.safetensors');
+    const champProcData = path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'artifacts', 'processed-data', 'cache.bin');
+    const nonChampWeight = path.join(tmp, 'work', 'experiments', 'T1', 'r02', 'artifacts', 'old_model.pt');
+    fs.mkdirSync(path.dirname(champProcData), { recursive: true });
+    fs.mkdirSync(path.dirname(nonChampWeight), { recursive: true });
+    fs.writeFileSync(champWeight, 'CHAMPION_WEIGHTS', 'utf8');
+    fs.writeFileSync(champProcData, 'INTERMEDIATE_PROCESSED_CACHE', 'utf8');
+    fs.writeFileSync(nonChampWeight, 'ELIMINATED_WEIGHTS', 'utf8');
+
+    const pkRoot = path.join(tmp, 'work', 'deliverables', 'paper-kit');
+    fs.mkdirSync(path.join(pkRoot, 'code'), { recursive: true });
+    fs.mkdirSync(path.join(pkRoot, 'results'), { recursive: true });
+    fs.writeFileSync(path.join(pkRoot, 'code', 'reproduce.sh'), '#!/usr/bin/env bash\n', 'utf8');
+    fs.writeFileSync(path.join(pkRoot, 'results', 'main_comparison.csv'), 'method,score\nours,0.80\n', 'utf8');
+    fs.writeFileSync(path.join(pkRoot, 'method_and_experiments_draft.md'), '## 1. 方法描述\nx\n## 2. 实验与结论\n支撑依据、适用条件、未决问题。\n', 'utf8');
+    fs.writeFileSync(path.join(pkRoot, 'MANIFEST.md'), '# Manifest\n', 'utf8');
+
+    runCli(LOCK_CLI, ['set', '--id', 'sess-sweep-1', '--allow', 'work/plan/**', '--cwd', tmp], { PLUGIN_DATA: stateDir });
+
+    // 3. Before cleanup-sweep, scheduler claiming `SCHEDULE_STATUS: CLEANUP_DONE` without `cleanup-report.md` is blocked by Stop-Gate!
+    const schedSkill = path.join(PLUGIN_DIR, 'skills', `${SLUG}-scheduler`, 'SKILL.md');
+    const schedTx = writeWorkerTranscript(tmp, '.sched-clean.jsonl', 'res-scheduler', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: schedSkill } }] },
+      { type: 'PLANNER_RESPONSE', content: 'SCHEDULE_STATUS: CLEANUP_DONE' },
+    ]);
+    const hallucStop = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't57-sched-halluc',
+        transcriptPath: schedTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(hallucStop.decision, 'continue');
+    assert.match(hallucStop.reason, /cleanup-report\.md/);
+
+    // 4. Execute `cleanup-sweep --scope final` via CLI
+    const sweepCli = runCli(
+      STEWARD_CLI,
+      ['cleanup-sweep', '--scope', 'final', '--session', 'sess-sweep-1', '--cwd', tmp, '--json'],
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(sweepCli.status, 0, sweepCli.stderr);
+    const sweepRes = JSON.parse(sweepCli.stdout);
+    assert.equal(sweepRes.scheduleStatus, 'CLEANUP_DONE');
+    assert.ok(sweepRes.terminatedPids.includes(managedProc.pid));
+    assert.ok(sweepRes.skippedExternalPids.includes(externalProc.pid));
+    assert.ok(sweepRes.reportLineCount <= 42);
+
+    // External process is STILL alive (100% zero false-kill!)
+    let externalStillAlive = false;
+    try {
+      process.kill(externalProc.pid, 0);
+      externalStillAlive = true;
+    } catch {
+      externalStillAlive = false;
+    }
+    assert.equal(externalStillAlive, true, 'External non-workspace process MUST NOT be killed by cleanup-sweep');
+
+    // Champion weights & paper-kit preserved; intermediate processed-data & non-champion weights swept!
+    assert.equal(fs.existsSync(champWeight), true);
+    assert.equal(fs.existsSync(path.join(pkRoot, 'code', 'reproduce.sh')), true);
+    assert.equal(fs.existsSync(champProcData), false);
+    assert.equal(fs.existsSync(nonChampWeight), false);
+    assert.equal(fs.existsSync(path.join(tmp, 'work', 'plan', 'schedule', 'cleanup-report.md')), true);
+
+    // Stop-Gate now passes `SCHEDULE_STATUS: CLEANUP_DONE`!
+    const validStop = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't57-sched-valid',
+        transcriptPath: schedTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.deepEqual(validStop, {});
+  } finally {
+    for (const proc of [managedProc, externalProc]) {
+      if (proc && proc.pid) {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T58. [v1.2 R0 Data Profiling & Full Data Lock] project-init scaffolds <=80-line DATA_PROFILE.md & invariants, layout-check catches missing/overlong/leakage, and lock-baselines freezes entire work/data/**', () => {
+  const tmp = makeTmpDir('eureka-t58-dataprofile-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', csDomain: 'ai-ml', topic: 'T1' });
+
+    const dpPath = path.join(tmp, 'work', 'data', 'DATA_PROFILE.md');
+    const dmPath = path.join(tmp, 'work', 'data', 'DATA_MANIFEST.json');
+    assert.equal(fs.existsSync(dpPath), true);
+    const initialDpLines = fs.readFileSync(dpPath, 'utf8').trimEnd().split(/\r?\n/).length;
+    assert.ok(initialDpLines <= 80);
+
+    const initialDm = JSON.parse(fs.readFileSync(dmPath, 'utf8'));
+    assert.deepEqual(initialDm.invariants.canonicalTestCount, null);
+    assert.deepEqual(initialDm.invariants.canonicalTestIdsSha256, null);
+    assert.equal(checkWorkspaceLayout({ cwd: tmp }).ok, true);
+
+    // 1. Deleting `DATA_PROFILE.md` triggers `MISSING_DATA_PROFILE` in `layout-check`
+    const backupDp = fs.readFileSync(dpPath, 'utf8');
+    fs.unlinkSync(dpPath);
+    const missingCheck = checkWorkspaceLayout({ cwd: tmp });
+    assert.equal(missingCheck.ok, false);
+    assert.ok(missingCheck.violations.some((v) => v.rule === 'MISSING_DATA_PROFILE'));
+
+    // 2. Over-length `DATA_PROFILE.md` (>80 lines) + `BATCH_STAT_LEAKAGE_DETECTED` in `raw/smoke.json` caught by `layout-check`
+    fs.writeFileSync(dpPath, Array.from({ length: 84 }, (_, i) => `Line ${i + 1}: profile stat`).join('\n') + '\n', 'utf8');
+    const leakSmoke = path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw', 'smoke.json');
+    fs.mkdirSync(path.dirname(leakSmoke), { recursive: true });
+    fs.writeFileSync(leakSmoke, '{"ok":false,"error":"BATCH_STAT_LEAKAGE_DETECTED"}\n', 'utf8');
+
+    const badProfileAndLeak = checkWorkspaceLayout({ cwd: tmp });
+    assert.equal(badProfileAndLeak.ok, false);
+    assert.ok(badProfileAndLeak.violations.some((v) => v.rule === 'MAX_LINES_EXCEEDED' && v.path === 'work/data/DATA_PROFILE.md'));
+    assert.ok(badProfileAndLeak.violations.some((v) => v.rule === 'BATCH_STAT_LEAKAGE_DETECTED'));
+
+    // Restore clean `DATA_PROFILE.md` and remove smoke leakage log
+    fs.writeFileSync(dpPath, backupDp, 'utf8');
+    fs.unlinkSync(leakSmoke);
+    assert.equal(checkWorkspaceLayout({ cwd: tmp }).ok, true);
+
+    // 3. `memory lock-baselines` with `--canonical-test-count` & `--canonical-test-ids-sha256` locks ALL of `work/data/**`
+    const lockCli = runCli(LEDGER_CLI, [
+      'memory',
+      'lock-baselines',
+      '--topic',
+      'T1',
+      '--canonical-test-count',
+      '500',
+      '--canonical-test-ids-sha256',
+      'aabbccdd11223344',
+      '--baselines',
+      JSON.stringify([{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', primary: 0.74 }]),
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(lockCli.status, 0, lockCli.stderr);
+    const lockedDm = JSON.parse(fs.readFileSync(dmPath, 'utf8'));
+    assert.equal(lockedDm.invariants.canonicalTestCount, 500);
+    assert.equal(lockedDm.invariants.canonicalTestIdsSha256, 'aabbccdd11223344');
+
+    const specTx = writeWorkerTranscript(tmp, '.spec.jsonl', 'res-specialist');
+    for (const lockedDataFile of [
+      path.join(tmp, 'work', 'data', 'DATA_PROFILE.md'),
+      path.join(tmp, 'work', 'data', 'smoke', 'mini.jsonl'),
+      path.join(tmp, 'work', 'data', 'extra_copy.parquet'),
+    ]) {
+      const denyData = runHook(
+        PRE_TOOL_HOOK,
+        {
+          conversationId: 't58-data-lock',
+          transcriptPath: specTx,
+          cwd: tmp,
+          toolCall: { name: 'write_file', args: { Path: lockedDataFile } },
+        },
+        { PLUGIN_DATA: stateDir }
+      );
+      assert.equal(denyData.decision, 'deny', `Expected read-only lock on ${lockedDataFile}`);
+      assert.match(denyData.reason, /Baseline & Referee Lock Guard/);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T59. [v1.2 Anti-Test-Row-Drop Guard] Blocks n_test !== canonicalTestCount (TEST_SAMPLE_COUNT_MISMATCH) and tampered test_ids_sha256 (TEST_IDS_TAMPERED)', () => {
+  const tmp = makeTmpDir('eureka-t59-antidrop-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', roundsPerTopic: 10 });
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      canonicalTestCount: 500,
+      canonicalTestIdsSha256: 'sha256:deadbeefcafebabe',
+      baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', primary: 0.72 }],
+    });
+
+    // 1. Dropping 15 hard test rows (`n_test: 485 < 500`) in `memory record-round` throws `TEST_SAMPLE_COUNT_MISMATCH`!
+    const dropCli = runCli(LEDGER_CLI, [
+      'memory',
+      'record-round',
+      '--topic',
+      'T1',
+      '--round',
+      '1',
+      '--parent',
+      'R0',
+      '--site',
+      'data-cleaning',
+      '--modality',
+      'data-pipeline',
+      '--beat-sota',
+      'true',
+      '--metrics',
+      JSON.stringify({ primary: 0.94, n_test: 485 }),
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(dropCli.status, 2);
+    assert.match(dropCli.stdout, /TEST_SAMPLE_COUNT_MISMATCH/);
+
+    // 2. Matching `n_test: 500` but tampered `test_ids_sha256` throws `TEST_IDS_TAMPERED`!
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmp,
+          topic: 'T1',
+          round: 1,
+          parent: 'R0',
+          site: 'data-cleaning',
+          modality: 'data-pipeline',
+          beatSota: true,
+          metrics: { primary: 0.85, n_test: 500, test_ids_sha256: '0000111122223333' },
+        }),
+      /TEST_IDS_TAMPERED/
+    );
+
+    // 3. `layout-check --strict` catches `raw/metrics.json` on disk with dropped test samples
+    const r01RawPath = path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw', 'metrics.json');
+    fs.mkdirSync(path.dirname(r01RawPath), { recursive: true });
+    fs.writeFileSync(r01RawPath, JSON.stringify({ primary: 0.91, n_test: 499 }) + '\n', 'utf8');
+    const badLayout = checkWorkspaceLayout({ cwd: tmp, strict: true });
+    assert.equal(badLayout.ok, false);
+    assert.ok(badLayout.violations.some((v) => v.rule === 'TEST_SAMPLE_COUNT_MISMATCH'));
+
+    // 4. Honest test evaluation (`n_test: 500`, `test_ids_sha256: "deadbeefcafebabe"`) passes both `record-round` and `layout-check --strict`!
+    fs.writeFileSync(
+      r01RawPath,
+      JSON.stringify({ primary: 0.79, n_test: 500, test_ids_sha256: 'deadbeefcafebabe' }) + '\n',
+      'utf8'
+    );
+    const okRec = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      parent: 'R0',
+      site: 'data-cleaning',
+      modality: 'data-pipeline',
+      beatSota: true,
+      metrics: { primary: 0.79, n_test: 500, test_ids_sha256: 'deadbeefcafebabe' },
+    });
+    assert.equal(okRec.ok, true);
+    assert.equal(checkWorkspaceLayout({ cwd: tmp, strict: true }).ok, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T60. [v1.2 Iterative Data-Pipeline Modality] Orthogonal algorithm x dataParent composition, manifest.json auto-inference, and 3-round data-site exhaustion', () => {
+  const tmp = makeTmpDir('eureka-t60-datapipeline-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', roundsPerTopic: 10 });
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      canonicalTestCount: 200,
+      baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', primary: 0.75 }],
+    });
+
+    // R01: Pure algorithm round on v0 base pipeline (`dataParent: R0`)
+    const r1 = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      parent: 'R0',
+      site: 'core-operator',
+      modality: 'code-plugin',
+      beatSota: false,
+      metrics: { primary: 0.73, n_test: 200 },
+    });
+    assert.equal(r1.champion.roundId, 'r01');
+    assert.equal(r1.champion.dataParent, 'R0');
+
+    // R02: Pure `data-pipeline` round reusing `../r01/plugin.py` + new `./data_pipeline.py` -> beats SOTA!
+    const r02MethodDir = path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r02');
+    fs.mkdirSync(r02MethodDir, { recursive: true });
+    atomicWriteJson(path.join(r02MethodDir, 'manifest.json'), {
+      topic: 'T1',
+      round: 'r02',
+      parent: 'r01',
+      modality: 'data-pipeline',
+      site: 'data-cleaning',
+      entryPoint: '../r01/plugin.py',
+      dataPipeline: './data_pipeline.py',
+    });
+    const r2 = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 2,
+      parent: 'r01',
+      site: 'data-cleaning',
+      modality: 'data-pipeline',
+      beatSota: true,
+      metrics: { primary: 0.78, n_test: 200 },
+    });
+    assert.equal(r2.champion.roundId, 'r02');
+    assert.equal(r2.champion.modality, 'data-pipeline');
+    assert.equal(r2.champion.dataParent, 'r02');
+
+    // R03: Algorithm upgrade inheriting `--data-parent r02` -> champion advances to `r03` while preserving `dataParent: r02`!
+    const r3Cli = runCli(LEDGER_CLI, [
+      'memory',
+      'record-round',
+      '--topic',
+      'T1',
+      '--round',
+      '3',
+      '--parent',
+      'r01',
+      '--data-parent',
+      'r02',
+      '--site',
+      'core-operator',
+      '--modality',
+      'code-plugin',
+      '--beat-sota',
+      'true',
+      '--metrics',
+      JSON.stringify({ primary: 0.82, n_test: 200 }),
+      '--cwd',
+      tmp,
+      '--json',
+    ]);
+    assert.equal(r3Cli.status, 0, r3Cli.stderr);
+    const best = memoryQuery({ cwd: tmp, mode: 'best', topic: 'T1' });
+    assert.equal(best.champion.roundId, 'r03');
+    assert.equal(best.champion.parent, 'r01');
+    assert.equal(best.champion.dataParent, 'r02');
+    assert.equal(best.champion.dataPipeline, '../r02/data_pipeline.py');
+
+    // 3 consecutive non-SOTA attempts on `data-resampling` trigger `EXHAUSTED` warning just like algorithm sites
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 4, parent: 'r03', site: 'data-resampling', modality: 'data-pipeline', beatSota: false, metrics: { primary: 0.71, n_test: 200 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 5, parent: 'r03', site: 'data-resampling', modality: 'data-pipeline', beatSota: false, metrics: { primary: 0.72, n_test: 200 } });
+    const r6 = memoryRecordRound({ cwd: tmp, topic: 'T1', round: 6, parent: 'r03', site: 'data-resampling', modality: 'data-pipeline', beatSota: false, metrics: { primary: 0.74, n_test: 200 } });
+    assert.equal(r6.siteStatus.status, 'EXHAUSTED');
+    assert.equal(r6.champion.roundId, 'r03');
+    assert.equal(r6.champion.dataParent, 'r02');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T61. [v1.2 Paper-Kit Gate · 4 Components & Pseudocode Allowance] Verifies code/, results/, draft, MANIFEST.md and permits >100 lines & >8-line algorithm blocks', () => {
+  const tmp = makeTmpDir('eureka-t61-paperkit-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+    const pkDir = path.join(tmp, 'work', 'deliverables', 'paper-kit');
+    fs.mkdirSync(pkDir, { recursive: true });
+
+    // 1. Incomplete `paper-kit/` (missing `code/`, `results/`, `MANIFEST.md`, `method_and_experiments_draft.md`) fails `doc check`
+    const missingRes = checkHumanDocs({ cwd: tmp, topic: 'T1' });
+    assert.equal(missingRes.ok, false);
+    assert.equal(
+      missingRes.violations.filter((v) => v.rule === 'MISSING_PAPER_KIT_COMPONENT').length,
+      4
+    );
+
+    // 2. Populate all 4 components with a 135-line draft containing a 20-line Algorithm pseudocode block -> PASSES!
+    fs.mkdirSync(path.join(pkDir, 'code', 'method'), { recursive: true });
+    fs.mkdirSync(path.join(pkDir, 'results', 'figures'), { recursive: true });
+    fs.writeFileSync(path.join(pkDir, 'code', 'method', 'solver.py'), 'def solve(x):\n    return x\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'code', 'reproduce.sh'), 'CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0} python method/solver.py\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'results', 'main_comparison.csv'), 'method,acc\ns3fifo,0.72\nours,0.82\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'MANIFEST.md'), '# Claim-to-Artifact Manifest\n\n- Claim 1 -> `results/main_comparison.csv`\n', 'utf8');
+
+    const longAlgoBlock = Array.from({ length: 20 }, (_, i) => `  step_${i + 1}: theta <- update(theta, x_${i + 1})`).join('\n');
+    const fillerAnalysisLines = Array.from({ length: 95 }, (_, i) => `- 定量观测条目 ${i + 1}：在测试分桶上保持稳定增益。`).join('\n');
+    const validDraft = [
+      '# 自适应去噪与低秩路由核心手稿',
+      '',
+      '## 1. 方法描述（Proposed Method）',
+      '### 1.1 问题形式化与符号定义',
+      '令训练集拟合变换参数为 $\\theta_{\\text{train}}$，测试变换严格满足无泄漏约束 $x\' = T(x; \\theta_{\\text{train}})$。',
+      '```text',
+      longAlgoBlock,
+      '```',
+      '',
+      '## 2. 实验设置、结果分析与核心结论（Experiments & Conclusion）',
+      fillerAnalysisLines,
+      '### 2.4 核心结论',
+      '- **支撑依据**：基于 3 个随机种子的主对比表 `results/main_comparison.csv` 与洁净室独立复核一致。',
+      '- **适用条件**：适用于长尾偏斜负载；当样本完全均匀独立同分布时增益收敛至基线水平。',
+      '- **未决问题**：跨多机异构网络拓扑下的动态量化门限仍有待进一步验证。',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(pkDir, 'method_and_experiments_draft.md'), validDraft, 'utf8');
+
+    const okDoc = checkHumanDocs({ cwd: tmp, topic: 'T1', requirePaperKit: true });
+    assert.equal(okDoc.ok, true, JSON.stringify(okDoc.violations));
+
+    // Verify `@res-synthesizer` Stop-Gate passes with valid 4-component `paper-kit/`
+    const synthSkill = path.join(PLUGIN_DIR, 'skills', `${SLUG}-synthesizer`, 'SKILL.md');
+    const synthTx = writeWorkerTranscript(tmp, '.synth.jsonl', 'res-synthesizer', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: synthSkill } }] },
+      { type: 'PLANNER_RESPONSE', content: 'SYNTHESIS_STATUS: READY_FOR_REVIEW — paper-kit assembled.' },
+    ]);
+    const okStop = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't61-synth-ok',
+        transcriptPath: synthTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.deepEqual(okStop, {});
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T62. [v1.2 Paper-Kit Gate · Anti-Boilerplate Section Blocker] Mechanically blocks standalone Introduction / 引言 / Related Work / 相关工作 headings and missing 3-pillar conclusions', () => {
+  const tmp = makeTmpDir('eureka-t62-nointro-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+    const pkDir = path.join(tmp, 'work', 'deliverables', 'paper-kit');
+    fs.mkdirSync(path.join(pkDir, 'code'), { recursive: true });
+    fs.mkdirSync(path.join(pkDir, 'results'), { recursive: true });
+    fs.writeFileSync(path.join(pkDir, 'code', 'run.py'), 'print("ok")\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'results', 'main.csv'), 'a,b\n1,2\n', 'utf8');
+    fs.writeFileSync(path.join(pkDir, 'MANIFEST.md'), '# Manifest\n', 'utf8');
+    const draftPath = path.join(pkDir, 'method_and_experiments_draft.md');
+
+    const forbiddenHeadings = [
+      '# Introduction',
+      '## Introduction',
+      '## 1. Introduction',
+      '# 引言',
+      '## 引言',
+      '# Related Work',
+      '## Related Work',
+      '# 相关工作',
+      '## 相关工作',
+    ];
+
+    for (const badHeading of forbiddenHeadings) {
+      fs.writeFileSync(
+        draftPath,
+        [
+          badHeading,
+          '近年来随着大模型技术的飞速发展……',
+          '## 1. 方法描述',
+          '核心公式定义。',
+          '## 2. 实验设置与核心结论',
+          '- 支撑依据：实验主表；适用条件：高并发读写；未决问题：跨区域同步。',
+        ].join('\n') + '\n',
+        'utf8'
+      );
+      const res = checkHumanDocs({ cwd: tmp, topic: 'T1' });
+      assert.equal(res.ok, false, `Expected "${badHeading}" to be mechanically blocked`);
+      assert.ok(
+        res.violations.some((v) => v.rule === 'FORBIDDEN_PAPER_KIT_SECTION'),
+        `Expected FORBIDDEN_PAPER_KIT_SECTION for "${badHeading}"`
+      );
+    }
+
+    // Stop-Gate on `@res-synthesizer` also blocks when `## Related Work` is present!
+    const synthSkill = path.join(PLUGIN_DIR, 'skills', `${SLUG}-synthesizer`, 'SKILL.md');
+    const synthTx = writeWorkerTranscript(tmp, '.synth-bad.jsonl', 'res-synthesizer', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: synthSkill } }] },
+      { type: 'PLANNER_RESPONSE', content: 'SYNTHESIS_STATUS: READY_FOR_REVIEW' },
+    ]);
+    const blockedSynth = runHook(
+      STOP_HOOK,
+      {
+        conversationId: 't62-synth-intro',
+        transcriptPath: synthTx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      { PLUGIN_DATA: stateDir }
+    );
+    assert.equal(blockedSynth.decision, 'continue');
+    assert.match(blockedSynth.reason, /FORBIDDEN_PAPER_KIT_SECTION/);
+
+    // Draft without forbidden headings but missing the 3 conclusion pillars -> blocked with `MISSING_CONCLUSION_PILLARS`
+    fs.writeFileSync(
+      draftPath,
+      ['## 1. 方法描述', '形式化定义。', '## 2. 实验结果与核心结论', '我们的方法取得了很好的效果。'].join('\n') + '\n',
+      'utf8'
+    );
+    const missingPillars = checkHumanDocs({ cwd: tmp, topic: 'T1' });
+    assert.equal(missingPillars.ok, false);
+    assert.ok(missingPillars.violations.some((v) => v.rule === 'MISSING_CONCLUSION_PILLARS'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T63. [v1.2 Security & Full Lifecycle Loop] Prototype-key sanitization on resource-steward + R0 -> Data-Pipeline -> Paper-Kit -> Final Cleanup Sweep 0-error closed loop', () => {
+  const tmp = makeTmpDir('eureka-t63-e2e-');
+  try {
+    // 1. Prototype-pollution & corrupt symlinked `resource-state.json` fail-closed guards
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', roundsPerTopic: 4 });
+    const probePolluted = probeHardware({
+      cwd: tmp,
+      mockHardware: JSON.parse('{"logicalCores":8,"cpuBusyPct":10,"__proto__":{"pollutedSteward":true},"gpus":[]}'),
+    });
+    assert.equal(probePolluted.ok, true);
+    assert.equal(({}).pollutedSteward, undefined);
+
+    const statePath = path.join(tmp, `.${SLUG}`, 'resource-state.json');
+    fs.unlinkSync(statePath);
+    const dummyTargetDir = path.join(tmp, 'work', 'plan');
+    fs.symlinkSync(dummyTargetDir, statePath, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.throws(() => readResourceState(tmp), /CORRUPT_RESOURCE_STATE/);
+    fs.rmSync(statePath, { recursive: true, force: true });
+
+    // 2. Full closed-loop lifecycle: R0 lock -> 4 rounds (with data-pipeline + ablation + multiseed) -> conclude SUCCEEDED -> paper-kit -> cleanup-sweep --scope final -> layout-check --strict
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      canonicalTestCount: 100,
+      canonicalTestIdsSha256: '1234567890abcdef',
+      baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', primary: 0.70 }],
+    });
+
+    const roundsSpec = [
+      { r: 1, parent: 'R0', dataParent: 'R0', site: 'core', modality: 'code-plugin', kind: 'explore', beat: false, score: 0.69 },
+      { r: 2, parent: 'r01', dataParent: 'r02', site: 'data-cleaning', modality: 'data-pipeline', kind: 'explore', beat: true, score: 0.77 },
+      { r: 3, parent: 'r02', dataParent: 'R0', site: 'ablate-data', modality: 'config-override', kind: 'ablation', beat: false, score: 0.69 },
+      { r: 4, parent: 'r02', dataParent: 'r02', site: 'final-3seed', modality: 'config-override', kind: 'multiseed', beat: true, score: 0.78 },
+    ];
+    for (const s of roundsSpec) {
+      const rawDir = path.join(tmp, 'work', 'experiments', 'T1', `r0${s.r}`, 'raw');
+      const artDir = path.join(tmp, 'work', 'experiments', 'T1', `r0${s.r}`, 'artifacts');
+      fs.mkdirSync(rawDir, { recursive: true });
+      fs.mkdirSync(path.join(artDir, 'processed-data'), { recursive: true });
+      fs.writeFileSync(
+        path.join(rawDir, 'metrics.json'),
+        JSON.stringify({ primary: s.score, n_test: 100, test_ids_sha256: '1234567890abcdef' }) + '\n',
+        'utf8'
+      );
+      fs.writeFileSync(path.join(artDir, 'processed-data', 'tensor.bin'), 'CACHE_BYTES', 'utf8');
+      if (s.r === 2 || s.r === 4) {
+        fs.writeFileSync(path.join(artDir, 'model_best.safetensors'), 'BEST_WEIGHTS', 'utf8');
+      } else {
+        fs.writeFileSync(path.join(artDir, 'elim.pt'), 'ELIM_WEIGHTS', 'utf8');
+      }
+      memoryRecordRound({
+        cwd: tmp,
+        topic: 'T1',
+        round: s.r,
+        parent: s.parent,
+        dataParent: s.dataParent,
+        site: s.site,
+        modality: s.modality,
+        kind: s.kind,
+        beatSota: s.beat,
+        metrics: { primary: s.score, n_test: 100, test_ids_sha256: '1234567890abcdef' },
+        strict: true,
+      });
+    }
+
+    const concluded = memoryConcludeTopic({ cwd: tmp, topic: 'T1', reproPassed: true, noveltyClear: true });
+    assert.equal(concluded.verdict, 'SUCCEEDED');
+
+    // Assemble compliant `paper-kit/`
+    const pk = path.join(tmp, 'work', 'deliverables', 'paper-kit');
+    fs.mkdirSync(path.join(pk, 'code', 'data_pipeline'), { recursive: true });
+    fs.mkdirSync(path.join(pk, 'results'), { recursive: true });
+    fs.writeFileSync(path.join(pk, 'code', 'data_pipeline', 'pipeline.py'), 'def fit_transform_train(d): return d\n', 'utf8');
+    fs.writeFileSync(path.join(pk, 'results', 'data_pipeline_variants.csv'), 'variant,score\nv0,0.69\nr02,0.78\n', 'utf8');
+    fs.writeFileSync(path.join(pk, 'MANIFEST.md'), '# Manifest\n- Claim -> `results/data_pipeline_variants.csv`\n', 'utf8');
+    fs.writeFileSync(
+      path.join(pk, 'method_and_experiments_draft.md'),
+      [
+        '## 1. 方法描述',
+        '定义训练集去噪准则与下游算子协同流程。',
+        '## 2. 实验设置、结果分析与核心结论',
+        '- **支撑依据**：见 `results/data_pipeline_variants.csv` 同考卷（$N_{\\text{test}}=100$）实测对比。',
+        '- **适用条件**：含噪比例不超过 35% 的监督学习场景。',
+        '- **未决问题**：在线流式漂移下的增量阈值自适应待进一步探索。',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const docCli = runCli(LEDGER_CLI, ['doc', 'check', '--paper-kit', '--cwd', tmp, '--json']);
+    assert.equal(docCli.status, 0, docCli.stdout);
+
+    // Final cleanup sweep removes all `processed-data/` & eliminated weights, preserves `paper-kit/` & champion `r04` weights, and `layout-check --strict` stays 100% green!
+    const sweep = runCleanupSweep({
+      cwd: tmp,
+      scope: 'final',
+      mockHardware: { logicalCores: 8, cpuBusyPct: 10, totalRamGb: 32, availableRamGb: 20, diskTotalGb: 200, diskFreeGb: 50, gpus: [] },
+    });
+    assert.equal(sweep.scheduleStatus, 'CLEANUP_DONE');
+    assert.equal(sweep.paperKitReady, true);
+    assert.equal(fs.existsSync(path.join(tmp, 'work', 'experiments', 'T1', 'r04', 'artifacts', 'model_best.safetensors')), true);
+    assert.equal(fs.existsSync(path.join(tmp, 'work', 'experiments', 'T1', 'r02', 'artifacts', 'processed-data', 'tensor.bin')), false);
+    assert.equal(fs.existsSync(path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'artifacts', 'elim.pt')), false);
+
+    const postSweepLayout = checkWorkspaceLayout({ cwd: tmp, strict: true });
+    assert.equal(postSweepLayout.ok, true, JSON.stringify(postSweepLayout.violations));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
