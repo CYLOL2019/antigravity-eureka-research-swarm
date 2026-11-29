@@ -107,7 +107,8 @@
     "allow": [
       "work/plan/schedule/**",
       ".eureka-research-swarm/budget.json",
-      ".eureka-research-swarm/cache-index.json"
+      ".eureka-research-swarm/cache-index.json",
+      ".eureka-research-swarm/resource-state.json"
     ],
     "deny": [
       "work/topics/**",
