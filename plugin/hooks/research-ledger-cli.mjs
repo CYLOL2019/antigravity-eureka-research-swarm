@@ -2382,10 +2382,10 @@ export function memoryLockBaselines({
       );
     }
 
-    const metricsObj = isPlainObject(item.metrics) ? item.metrics : {};
+    const rawMetricsObj = isPlainObject(item.metrics) ? { ...item.metrics } : {};
     if (!inferredMetricKey) {
-      for (const k of Object.keys(metricsObj)) {
-        if (!FORBIDDEN_OBJECT_KEYS.has(k) && typeof metricsObj[k] === 'number' && Number.isFinite(metricsObj[k])) {
+      for (const k of Object.keys(rawMetricsObj)) {
+        if (!FORBIDDEN_OBJECT_KEYS.has(k) && typeof rawMetricsObj[k] === 'number' && Number.isFinite(rawMetricsObj[k])) {
           inferredMetricKey = k;
           break;
         }
@@ -2394,9 +2394,17 @@ export function memoryLockBaselines({
     const pVal =
       item.primaryMetric !== undefined && item.primaryMetric !== null
         ? requireFiniteNumber(item.primaryMetric, `baseline.${bSlug}.primaryMetric`)
-        : item.score !== undefined && item.score !== null
-          ? requireFiniteNumber(item.score, `baseline.${bSlug}.score`)
-          : extractPrimaryMetricValue(metricsObj, inferredMetricKey);
+        : item.primary !== undefined && item.primary !== null
+          ? requireFiniteNumber(item.primary, `baseline.${bSlug}.primary`)
+          : item.score !== undefined && item.score !== null
+            ? requireFiniteNumber(item.score, `baseline.${bSlug}.score`)
+            : extractPrimaryMetricValue(rawMetricsObj, inferredMetricKey);
+    const metricsObj =
+      Object.keys(rawMetricsObj).length > 0
+        ? rawMetricsObj
+        : pVal !== null
+          ? { [inferredMetricKey || 'primary']: pVal }
+          : {};
 
     slugSet.add(bSlug);
     normalizedBaselines.push({
@@ -3444,6 +3452,11 @@ function parseCliPositionalsAndFlags(argv) {
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i];
     if (typeof tok === 'string' && tok.startsWith('--')) {
+      const eqIdx = tok.indexOf('=');
+      if (eqIdx > 2) {
+        flagTokens.push(tok.slice(0, eqIdx), tok.slice(eqIdx + 1));
+        continue;
+      }
       const key = tok.slice(2);
       const next = argv[i + 1];
       flagTokens.push(tok);

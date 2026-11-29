@@ -127,7 +127,7 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" memory add-topic \
 
 # 4) R0 校准完成后写入开源基线实测矩阵并一键开启 baselineLocked 只读锁
 node "<plugin-root>/hooks/research-ledger-cli.mjs" memory lock-baselines \
-  --topic "T1" --baselines '[{"slug":"lru-default","role":"anchor","repoUrl":"...","commit":"...","primary":0.62},{"slug":"s3fifo","role":"open-sota","repoUrl":"...","commit":"...","primary":0.74}]' \
+  --topic "T1" --baselines '[{"slug":"lru-default","role":"anchor","repoUrl":"https://github.com/cachebench/lru-ref","commit":"1122aabb","primary":0.62},{"slug":"s3fifo","role":"open-sota","repoUrl":"https://github.com/Thesys-lab/S3-FIFO","commit":"9988ccdd","primary":0.74}]' \
   [--skipped '[{"name":"ClosedPaper24","reason":"No official open-source repository"}]'] [--oracle-headroom 0.15] [--json]
 
 # 5) R01~R10 单轮评审通过后记入记忆库（自动更新 champion/siteTracker/checklist 并触发 Round-Seal 封存 methods/rXX！）

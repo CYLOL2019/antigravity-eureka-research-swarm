@@ -2744,12 +2744,11 @@ test('T42. [v1.1 R0 Baseline Lock] memory lock-baselines enforces open-source pr
     assert.equal(badLock.status, 2);
     assert.match(badLock.stdout, /CLOSED_OR_INVALID_BASELINE/);
 
-    // Valid open-source SOTA baselines lock cleanly
+    // Valid open-source SOTA baselines lock cleanly (supports both top-level `primary` from reference docs & nested `metrics`, plus `--flag=value` syntax)
     const lockCli = runCli(LEDGER_CLI, [
       'memory',
       'lock-baselines',
-      '--topic',
-      'T1',
+      '--topic=T1',
       '--baselines',
       JSON.stringify([
         {
@@ -2758,7 +2757,7 @@ test('T42. [v1.1 R0 Baseline Lock] memory lock-baselines enforces open-source pr
           role: 'anchor',
           repoUrl: 'https://github.com/cachebench/lru-ref',
           commit: '1122aabb',
-          metrics: { hitRate: 0.61 },
+          primary: 0.61,
         },
         {
           slug: 's3fifo',
@@ -2771,8 +2770,7 @@ test('T42. [v1.1 R0 Baseline Lock] memory lock-baselines enforces open-source pr
       ]),
       '--skipped',
       JSON.stringify([{ name: 'BrokenRepo-24', reason: '15-min --smoke failed due to missing C++ header' }]),
-      '--oracle-headroom',
-      '0.16',
+      '--oracle-headroom=0.16',
       '--cwd',
       tmp,
       '--json',
@@ -2782,6 +2780,7 @@ test('T42. [v1.1 R0 Baseline Lock] memory lock-baselines enforces open-source pr
     assert.equal(lockRes.baselineLocked, true);
     assert.equal(lockRes.bestOpenSota.slug, 's3fifo');
     assert.equal(lockRes.bestOpenSota.primaryMetric, 0.72);
+    assert.equal(lockRes.baselines[0].primaryMetric, 0.61);
 
     // After R0 lock: evaluator, loader, data/raw, data/splits, and locked `work/baselines/s3fifo/**` are READ-ONLY!
     for (const [tx, lockedTarget] of [

@@ -33,6 +33,14 @@ export function parseSafeFlags(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (typeof a === 'string' && a.startsWith('--')) {
+      const eqIdx = a.indexOf('=');
+      if (eqIdx > 2) {
+        const k = a.slice(2, eqIdx);
+        const v = a.slice(eqIdx + 1);
+        if (!k || FORBIDDEN_OBJECT_KEYS.has(k)) continue;
+        out[k] = v;
+        continue;
+      }
       const k = a.slice(2);
       const next = argv[i + 1];
       if (!k || FORBIDDEN_OBJECT_KEYS.has(k)) {

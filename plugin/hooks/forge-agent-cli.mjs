@@ -350,6 +350,9 @@ export function forgeAgent(options = {}) {
 
   const allow = [`${outputDir}/**`];
   const deny = [
+    'work/topics/**',
+    'work/baselines/**',
+    'work/framework/**',
     'work/reviews/**',
     'work/repro-reports/**',
     'work/experiments/**/raw/**',
