@@ -29,7 +29,7 @@
     ]
   },
   "res-methodologist": {
-    "allow": ["work/plan/**"],
+    "allow": ["work/plan/**", "work/plan/evolution/*-matrix.json"],
     "deny": [
       "work/topics/*/methods/**",
       "work/experiments/**",
@@ -44,8 +44,11 @@
   "res-specialist": {
     "allow": [
       "work/topics/*/methods/**",
+      "work/topics/*/methods/*/b*/**",
       "work/topics/*/rounds/**",
       "work/experiments/**",
+      "work/experiments/*/*/raw/b*/**",
+      "work/experiments/*/*/artifacts/b*/**",
       "work/data/**",
       "work/framework/**",
       "work/baselines/**"
@@ -91,6 +94,8 @@
       "work/plan/evolution/**",
       ".eureka-research-swarm/ledger.jsonl",
       ".eureka-research-swarm/memory/**",
+      ".eureka-research-swarm/memory/topics/*/donors/**",
+      ".eureka-research-swarm/memory/topics/*/experience-board.md",
       ".eureka-research-swarm/project.json"
     ],
     "deny": [
