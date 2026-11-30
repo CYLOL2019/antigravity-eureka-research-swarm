@@ -221,7 +221,7 @@ export function hasForbiddenEnvelopeFlag(obj) {
   if (!isPlainObject(obj)) return false;
   const isTruthyFlag = (v) =>
     v === true || (typeof v === 'string' && ['true', '1', 'yes'].includes(v.trim().toLowerCase()));
-  return (
+  if (
     isTruthyFlag(obj.perSampleEnvelope) ||
     isTruthyFlag(obj.per_sample_envelope) ||
     isTruthyFlag(obj.postHocEnvelope) ||
@@ -232,7 +232,17 @@ export function hasForbiddenEnvelopeFlag(obj) {
     isTruthyFlag(obj.perSampleMax) ||
     String(obj.kind || '').trim().toLowerCase() === 'envelope' ||
     String(obj.aggregation || '').trim().toLowerCase() === 'per_sample_max'
-  );
+  ) {
+    return true;
+  }
+  if (Array.isArray(obj.branches)) {
+    for (const b of obj.branches) {
+      if (isPlainObject(b) && (hasForbiddenEnvelopeFlag(b) || hasForbiddenEnvelopeFlag(b.metrics))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function reduceRationalBigInt(num, den) {
@@ -975,13 +985,64 @@ export function harvestRoundBranchesSnapshot({
     }
   }
 
+  // Idempotent 2-step SOP fallback: read prior `raw/branches-summary.json` if `prune-round` already ran
+  const priorSummaryAbs = path.join(rawRoundDir, 'branches-summary.json');
+  const priorByBranch = new Map();
+  let priorWinner = '';
+  let priorComplementary = [];
+  const priorStat = safeLstat(priorSummaryAbs);
+  if (priorStat) {
+    if (priorStat.isSymbolicLink() || !priorStat.isFile()) {
+      throw makeError('SYMLINK_FORBIDDEN_IN_WORKSPACE', `Symbolic link or non-file "${priorSummaryAbs}" is forbidden.`);
+    }
+    let parsedSummary;
+    try {
+      parsedSummary = JSON.parse(fs.readFileSync(priorSummaryAbs, 'utf8'));
+    } catch (err) {
+      throw makeError(
+        'CORRUPT_BRANCHES_SUMMARY',
+        `Invalid JSON in "${priorSummaryAbs}": ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    if (!isPlainObject(parsedSummary)) {
+      throw makeError('CORRUPT_BRANCHES_SUMMARY', `"${priorSummaryAbs}" root must be a JSON object.`);
+    }
+    if (hasForbiddenEnvelopeFlag(parsedSummary)) {
+      throw makeError(
+        'POST_HOC_ENVELOPE_FORBIDDEN',
+        `"${priorSummaryAbs}" contains forbidden post-hoc per-sample oracle envelope marker.`
+      );
+    }
+    if (typeof parsedSummary.winner === 'string') {
+      const pw = parsedSummary.winner.trim().toLowerCase();
+      if (pw === 'none' || /^b[1-9]\d*$/i.test(pw)) priorWinner = pw;
+    }
+    if (Array.isArray(parsedSummary.complementary)) {
+      priorComplementary = parsedSummary.complementary
+        .filter((x) => typeof x === 'string' && /^b[1-9]\d*$/i.test(x.trim()))
+        .map((x) => x.trim().toLowerCase());
+    }
+    if (Array.isArray(parsedSummary.branches)) {
+      for (const b of parsedSummary.branches) {
+        if (!isPlainObject(b)) continue;
+        const rawBId = b.branchId ?? b.branch;
+        if (typeof rawBId === 'string' && /^b[1-9]\d*$/i.test(rawBId.trim())) {
+          const bId = rawBId.trim().toLowerCase();
+          branchSet.add(bId);
+          priorByBranch.set(bId, sanitizeObj(b));
+        }
+      }
+    }
+  }
+
   const compSet = new Set(complementary.map((c) => c.toLowerCase()));
   const normWin = winner && winner !== 'none' ? winner.toLowerCase() : 'none';
   const sortedBranches = [...branchSet].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
   const branchRecords = [];
   for (const bId of sortedBranches) {
-    let proposal = matrixByBranch.get(bId) || null;
+    const prior = priorByBranch.get(bId) || null;
+    let proposal = matrixByBranch.get(bId) || prior || null;
     const propAbs = path.join(methodsRoundDir, bId, 'proposal.json');
     const propSt = safeLstat(propAbs);
     if (propSt && !propSt.isSymbolicLink() && propSt.isFile()) {
@@ -1005,7 +1066,7 @@ export function harvestRoundBranchesSnapshot({
       }
     }
 
-    let metrics = null;
+    let metrics = isPlainObject(prior?.metrics) ? sanitizeObj(prior.metrics) : null;
     const metAbs = path.join(rawRoundDir, bId, 'metrics.json');
     const metSt = safeLstat(metAbs);
     if (metSt && !metSt.isSymbolicLink() && metSt.isFile()) {
@@ -1025,8 +1086,11 @@ export function harvestRoundBranchesSnapshot({
           : metrics && typeof metrics.score === 'number'
             ? metrics.score
             : metrics
-              ? (Object.values(metrics).find((v) => typeof v === 'number' && Number.isFinite(v)) ?? null)
-              : null;
+              ? (Object.values(metrics).find((v) => typeof v === 'number' && Number.isFinite(v)) ??
+                (typeof prior?.primaryMetric === 'number' && Number.isFinite(prior.primaryMetric) ? prior.primaryMetric : null))
+              : typeof prior?.primaryMetric === 'number' && Number.isFinite(prior.primaryMetric)
+                ? prior.primaryMetric
+                : null;
 
     const disposition =
       bId === normWin ? 'WINNER' : compSet.has(bId) ? 'COMPLEMENTARY_DONOR' : 'PRUNED_ELIMINATED';
@@ -1059,7 +1123,7 @@ export function harvestRoundBranchesSnapshot({
     });
   }
 
-  return { sortedBranches, branchRecords };
+  return { sortedBranches, branchRecords, priorWinner, priorComplementary };
 }
 
 export function pruneRoundCore({
@@ -1151,6 +1215,14 @@ export function pruneRoundCore({
     complementary: uniqueCompIds,
   });
 
+  if (uniqueCompIds.length === 0 && preHarvest.priorComplementary.length > 0) {
+    for (const pc of preHarvest.priorComplementary) {
+      if (!uniqueCompIds.includes(pc)) uniqueCompIds.push(pc);
+    }
+  }
+  if (!effectiveWinner && preHarvest.priorWinner) {
+    effectiveWinner = preHarvest.priorWinner;
+  }
   if (!effectiveWinner) {
     if (preHarvest.sortedBranches.length === 1 && !uniqueCompIds.includes(preHarvest.sortedBranches[0])) {
       effectiveWinner = preHarvest.sortedBranches[0];
@@ -1171,17 +1243,19 @@ export function pruneRoundCore({
     );
   }
 
-  const { sortedBranches, branchRecords } =
-    effectiveWinner !== 'none' && preHarvest.branchRecords.every((b) => b.disposition !== 'WINNER')
-      ? harvestRoundBranchesSnapshot({
-          resolvedCwd,
-          topicId,
-          roundNum,
-          roundId,
-          winner: effectiveWinner,
-          complementary: uniqueCompIds,
-        })
-      : preHarvest;
+  const needsReharvest =
+    (effectiveWinner !== 'none' && preHarvest.branchRecords.every((b) => b.disposition !== 'WINNER')) ||
+    uniqueCompIds.some((c) => preHarvest.branchRecords.find((b) => b.branchId === c)?.disposition !== 'COMPLEMENTARY_DONOR');
+  const { sortedBranches, branchRecords } = needsReharvest
+    ? harvestRoundBranchesSnapshot({
+        resolvedCwd,
+        topicId,
+        roundNum,
+        roundId,
+        winner: effectiveWinner,
+        complementary: uniqueCompIds,
+      })
+    : preHarvest;
 
   if (effectiveWinner !== 'none' && !sortedBranches.includes(effectiveWinner)) {
     throw makeError(
@@ -1242,7 +1316,14 @@ export function pruneRoundCore({
         ...b,
         hypothesis: String(b.hypothesis || '').slice(0, 160),
         counterfactual: String(b.counterfactual || '').slice(0, 160),
-        metrics: b.primaryMetric !== null ? { primary: b.primaryMetric } : null,
+        metrics:
+          b.primaryMetric !== null || isPlainObject(b.metrics)
+            ? {
+                ...(b.primaryMetric !== null ? { primary: b.primaryMetric } : {}),
+                ...(b.metrics?.n_test !== undefined ? { n_test: b.metrics.n_test } : {}),
+                ...(b.metrics?.test_ids_sha256 !== undefined ? { test_ids_sha256: b.metrics.test_ids_sha256 } : {}),
+              }
+            : null,
       })),
     };
     serializedSummary = JSON.stringify(summaryPayload, null, 2);
@@ -1319,7 +1400,7 @@ export function pruneRoundCore({
     }
   }
 
-  // Step 2b: Back up `--complementary` pure-code small files (<=256KB, zero binaries) to hidden `donors/<T>-<rXX>-<bId>/`
+  // Step 2b: Back up `--complementary` pure-code small files (<=256KB, zero binaries) to hidden `donors/<T>-<rXX>-<bId>/` (idempotent if already backed up)
   for (const cId of uniqueCompIds) {
     const compMethodDir = path.join(methodsRoundDir, cId);
     const donorId = `${topicId}-${roundId}-${cId}`;
@@ -1349,31 +1430,62 @@ export function pruneRoundCore({
         }
         textFiles.push({ rel: f.rel, buf });
       }
-    }
 
-    if (textFiles.length === 0 && sawBinaryOnly) {
-      throw makeError(
-        'DONOR_BINARY_FORBIDDEN',
-        `Complementary donor "${donorId}" contains binary/weight files with zero pure-code text files.`
-      );
-    }
-
-    if (!dryRun) {
-      fs.rmSync(dstDonorDir, { recursive: true, force: true });
-      fs.mkdirSync(dstDonorDir, { recursive: true });
-      for (const tf of textFiles) {
-        const outAbs = path.join(dstDonorDir, tf.rel);
-        fs.mkdirSync(path.dirname(outAbs), { recursive: true });
-        fs.writeFileSync(outAbs, tf.buf);
+      if (textFiles.length === 0 && sawBinaryOnly) {
+        throw makeError(
+          'DONOR_BINARY_FORBIDDEN',
+          `Complementary donor "${donorId}" contains binary/weight files with zero pure-code text files.`
+        );
       }
+
+      if (!dryRun) {
+        fs.rmSync(dstDonorDir, { recursive: true, force: true });
+        fs.mkdirSync(dstDonorDir, { recursive: true });
+        for (const tf of textFiles) {
+          const outAbs = path.join(dstDonorDir, tf.rel);
+          fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+          fs.writeFileSync(outAbs, tf.buf);
+        }
+      }
+      backedUpDonors.push({
+        donorId,
+        branchId: cId,
+        bytes: totalDonorBytes,
+        fileCount: textFiles.length,
+        donorRelPath: `.${slug}/memory/topics/${topicId}/donors/${donorId}`,
+      });
+    } else if (fs.existsSync(dstDonorDir)) {
+      // Idempotent second-pass preservation (`prune-round` -> `memory record-round`): retain existing verified pure-code backup
+      const existingFiles = collectTreeFilesNoSymlink(dstDonorDir);
+      for (const f of existingFiles) {
+        const buf = fs.readFileSync(f.full);
+        if (HEAVY_OR_BINARY_EXT_RE.test(f.name) || isBinaryContentBuffer(buf)) {
+          throw makeError('DONOR_BINARY_FORBIDDEN', `Existing donor directory "${donorId}" contains forbidden binary/weight file "${f.rel}".`);
+        }
+        totalDonorBytes += buf.length;
+        if (totalDonorBytes > MAX_DONOR_BACKUP_BYTES) {
+          throw makeError('DONOR_SIZE_LIMIT_EXCEEDED', `Existing donor "${donorId}" exceeds 256KB limit (${totalDonorBytes} bytes).`);
+        }
+      }
+      backedUpDonors.push({
+        donorId,
+        branchId: cId,
+        bytes: totalDonorBytes,
+        fileCount: existingFiles.length,
+        donorRelPath: `.${slug}/memory/topics/${topicId}/donors/${donorId}`,
+      });
+    } else {
+      if (!dryRun) {
+        fs.mkdirSync(dstDonorDir, { recursive: true });
+      }
+      backedUpDonors.push({
+        donorId,
+        branchId: cId,
+        bytes: 0,
+        fileCount: 0,
+        donorRelPath: `.${slug}/memory/topics/${topicId}/donors/${donorId}`,
+      });
     }
-    backedUpDonors.push({
-      donorId,
-      branchId: cId,
-      bytes: totalDonorBytes,
-      fileCount: textFiles.length,
-      donorRelPath: `.${slug}/memory/topics/${topicId}/donors/${donorId}`,
-    });
   }
 
   // Enforce donor pool cap <= 6 under `.eureka-research-swarm/memory/topics/<T>/donors/`

@@ -2653,12 +2653,52 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
           detail: `Batch-level test statistic leakage flag detected in "${rel}".`,
         });
       }
+      if (
+        !flaggedLeakage &&
+        Array.isArray(parsedRaw.branches) &&
+        parsedRaw.branches.some((b) => isPlainObject(b) && (hasBatchLeakageMarker(b) || hasBatchLeakageMarker(b.metrics)))
+      ) {
+        violations.push({
+          rule: 'BATCH_STAT_LEAKAGE_DETECTED',
+          path: rel,
+          detail: `Batch-level test statistic leakage flag detected inside branch summary "${rel}".`,
+        });
+      }
       if (hasForbiddenEnvelopeFlag(parsedRaw)) {
         violations.push({
           rule: 'POST_HOC_ENVELOPE_FORBIDDEN',
           path: rel,
           detail: `Post-hoc per-sample oracle envelope flag detected in "${rel}".`,
         });
+      }
+      if (entry.name === 'branches-summary.json' && Array.isArray(parsedRaw.branches) && !/^work\/experiments\/baselines\//i.test(rel)) {
+        for (const bEntry of parsedRaw.branches) {
+          if (!isPlainObject(bEntry) || !isPlainObject(bEntry.metrics)) continue;
+          if (canonicalTestCount !== null && canonicalTestCount > 0) {
+            const bN = extractRawNTest(bEntry.metrics);
+            if (bN !== undefined && bN !== null && (typeof bN !== 'number' || !Number.isSafeInteger(bN) || bN !== canonicalTestCount)) {
+              violations.push({
+                rule: 'TEST_SAMPLE_COUNT_MISMATCH',
+                path: rel,
+                detail: `"${rel}" branch "${bEntry.branchId || bEntry.branch}" reports mismatched n_test=${JSON.stringify(bN)} !== canonicalTestCount=${canonicalTestCount}.`,
+              });
+            }
+          }
+          if (canonicalTestIdsSha256) {
+            const bSha = extractRawTestSha(bEntry.metrics);
+            if (
+              bSha !== undefined &&
+              bSha !== null &&
+              (typeof bSha !== 'string' || !bSha.trim() || normalizeSha256Token(bSha) !== normalizeSha256Token(canonicalTestIdsSha256))
+            ) {
+              violations.push({
+                rule: 'TEST_IDS_TAMPERED',
+                path: rel,
+                detail: `"${rel}" branch "${bEntry.branchId || bEntry.branch}" reports mismatched test_ids_sha256.`,
+              });
+            }
+          }
+        }
       }
 
       if (entry.name === 'metrics.json' && !/^work\/experiments\/baselines\//i.test(rel)) {
@@ -3303,25 +3343,39 @@ export function memoryRecordRound({
     complementary: compIds,
   });
 
+  if (compIds.length === 0 && harvested.priorComplementary.length > 0) {
+    for (const pc of harvested.priorComplementary) {
+      if (!compIds.includes(pc)) compIds.push(pc);
+    }
+  }
+  if (!normWinner && harvested.priorWinner) {
+    normWinner = String(deadEnd || '').trim() !== '' ? 'none' : harvested.priorWinner;
+  }
   if (!normWinner) {
     if (String(deadEnd || '').trim() !== '') {
       normWinner = 'none';
     } else if (harvested.sortedBranches.length === 1 && !compIds.includes(harvested.sortedBranches[0])) {
       normWinner = harvested.sortedBranches[0];
-      harvested = harvestRoundBranchesSnapshot({
-        resolvedCwd,
-        topicId,
-        roundNum: numRound,
-        roundId,
-        winner: normWinner,
-        complementary: compIds,
-      });
     } else if (harvested.sortedBranches.length >= 2) {
       throw makeError(
         'MISSING_WINNER_BRANCH',
         `Multiple branches (${harvested.sortedBranches.join(', ')}) exist in "${topicId}/${roundId}"; pass --winner <b1..bk|none> explicitly before recording round.`
       );
     }
+  }
+
+  const needsReharvest =
+    (normWinner && normWinner !== 'none' && harvested.branchRecords.every((b) => b.disposition !== 'WINNER')) ||
+    compIds.some((c) => harvested.branchRecords.find((b) => b.branchId === c)?.disposition !== 'COMPLEMENTARY_DONOR');
+  if (needsReharvest) {
+    harvested = harvestRoundBranchesSnapshot({
+      resolvedCwd,
+      topicId,
+      roundNum: numRound,
+      roundId,
+      winner: normWinner || 'none',
+      complementary: compIds,
+    });
   }
 
   const winRecord =
@@ -3460,6 +3514,14 @@ export function memoryRecordRound({
     }
 
     if (canonicalTestCount !== null && canonicalTestCount > 0) {
+      for (const bRec of harvested.branchRecords) {
+        if (typeof bRec.primaryMetric === 'number' && !isPlainObject(bRec.metrics)) {
+          throw makeError(
+            'TEST_SAMPLE_COUNT_MISMATCH',
+            `Branch "${bRec.branchId}" in ${topicId}/${roundId} reports primaryMetric without verifiable metrics/n_test under locked DATA_MANIFEST.`
+          );
+        }
+      }
       for (const checkObj of [diskMetrics, ...branchDiskMetrics]) {
         if (checkObj !== null) {
           const diskN = extractRawNTest(checkObj);

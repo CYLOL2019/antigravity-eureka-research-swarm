@@ -2041,3 +2041,163 @@ test('T92. [Security & Rigor · ISSUE-004 & CSO-V13-05/06/07] Bounded 64-digit B
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('T93. [QA ISSUE-005 & CSO Anti-Bypass] Idempotent 2-step prune-round -> memory record-round preserves winner, donors, and branch scores (with or without matrix) while blocking forged branches-summary.json', () => {
+  const tmpA = makeTmpDir('eureka-t93-a-');
+  const tmpB = makeTmpDir('eureka-t93-b-');
+  const tmpC = makeTmpDir('eureka-t93-c-');
+  try {
+    // Scenario A: Matrix-less round (e.g. evidence/correction) -> prune-round first -> record-round succeeds idempotently!
+    seedTopicBaselines(tmpA, 'T1');
+    seedBranchArtifacts(tmpA, { topic: 'T1', round: 1, branch: 'b1', codeText: 'a = 1\n', metricsObj: { acc: 0.75 } });
+    const cliPruneA = runCli(STEWARD_CLI, ['prune-round', '--cwd', tmpA, '--topic', 'T1', '--round', '1', '--winner', 'b1', '--json']);
+    assert.equal(cliPruneA.status, 0, cliPruneA.stderr);
+    const cliRecA = runCli(LEDGER_CLI, [
+      'memory',
+      'record-round',
+      '--cwd',
+      tmpA,
+      '--topic',
+      'T1',
+      '--round',
+      '1',
+      '--round-mode',
+      'evidence',
+      '--winner',
+      'b1',
+      '--site',
+      's1',
+      '--beat-sota',
+      'false',
+      '--metrics',
+      '{"acc":0.75}',
+      '--json',
+    ]);
+    assert.equal(cliRecA.status, 0, cliRecA.stderr);
+    assert.equal(fs.existsSync(path.join(tmpA, 'work', 'topics', 'T1', 'methods', 'r01', 'solver.py')), true);
+
+    // Scenario B: Matrix search round -> prune-round (--winner b2 --complementary b3) -> record-round preserves donors/T1-r01-b3 AND non-winner primaryMetric!
+    seedTopicBaselines(tmpB, 'T1');
+    evolutionPropose({ cwd: tmpB, topic: 'T1', round: 1, branch: 'b1', operator: 'local_mutation', modality: 'code-plugin', site: 's1', hypothesis: 'h1' });
+    evolutionPropose({ cwd: tmpB, topic: 'T1', round: 1, branch: 'b2', operator: 'simplify_replace', modality: 'code-plugin', site: 's2', hypothesis: 'h2' });
+    evolutionPropose({ cwd: tmpB, topic: 'T1', round: 1, branch: 'b3', operator: 'compatible_crossover', modality: 'data-pipeline', site: 's3', hypothesis: 'h3' });
+    evolutionFreezeMatrix({ cwd: tmpB, topic: 'T1', round: 1, mode: 'search', waves: 1 });
+    seedBranchArtifacts(tmpB, { topic: 'T1', round: 1, branch: 'b1', codeText: 'x = 1\n', metricsObj: { acc: 0.74 } });
+    seedBranchArtifacts(tmpB, { topic: 'T1', round: 1, branch: 'b2', codeText: 'x = 2\n', metricsObj: { acc: 0.84 } });
+    seedBranchArtifacts(tmpB, { topic: 'T1', round: 1, branch: 'b3', codeText: 'x = 3\n', metricsObj: { acc: 0.79 } });
+
+    const cliPruneB = runCli(STEWARD_CLI, [
+      'prune-round',
+      '--cwd',
+      tmpB,
+      '--topic',
+      'T1',
+      '--round',
+      '1',
+      '--winner',
+      'b2',
+      '--complementary',
+      'b3',
+      '--json',
+    ]);
+    assert.equal(cliPruneB.status, 0, cliPruneB.stderr);
+
+    const cliRecB = runCli(LEDGER_CLI, [
+      'memory',
+      'record-round',
+      '--cwd',
+      tmpB,
+      '--topic',
+      'T1',
+      '--round',
+      '1',
+      '--round-mode',
+      'search',
+      '--winner',
+      'b2',
+      '--complementary',
+      'b3',
+      '--site',
+      's2',
+      '--beat-sota',
+      'true',
+      '--metrics',
+      '{"acc":0.84}',
+      '--json',
+    ]);
+    assert.equal(cliRecB.status, 0, cliRecB.stderr);
+
+    // Donor code `solver.py` ("x = 3\n") MUST remain intact inside donors/T1-r01-b3!
+    const donorSolver = path.join(donorsRootDirPath(tmpB, 'T1'), 'T1-r01-b3', 'solver.py');
+    assert.equal(fs.existsSync(donorSolver), true);
+    assert.equal(fs.readFileSync(donorSolver, 'utf8'), 'x = 3\n');
+
+    // candidates.jsonl MUST retain real primaryMetric for eliminated b1 (0.74), winner b2 (0.84), and complementary b3 (0.79)!
+    const cands = fs.readFileSync(candidatesFilePath(tmpB, 'T1'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(cands.find((c) => c.branchId === 'b1').primaryMetric, 0.74);
+    assert.equal(cands.find((c) => c.branchId === 'b2').primaryMetric, 0.84);
+    assert.equal(cands.find((c) => c.branchId === 'b3').primaryMetric, 0.79);
+
+    // Scenario C: Forged `branches-summary.json` smuggling `perSampleEnvelope` or subsampled `n_test` is hard-blocked!
+    seedTopicBaselines(tmpC, 'T1', { canonicalTestCount: 200, canonicalTestIdsSha256: 'deadbeef12345678' });
+    const rawC = path.join(tmpC, 'work', 'experiments', 'T1', 'r01', 'raw');
+    fs.mkdirSync(rawC, { recursive: true });
+    atomicWriteJson(path.join(rawC, 'branches-summary.json'), {
+      schemaVersion: '1.3',
+      topicId: 'T1',
+      round: 1,
+      roundId: 'r01',
+      winner: 'b1',
+      complementary: [],
+      branches: [
+        { branchId: 'b1', primaryMetric: 0.92, metrics: { acc: 0.92, n_test: 200, test_ids_sha256: 'deadbeef12345678', perSampleEnvelope: 'true' } },
+      ],
+    });
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmpC,
+          topic: 'T1',
+          round: 1,
+          winner: 'b1',
+          site: 's1',
+          modality: 'code-patch',
+          beatSota: true,
+          metrics: { acc: 0.92, n_test: 200, test_ids_sha256: 'deadbeef12345678' },
+        }),
+      (err) => err.code === 'POST_HOC_ENVELOPE_FORBIDDEN'
+    );
+    assert.equal(checkWorkspaceLayout({ cwd: tmpC }).ok, false);
+
+    // Subsampled `n_test: 150` inside `branches-summary.json` also blocked even if CLI `--metrics` passes `n_test: 200`!
+    atomicWriteJson(path.join(rawC, 'branches-summary.json'), {
+      schemaVersion: '1.3',
+      topicId: 'T1',
+      round: 1,
+      roundId: 'r01',
+      winner: 'b1',
+      complementary: [],
+      branches: [
+        { branchId: 'b1', primaryMetric: 0.92, metrics: { acc: 0.92, n_test: 150, test_ids_sha256: 'deadbeef12345678' } },
+      ],
+    });
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmpC,
+          topic: 'T1',
+          round: 1,
+          winner: 'b1',
+          site: 's1',
+          modality: 'code-patch',
+          beatSota: true,
+          metrics: { acc: 0.92, n_test: 200, test_ids_sha256: 'deadbeef12345678' },
+        }),
+      (err) => err.code === 'TEST_SAMPLE_COUNT_MISMATCH'
+    );
+  } finally {
+    fs.rmSync(tmpA, { recursive: true, force: true });
+    fs.rmSync(tmpB, { recursive: true, force: true });
+    fs.rmSync(tmpC, { recursive: true, force: true });
+  }
+});
