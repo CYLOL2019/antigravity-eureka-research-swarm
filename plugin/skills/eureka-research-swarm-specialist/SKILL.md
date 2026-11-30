@@ -37,7 +37,7 @@ description: >-
        --cwd <main-cwd> --topic <T> --round <r> --branch <b1..bk> \
        --operator <local_mutation|compatible_crossover|simplify_replace|novel_exploration> \
        --modality <code-plugin|data-pipeline|config-override|source-patch> --site "<位点>" \
-       --layer <L1|L2|L3|L4> --hypothesis "<原因假设、分歧预测与三态后果>" --json
+       --layer <L1|L2|L3|L4> --hypothesis "<原因假设、分歧预测与三态后果>" [--counterfactual "<三态预判>"] --json
      ```
    - 响应 `@res-methodologist` 的 **1 波**去重与互鉴反馈（若跑 `data-pipeline` 同步配置同比例随机筛选与稀有子群旁损测量）。
 3. **`R01~R10` 之 `P2` 阶段：受管隔离实测、释放租约与草稿自检**：

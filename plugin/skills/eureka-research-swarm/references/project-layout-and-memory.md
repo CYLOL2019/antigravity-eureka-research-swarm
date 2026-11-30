@@ -21,7 +21,7 @@
 │       ├── portfolio.json                  # 候选课题队列、共享底座契约与全局死胡同黑名单
 │       └── topics/<T>/
 │           ├── baselines.json              # R0 开源 SOTA 分数、仓库 URL+Commit、canonicalTestCount 与 Q2 体检结论
-│           ├── blackboard.json             # O(1) 快照：champion(算法+dataParent) + complementaryArchive[](<=6) +
+│           ├── blackboard.json             # O(1) 快照：champion(算法+dataParent) + complementaryArchive[] (<=6) +
 │           │                               #   roundMode + protocolRevision + experienceRevision + epistemicFocus
 │           ├── rounds.jsonl                # R01..R10 每轮 1 行摘要（roundMode, winner, operator, 指标与选留结论）
 │           ├── candidates.jsonl            # 全部历史分支（含已被物理删除的淘汰分支！）的想法、算子、血缘、得分与淘汰原因文本记录
@@ -83,7 +83,7 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" evolution propose \
   --operator <local_mutation|compatible_crossover|simplify_replace|novel_exploration> \
   --modality <code-plugin|data-pipeline|config-override|source-patch> --site "<位点>" \
   [--parent <R0|rXX>] [--data-parent <R0|rXX>] [--donors "d1"] [--layer <L1|L2|L3|L4>] \
-  --hypothesis "<原因假设与分歧预测>" [--json]
+  --hypothesis "<原因假设与分歧预测>" [--counterfactual "<三态预判>"] [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" evolution freeze-matrix \
   --cwd <dir> --topic "T1" --round <1..10> [--mode <search|evidence|correction>] \
   [--feedback-summary "<1-wave dedup & cross-pollination>"] [--json]

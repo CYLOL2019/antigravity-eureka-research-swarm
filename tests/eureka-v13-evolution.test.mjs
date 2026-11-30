@@ -364,20 +364,38 @@ test('T72. evolution propose & freeze-matrix enforce predictedMetrics: null, <=3
     assert.equal(frozen.matrix.wavesUsed, 1);
     assert.equal(fs.existsSync(path.join(tmp, 'work', 'plan', 'evolution', 'r01-matrix.json')), true);
 
-    // 5. Evidence mode requires 0 waves
-    evolutionPropose({
-      cwd: tmp,
-      topic: 'T1',
-      round: 2,
-      branch: 'b1',
-      layer: 'L3',
-      operator: 'simplify_replace',
-      modality: 'config-override',
-      site: 'attention-qk',
-      parent: 'r01',
-      hypothesis: 'Ablate QK temperature.',
-      counterfactual: 'Drop < 0.1% implies redundant.',
-    });
+    // 5. Evidence mode requires 0 waves + CLI supports --data-parent & optional --counterfactual fallback
+    const cliEvB1 = runCli(LEDGER_CLI, [
+      'evolution',
+      'propose',
+      '--cwd',
+      tmp,
+      '--topic',
+      'T1',
+      '--round',
+      '2',
+      '--branch',
+      'b1',
+      '--layer',
+      'L3',
+      '--operator',
+      'simplify_replace',
+      '--modality',
+      'config-override',
+      '--site',
+      'attention-qk',
+      '--parent',
+      'r01',
+      '--data-parent',
+      'R0',
+      '--hypothesis',
+      'Ablate QK temperature; drop < 0.1% implies redundant.',
+      '--json',
+    ]);
+    assert.equal(cliEvB1.status, 0, cliEvB1.stderr);
+    const evProp = JSON.parse(cliEvB1.stdout).proposal;
+    assert.equal(evProp.dataParent, 'R0');
+    assert.equal(evProp.counterfactual, 'Ablate QK temperature; drop < 0.1% implies redundant.');
     const evMatrix = evolutionFreezeMatrix({ cwd: tmp, topic: 'T1', round: 2, mode: 'evidence' });
     assert.equal(evMatrix.matrix.wavesUsed, 0);
   } finally {
@@ -1210,11 +1228,18 @@ test('T81. memory export-lineage & plot_evolution.py (<=120 lines) render broken
     assert.match(svgText, /<polyline data-group="g2"/);
     assert.match(svgText, /data-divider="protocol-change"/);
 
-    // Path escape in --out-dir is rejected
+    // Path escape in --out-dir is rejected, while --out alias works inside workspace
     const badPy = spawnSync(pyBin, [PLOT_SCRIPT, '--cwd', tmp, '--topic', 'T1', '--out-dir', '../escape-dir'], {
       encoding: 'utf8',
     });
     assert.notEqual(badPy.status, 0);
+    const aliasExp = runCli(LEDGER_CLI, ['memory', 'export-lineage', '--cwd', tmp, '--topic', 'T1', '--out', 'work/experiments/T1/figures/lineage', '--json']);
+    assert.equal(aliasExp.status, 0, aliasExp.stderr);
+    const aliasPy = spawnSync(pyBin, [PLOT_SCRIPT, '--cwd', tmp, '--topic', 'T1', '--out', 'work/experiments/T1/figures', '--json'], {
+      encoding: 'utf8',
+      env: { ...process.env, EUREKA_DISABLE_MATPLOTLIB: '1' },
+    });
+    assert.equal(aliasPy.status, 0, aliasPy.stderr);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

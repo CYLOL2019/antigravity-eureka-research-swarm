@@ -464,6 +464,7 @@ export function evolutionPropose({
   modality = 'code-patch',
   site = '',
   parent = 'R0',
+  dataParent = '',
   donors = [],
   hypothesis = '',
   counterfactual = '',
@@ -514,17 +515,15 @@ export function evolutionPropose({
   if (!normParent || FORBIDDEN_OBJECT_KEYS.has(normParent)) {
     throw makeError('INVALID_PARENT_ID', `Invalid --parent "${parent}".`);
   }
+  const normDataParent = String(dataParent || normParent).trim();
+  if (!normDataParent || FORBIDDEN_OBJECT_KEYS.has(normDataParent)) {
+    throw makeError('INVALID_PARENT_ID', `Invalid --data-parent "${dataParent}".`);
+  }
   const cleanHyp = String(hypothesis ?? '').trim();
   if (!cleanHyp) {
     throw makeError('MISSING_HYPOTHESIS', 'A non-empty --hypothesis is required for evolution propose.');
   }
-  const cleanCf = String(counterfactual ?? '').trim();
-  if (!cleanCf) {
-    throw makeError(
-      'MISSING_COUNTERFACTUAL',
-      'A non-empty --counterfactual (pre-run positive/negative/neutral outcome interpretation) is required.'
-    );
-  }
+  const cleanCf = String(counterfactual ?? '').trim() || cleanHyp;
 
   // Hard P1 Anti-Fabrication Invariant: `predictedMetrics` MUST be strictly null!
   if (
@@ -583,6 +582,7 @@ export function evolutionPropose({
     modality: normModality,
     site: normSite,
     parent: normParent,
+    dataParent: normDataParent,
     donors: donorList,
     hypothesis: cleanHyp,
     counterfactual: cleanCf,
@@ -678,6 +678,7 @@ export function evolutionFreezeMatrix({
         modality: String(parsed.modality || 'code-patch').toLowerCase(),
         site: String(parsed.site || '').trim(),
         parent: String(parsed.parent || 'R0').trim(),
+        dataParent: String(parsed.dataParent || parsed.parent || 'R0').trim(),
         donors: Array.isArray(parsed.donors) ? parsed.donors.map(String) : [],
         hypothesis: String(parsed.hypothesis || '').trim(),
         counterfactual: String(parsed.counterfactual || '').trim(),

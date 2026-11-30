@@ -2927,6 +2927,8 @@ const KNOWN_BOOL_FLAGS = new Set([
   'promote-next',
   'all-sessions',
   'keep-topic-champion',
+  'ddp-capable',
+  'auto-gc',
 ]);
 
 function parseCliArgs(argv) {

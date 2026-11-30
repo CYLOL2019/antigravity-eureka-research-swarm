@@ -5331,9 +5331,10 @@ if (isMain) {
         modality: flags.modality || 'code-patch',
         site: flags.site || '',
         parent: flags.parent || 'R0',
+        dataParent: flags['data-parent'] || '',
         donors: flags.donors || '',
         hypothesis: flags.hypothesis || '',
-        counterfactual: flags.counterfactual || '',
+        counterfactual: flags.counterfactual,
         predictedMetrics: flags['predicted-metrics'] ?? null,
         mechanisms: flags.mechanisms || '',
         innovationCount: flags['innovation-count'],
@@ -5463,7 +5464,7 @@ if (isMain) {
       const res = memoryReplay({
         cwd,
         topic: flags.topic || 'T1',
-        budget: flags.budget,
+        budget: flags.budget ?? flags['max-cost'],
       });
       console.log(
         asJson
@@ -5474,7 +5475,7 @@ if (isMain) {
       const res = memoryExportLineage({
         cwd,
         topic: flags.topic || 'T1',
-        outDir: flags['out-dir'] || 'work/deliverables/paper-kit/results',
+        outDir: flags['out-dir'] || flags.out || 'work/deliverables/paper-kit/results',
       });
       console.log(
         asJson

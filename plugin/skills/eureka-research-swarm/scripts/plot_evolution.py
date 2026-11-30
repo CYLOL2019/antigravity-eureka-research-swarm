@@ -85,8 +85,8 @@ def render_svg(data: dict, svg_path: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    for flag, dflt in (("--cwd", "."), ("--topic", "T1"), ("--out-dir", "work/deliverables/paper-kit/results/figures"), ("--series-json", "")):
-        ap.add_argument(flag, default=dflt)
+    for flags, dflt in ((("--cwd",), "."), (("--topic",), "T1"), (("--out-dir", "--out"), "work/deliverables/paper-kit/results/figures"), (("--series-json", "--series"), "")):
+        ap.add_argument(*flags, default=dflt)
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
     cwd = os.path.abspath(args.cwd)
