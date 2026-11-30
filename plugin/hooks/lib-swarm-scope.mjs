@@ -685,7 +685,7 @@ function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slu
     }
   }
 
-  // (c) `sealedPaths[]`: freeze completed historical round method dirs (`work/topics/<T>/methods/rXX/**`) and archived topics
+  // (c) `sealedPaths[]`: freeze completed historical round trees (`methods/rXX/**` + `experiments/<T>/rXX/**`) and archived topics
   const sealedList = Array.isArray(project.sealedPaths) ? project.sealedPaths : [];
   for (const rawSeal of sealedList) {
     if (matchesProtectedEntry(rawSeal, normFile, baseDir)) {
@@ -693,6 +693,28 @@ function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slu
         allowed: false,
         reason: `[${slug}-lock] Round-Seal Immutability Guard: "${filePath}" is inside permanently sealed path "${rawSeal}". Develop in the next unsealed round directory (methods/rXX/) instead of overwriting sealed history.`,
       };
+    }
+    const cleanSeal = String(rawSeal || '').trim().replace(/\\/g, '/').replace(/\/+$/g, '');
+    const roundSealMatch = /^work\/topics\/([^/]+)\/methods\/(r\d{2,})$/i.exec(cleanSeal);
+    if (roundSealMatch) {
+      const derivedExpRound = `work/experiments/${roundSealMatch[1]}/${roundSealMatch[2]}`;
+      if (matchesProtectedEntry(derivedExpRound, normFile, baseDir)) {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] Round-Seal Immutability Guard: "${filePath}" belongs to sealed round "${roundSealMatch[1]}/${roundSealMatch[2]}" ("${derivedExpRound}"). Write new experimental runs in the next unsealed round directory.`,
+        };
+      }
+    } else {
+      const topicSealMatch = /^work\/topics\/([^/]+)$/i.exec(cleanSeal);
+      if (topicSealMatch) {
+        const derivedExpTopic = `work/experiments/${topicSealMatch[1]}`;
+        if (matchesProtectedEntry(derivedExpTopic, normFile, baseDir)) {
+          return {
+            allowed: false,
+            reason: `[${slug}-lock] Round-Seal Immutability Guard: "${filePath}" belongs to permanently archived topic "${topicSealMatch[1]}" ("${derivedExpTopic}").`,
+          };
+        }
+      }
     }
   }
 

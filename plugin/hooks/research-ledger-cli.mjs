@@ -25,8 +25,43 @@ import {
   safeOwnGet,
   validateProjectManifestObject,
 } from './lib-swarm-scope.mjs';
+import {
+  MAX_COMPLEMENTARY_POOL_SIZE,
+  VALID_EVOLUTION_OPERATORS,
+  VALID_V13_MODALITIES,
+  candidatesFilePath,
+  checkRoundCleanroomViolations,
+  deriveCostTier,
+  donorsRootDirPath,
+  evaluateAdaptiveChecklist,
+  eventsFilePath,
+  evolutionFreezeMatrix,
+  evolutionPropose,
+  experienceBoardFilePath,
+  harvestRoundBranchesSnapshot,
+  memoryExportLineage,
+  memoryReplay,
+  normalizeContributionType,
+  normalizeRoundMode,
+  parseCsvList,
+  parseRationalBigInt,
+  pruneRoundCore,
+  publishExperienceBoard,
+  validateBranchId,
+  validateExperienceItemsPreWrite,
+} from './lib-evolution-core.mjs';
 
-export { projectFilePath };
+export {
+  candidatesFilePath,
+  donorsRootDirPath,
+  eventsFilePath,
+  evolutionFreezeMatrix,
+  evolutionPropose,
+  experienceBoardFilePath,
+  memoryExportLineage,
+  memoryReplay,
+  projectFilePath,
+};
 
 export const VALID_OUTCOME_TYPES = new Set([
   'POSITIVE',
@@ -1272,7 +1307,7 @@ export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
 // ============================================================================
 
 export const VALID_PROJECT_MODES = new Set(['auto', 'greenfield', 'mount', 'fast-track']);
-export const VALID_METHOD_MODALITIES = new Set(['code-plugin', 'data-pipeline', 'config-override', 'source-patch']);
+export const VALID_METHOD_MODALITIES = VALID_V13_MODALITIES;
 export const VALID_ROUND_KINDS = new Set(['explore', 'lean-down', 'ablation', 'stress', 'scaling', 'multiseed']);
 export const VALID_EARLY_REASONS = new Set([
   'NONE',
@@ -1282,7 +1317,15 @@ export const VALID_EARLY_REASONS = new Set([
 ]);
 export const VALID_NOVELTY_STAGES = new Set(['init', 'method', 'final']);
 export const VALID_NOVELTY_STATUSES = new Set(['CLEAR', 'OVERLAP_ADDED_BASELINE', 'COLLISION_SWITCH']);
-export const VALID_MEMORY_QUERIES = new Set(['brief', 'best', 'blacklist', 'matrix', 'checklist']);
+export const VALID_MEMORY_QUERIES = new Set([
+  'brief',
+  'best',
+  'blacklist',
+  'matrix',
+  'checklist',
+  'donors',
+  'experience',
+]);
 
 const JUNK_FILENAME_RE = /(?:_v\d+|_final|_backup|_old|_copy|_fixed|^tmp_|\scopy)/i;
 const FORBIDDEN_TOPIC_WEIGHT_EXT_RE = /\.(?:pt|pth|ckpt|bin|safetensors|onnx|gguf)$/i;
@@ -1307,6 +1350,13 @@ const BANNED_DOC_JARGON_PATTERNS = [
   { label: 'Skeleton(I,O,L,B)', re: /Skeleton\s*\(\s*I\s*,/i },
   { label: 'effectiveRounds', re: /\beffectiveRounds\b/ },
   { label: 'debugDepth', re: /\bdebugDepth\b/ },
+  { label: 'donorRefs', re: /\bdonorRefs\b/ },
+  { label: 'complementaryArchive', re: /\bcomplementaryArchive\b/ },
+  { label: 'experienceRevision', re: /\bexperienceRevision\b/ },
+  { label: 'epistemicFocus', re: /\bepistemicFocus\b/ },
+  { label: 'protocolRevision', re: /\bprotocolRevision\b/ },
+  { label: 'predictedMetrics', re: /\bpredictedMetrics\b/ },
+  { label: 'costTier', re: /\bcostTier\b/ },
 ];
 
 export function memoryDirPath(cwd) {
@@ -1788,6 +1838,14 @@ function createInitialTopicMemoryFiles({ resolvedCwd, topicId, title, roundsPerT
       oracleHeadroom: null,
       bestOpenSota: null,
       champion: null,
+      complementaryArchive: [],
+      roundMode: 'search',
+      protocolRevision: 1,
+      groupId: 'g1',
+      stagnationCounter: 0,
+      experienceRevision: 0,
+      experienceSha256: null,
+      contributionType: null,
       siteTracker: {},
       deadEndBlacklist: [],
       evidenceChecklist: {
@@ -2642,6 +2700,9 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
     }
   });
 
+  // 6. v1.3 Sealed-Round Cleanroom Checks (`UNPRUNED_BRANCH_DIR`, `UNPRUNED_HEAVY_ARTIFACT`, `OVERSIZED_OR_BINARY_RAW_FILE`)
+  violations.push(...checkRoundCleanroomViolations(resolvedCwd));
+
   return {
     ok: violations.length === 0,
     checkedDir: resolvedCwd,
@@ -3144,6 +3205,21 @@ export function memoryRecordRound({
   site,
   modality = 'code-plugin',
   kind = 'explore',
+  roundMode,
+  mode,
+  contributionType,
+  winner,
+  selectedBranch,
+  complementary,
+  operator,
+  layer,
+  donors,
+  cost,
+  experienceItems,
+  experienceUpdates,
+  perSampleEnvelope,
+  checklistItems,
+  prune,
   beatSota,
   metrics = {},
   summary = '',
@@ -3176,18 +3252,52 @@ export function memoryRecordRound({
     );
   }
   const roundId = `r${String(numRound).padStart(2, '0')}`;
-  const normParent = normalizeParentRef(parent, numRound);
 
-  const normSite = String(site ?? '').trim();
+  if (
+    perSampleEnvelope !== undefined &&
+    perSampleEnvelope !== null &&
+    perSampleEnvelope !== '' &&
+    parseStrictBoolean(perSampleEnvelope, 'per-sample-envelope') === true
+  ) {
+    throw makeError(
+      'POST_HOC_ENVELOPE_FORBIDDEN',
+      'Post-hoc per-sample oracle envelope across branches cannot be recorded as a single method score.'
+    );
+  }
+
+  const rawWinnerArg = winner ?? selectedBranch ?? '';
+  let normWinner = '';
+  if (rawWinnerArg !== undefined && rawWinnerArg !== null && String(rawWinnerArg).trim() !== '') {
+    const wTrim = String(rawWinnerArg).trim().toLowerCase();
+    normWinner = wTrim === 'none' ? 'none' : validateBranchId(wTrim);
+  }
+  const compIds = parseCsvList(complementary).map((b) => validateBranchId(b));
+
+  const harvested = harvestRoundBranchesSnapshot({
+    resolvedCwd,
+    topicId,
+    roundNum: numRound,
+    roundId,
+    winner: normWinner,
+    complementary: compIds,
+  });
+  const winRecord =
+    normWinner && normWinner !== 'none'
+      ? harvested.branchRecords.find((b) => b.branchId === normWinner) || null
+      : null;
+
+  const normParent = normalizeParentRef(parent || winRecord?.parent || 'R0', numRound);
+
+  const normSite = String(site ?? winRecord?.site ?? '').trim();
   if (!normSite || FORBIDDEN_OBJECT_KEYS.has(normSite)) {
     throw makeError('MISSING_INTERVENTION_SITE', 'A non-empty --site "<intervention-site>" is required for record-round.');
   }
 
-  const normModality = String(modality || 'code-plugin').trim().toLowerCase();
+  const normModality = String(modality || winRecord?.modality || 'code-plugin').trim().toLowerCase();
   if (!VALID_METHOD_MODALITIES.has(normModality)) {
     throw makeError(
       'INVALID_MODALITY',
-      `--modality must be code-plugin, data-pipeline, config-override, or source-patch (got "${modality}").`
+      `--modality must be one of [${[...VALID_METHOD_MODALITIES].join(', ')}] (got "${modality}").`
     );
   }
 
@@ -3199,16 +3309,67 @@ export function memoryRecordRound({
     );
   }
 
+  const normRoundMode = normalizeRoundMode(
+    roundMode ?? mode,
+    normKind === 'explore' ? 'search' : 'evidence'
+  );
+  const normContribType = normalizeContributionType(contributionType, bb.contributionType || null);
+  const normOperator = String(operator || winRecord?.operator || 'local_mutation').trim().toLowerCase();
+  if (!VALID_EVOLUTION_OPERATORS.has(normOperator)) {
+    throw makeError(
+      'INVALID_EVOLUTION_OPERATOR',
+      `--operator must be local_mutation, compatible_crossover, simplify_replace, or novel_exploration (got "${operator}").`
+    );
+  }
+  const normLayer = String(layer || winRecord?.layer || 'L3').trim().toUpperCase();
+  const donorList = donors !== undefined && donors !== null && donors !== ''
+    ? parseCsvList(donors)
+    : Array.isArray(winRecord?.donors)
+      ? winRecord.donors
+      : [];
+  const parsedCost = parseRationalBigInt(cost, '1/1');
+
   const boolBeatSota = parseStrictBoolean(beatSota, 'beat-sota');
   const rawParsedMetrics = typeof metrics === 'string' ? parseJsonParam(metrics, {}) : metrics;
   if (!isPlainObject(rawParsedMetrics)) {
     throw makeError('INVALID_METRICS_JSON', '--metrics must be a JSON object.');
   }
-  const parsedMetrics = sanitizePlainObject(rawParsedMetrics);
+  let parsedMetrics = sanitizePlainObject(rawParsedMetrics);
+  if (Object.keys(parsedMetrics).length === 0 && isPlainObject(winRecord?.metrics)) {
+    parsedMetrics = sanitizePlainObject(winRecord.metrics);
+  }
+
+  const hasForbiddenEnvelopeFlag = (obj) =>
+    isPlainObject(obj) &&
+    (obj.perSampleEnvelope === true ||
+      obj.postHocEnvelope === true ||
+      obj.oracle_envelope === true ||
+      obj.oracleEnvelope === true ||
+      obj.per_sample_max === true ||
+      obj.perSampleMax === true ||
+      String(obj.kind || '').toLowerCase() === 'envelope');
+
+  if (hasForbiddenEnvelopeFlag(parsedMetrics)) {
+    throw makeError(
+      'POST_HOC_ENVELOPE_FORBIDDEN',
+      'Post-hoc per-sample oracle envelope across branches cannot be recorded as a single method score.'
+    );
+  }
 
   const existingRounds = readTopicRoundsJsonl(resolvedCwd, topicId);
   if (existingRounds.some((r) => Number(r.round) === numRound)) {
     throw makeError('DUPLICATE_ROUND_RECORD', `Round ${roundId} is already recorded for topic "${topicId}".`);
+  }
+
+  // Validate branch-level `raw/b*/metrics.json` before pruning so no branch can smuggle envelope/leakage/row-drop
+  const branchDiskMetrics = harvested.branchRecords.map((b) => b.metrics).filter(isPlainObject);
+  for (const bm of branchDiskMetrics) {
+    if (hasForbiddenEnvelopeFlag(bm)) {
+      throw makeError('POST_HOC_ENVELOPE_FORBIDDEN', 'Branch metrics contain forbidden post-hoc per-sample envelope.');
+    }
+    if (hasBatchLeakageMarker(bm)) {
+      throw makeError('BATCH_STAT_LEAKAGE_DETECTED', `Branch metrics in ${topicId}/${roundId} failed batch leakage canary.`);
+    }
   }
 
   // Inspect optional on-disk `raw/metrics.json` & enforce `DATA_MANIFEST.json -> invariants` anti-row-drop guards
@@ -3259,14 +3420,15 @@ export function memoryRecordRound({
     }
 
     if (canonicalTestCount !== null && canonicalTestCount > 0) {
-      // Independently validate BOTH `diskMetrics` (when present) and CLI `parsedMetrics` to prevent CLI shadowing
-      if (diskMetrics !== null) {
-        const diskN = extractRawNTest(diskMetrics);
-        if (typeof diskN !== 'number' || !Number.isSafeInteger(diskN) || diskN !== canonicalTestCount) {
-          throw makeError(
-            'TEST_SAMPLE_COUNT_MISMATCH',
-            `On-disk raw/metrics.json test sample count mismatch in ${topicId}/${roundId}: n_test=${JSON.stringify(diskN)} !== canonicalTestCount=${canonicalTestCount} (CLI --metrics cannot mask on-disk raw/metrics.json).`
-          );
+      for (const checkObj of [diskMetrics, ...branchDiskMetrics]) {
+        if (checkObj !== null) {
+          const diskN = extractRawNTest(checkObj);
+          if (typeof diskN !== 'number' || !Number.isSafeInteger(diskN) || diskN !== canonicalTestCount) {
+            throw makeError(
+              'TEST_SAMPLE_COUNT_MISMATCH',
+              `On-disk raw metrics test sample count mismatch in ${topicId}/${roundId}: n_test=${JSON.stringify(diskN)} !== canonicalTestCount=${canonicalTestCount} (CLI --metrics cannot mask on-disk raw metrics).`
+            );
+          }
         }
       }
       const cliN = extractRawNTest(parsedMetrics);
@@ -3279,17 +3441,19 @@ export function memoryRecordRound({
     }
 
     if (canonicalTestIdsSha256) {
-      if (diskMetrics !== null) {
-        const diskSha = extractRawTestSha(diskMetrics);
-        if (
-          typeof diskSha !== 'string' ||
-          !diskSha.trim() ||
-          normalizeSha256Token(diskSha) !== normalizeSha256Token(canonicalTestIdsSha256)
-        ) {
-          throw makeError(
-            'TEST_IDS_TAMPERED',
-            `On-disk raw/metrics.json test sample IDs SHA-256 mismatch or missing in ${topicId}/${roundId}: got ${JSON.stringify(diskSha)}, expected "${canonicalTestIdsSha256}".`
-          );
+      for (const checkObj of [diskMetrics, ...branchDiskMetrics]) {
+        if (checkObj !== null) {
+          const diskSha = extractRawTestSha(checkObj);
+          if (
+            typeof diskSha !== 'string' ||
+            !diskSha.trim() ||
+            normalizeSha256Token(diskSha) !== normalizeSha256Token(canonicalTestIdsSha256)
+          ) {
+            throw makeError(
+              'TEST_IDS_TAMPERED',
+              `On-disk raw metrics test sample IDs SHA-256 mismatch or missing in ${topicId}/${roundId}: got ${JSON.stringify(diskSha)}, expected "${canonicalTestIdsSha256}".`
+            );
+          }
         }
       }
       const cliSha = extractRawTestSha(parsedMetrics);
@@ -3304,6 +3468,60 @@ export function memoryRecordRound({
         );
       }
     }
+  }
+
+  // Parse optional experience items BEFORE mutating disk so invalid items fail atomically
+  const rawExpItems = experienceItems ?? experienceUpdates;
+  const parsedExpItems =
+    rawExpItems !== undefined && rawExpItems !== null && rawExpItems !== ''
+      ? typeof rawExpItems === 'string'
+        ? parseJsonParam(rawExpItems, [])
+        : rawExpItems
+      : null;
+  if (parsedExpItems !== null && !Array.isArray(parsedExpItems)) {
+    throw makeError('INVALID_EXPERIENCE_ITEMS', '--experience-items must be a JSON array of experience objects.');
+  }
+  if (parsedExpItems !== null) {
+    const willPromoteRaw =
+      normWinner &&
+      normWinner !== 'none' &&
+      fs.existsSync(path.join(resolvedCwd, 'work', 'experiments', topicId, roundId, 'raw', normWinner, 'metrics.json'))
+        ? `work/experiments/${topicId}/${roundId}/raw/metrics.json`
+        : '';
+    validateExperienceItemsPreWrite(resolvedCwd, parsedExpItems, willPromoteRaw);
+  }
+
+  // Auto-prune eliminated branch folders (`methods/rXX/b*`, `raw/b*`) & heavy `artifacts/**` BEFORE `Round-Seal`!
+  const hasV13Flag = [
+    roundMode,
+    mode,
+    contributionType,
+    winner,
+    selectedBranch,
+    complementary,
+    operator,
+    layer,
+    donors,
+    cost,
+    experienceItems,
+    experienceUpdates,
+    perSampleEnvelope,
+  ].some((v) => v !== undefined && v !== null && v !== '');
+  const shouldAutoPrune =
+    prune !== undefined && prune !== null && prune !== ''
+      ? parseStrictBoolean(prune, 'prune')
+      : hasV13Flag || harvested.sortedBranches.length > 0;
+
+  let pruneResult = null;
+  if (shouldAutoPrune) {
+    pruneResult = pruneRoundCore({
+      cwd: resolvedCwd,
+      topic: topicId,
+      round: numRound,
+      winner: normWinner,
+      complementary: compIds,
+      dryRun: false,
+    });
   }
 
   // Resolve orthogonal `dataParent` & `dataPipeline` axis
@@ -3357,10 +3575,23 @@ export function memoryRecordRound({
   const workspaceMethodPath = `work/topics/${topicId}/methods/${roundId}`;
   const now = new Date().toISOString();
 
+  const prevProtocolRev = Number(bb.protocolRevision || 1);
+  const nextProtocolRevision = normRoundMode === 'correction' ? prevProtocolRev + 1 : prevProtocolRev;
+  const groupId = `g${nextProtocolRevision}`;
+
   const roundEntry = {
     topicId,
     round: numRound,
     roundId,
+    roundMode: normRoundMode,
+    protocolRevision: nextProtocolRevision,
+    groupId,
+    selectedBranch: normWinner || (harvested.sortedBranches.length === 1 ? harvested.sortedBranches[0] : 'b1'),
+    complementary: compIds,
+    layer: normLayer,
+    operator: normOperator,
+    donors: donorList,
+    costRational: parsedCost.str,
     parent: normParent,
     dataParent: normDataParent,
     dataPipeline: effectiveDataPipeline,
@@ -3375,10 +3606,152 @@ export function memoryRecordRound({
     rawMetricsPath: `work/experiments/${topicId}/${roundId}/raw/metrics.json`,
     summary: cleanSummary,
     deadEnd: cleanDeadEnd || null,
+    ...(!shouldAutoPrune && prune === undefined ? { legacyV12Unpruned: true } : {}),
     timestamp: now,
   };
 
   fs.appendFileSync(roundsFilePath(resolvedCwd, topicId), JSON.stringify(roundEntry) + '\n', 'utf8');
+
+  // Append full candidate DAG lineage (`candidates.jsonl`, retaining eliminated/pruned branches!) & `events.jsonl`
+  const candFile = candidatesFilePath(resolvedCwd, topicId);
+  const evFile = eventsFilePath(resolvedCwd, topicId);
+  const onDiskRawRel = `work/experiments/${topicId}/${roundId}/raw/metrics.json`;
+  const hasRawOnDisk = fs.existsSync(path.join(resolvedCwd, 'work', 'experiments', topicId, roundId, 'raw', 'metrics.json'));
+
+  if (harvested.branchRecords.length > 0) {
+    for (const bRec of harvested.branchRecords) {
+      const isWin = normWinner && normWinner !== 'none' ? bRec.branchId === normWinner : false;
+      const isComp = compIds.includes(bRec.branchId);
+      const bStatus = isWin ? 'WINNER' : isComp ? 'COMPLEMENTARY' : 'ELIMINATED';
+      const bScore = isWin && primaryMetric !== null ? primaryMetric : bRec.primaryMetric;
+      const effLayer = bRec.layer || (isWin ? normLayer : 'L3');
+      const effOp = bRec.operator || (isWin ? normOperator : 'local_mutation');
+      const effMod = bRec.modality || (isWin ? normModality : 'code-plugin');
+      const effSite = bRec.site || normSite;
+      const effParent = bRec.parent || (isWin ? normParent : 'R0');
+      const effDonors = Array.isArray(bRec.donors) ? bRec.donors : isWin ? donorList : [];
+      const candObj = {
+        candidateId: `${topicId}-${roundId}-${bRec.branchId}`,
+        topicId,
+        round: numRound,
+        roundId,
+        branchId: bRec.branchId,
+        roundMode: normRoundMode,
+        protocolRevision: nextProtocolRevision,
+        groupId,
+        layer: effLayer,
+        operator: effOp,
+        modality: effMod,
+        site: effSite,
+        parent: effParent,
+        dataParent: bRec.dataParent || normDataParent,
+        donors: effDonors,
+        hypothesis: bRec.hypothesis || cleanSummary,
+        counterfactual: bRec.counterfactual || '',
+        primaryMetric: bScore,
+        metrics: isWin ? parsedMetrics : bRec.metrics,
+        beatSota: isWin ? boolBeatSota : false,
+        status: bStatus,
+        prunedCode: !isWin,
+        timestamp: now,
+      };
+      fs.appendFileSync(candFile, JSON.stringify(candObj) + '\n', 'utf8');
+
+      if (typeof bScore === 'number' && Number.isFinite(bScore)) {
+        const evObj = {
+          eventId: `${topicId}-${roundId}-${bRec.branchId}`,
+          topicId,
+          round: numRound,
+          roundId,
+          branchId: bRec.branchId,
+          roundMode: normRoundMode,
+          protocolRevision: nextProtocolRevision,
+          groupId,
+          source: 'real',
+          status: 'completed',
+          axis: effMod === 'data-pipeline' ? 'data' : 'algorithm',
+          modality: effMod,
+          site: effSite,
+          operator: effOp,
+          parent: effParent,
+          parentType: effParent === 'R0' ? 'baseline' : effDonors.length > 0 ? 'crossover-donor' : 'champion',
+          donors: effDonors,
+          costNum: parsedCost.num.toString(),
+          costDen: parsedCost.den.toString(),
+          costRational: parsedCost.str,
+          costTier: deriveCostTier(parsedCost),
+          score: bScore,
+          beatSota: isWin ? boolBeatSota : false,
+          evidenceRefs: hasRawOnDisk ? [onDiskRawRel] : [],
+          timestamp: now,
+        };
+        fs.appendFileSync(evFile, JSON.stringify(evObj) + '\n', 'utf8');
+      }
+    }
+  } else {
+    const singleBranchId = normWinner && normWinner !== 'none' ? normWinner : 'b1';
+    fs.appendFileSync(
+      candFile,
+      JSON.stringify({
+        candidateId: `${topicId}-${roundId}-${singleBranchId}`,
+        topicId,
+        round: numRound,
+        roundId,
+        branchId: singleBranchId,
+        roundMode: normRoundMode,
+        protocolRevision: nextProtocolRevision,
+        groupId,
+        layer: normLayer,
+        operator: normOperator,
+        modality: normModality,
+        site: normSite,
+        parent: normParent,
+        dataParent: normDataParent,
+        donors: donorList,
+        hypothesis: cleanSummary,
+        primaryMetric,
+        metrics: parsedMetrics,
+        beatSota: boolBeatSota,
+        status: cleanDeadEnd ? 'ELIMINATED' : 'WINNER',
+        prunedCode: false,
+        timestamp: now,
+      }) + '\n',
+      'utf8'
+    );
+    if (typeof primaryMetric === 'number' && Number.isFinite(primaryMetric)) {
+      fs.appendFileSync(
+        evFile,
+        JSON.stringify({
+          eventId: `${topicId}-${roundId}-${singleBranchId}`,
+          topicId,
+          round: numRound,
+          roundId,
+          branchId: singleBranchId,
+          roundMode: normRoundMode,
+          protocolRevision: nextProtocolRevision,
+          groupId,
+          source: 'real',
+          status: 'completed',
+          axis: normModality === 'data-pipeline' ? 'data' : 'algorithm',
+          modality: normModality,
+          site: normSite,
+          operator: normOperator,
+          parent: normParent,
+          parentType: normParent === 'R0' ? 'baseline' : donorList.length > 0 ? 'crossover-donor' : 'champion',
+          donors: donorList,
+          costNum: parsedCost.num.toString(),
+          costDen: parsedCost.den.toString(),
+          costRational: parsedCost.str,
+          costTier: deriveCostTier(parsedCost),
+          score: primaryMetric,
+          beatSota: boolBeatSota,
+          evidenceRefs: hasRawOnDisk ? [onDiskRawRel] : [],
+          timestamp: now,
+        }) + '\n',
+        'utf8'
+      );
+    }
+  }
 
   // Update `blackboard.json` O(1) snapshot
   const siteTracker = Object.create(null);
@@ -3394,9 +3767,10 @@ export function memoryRecordRound({
     status: 'ACTIVE',
     rounds: [],
   };
+  const countSearchTry = normRoundMode === 'search';
   const nextSite = {
-    tries: (Number(prevSite.tries) || 0) + 1,
-    nonSotaTries: (Number(prevSite.nonSotaTries) || 0) + (boolBeatSota ? 0 : 1),
+    tries: (Number(prevSite.tries) || 0) + (countSearchTry ? 1 : 0),
+    nonSotaTries: (Number(prevSite.nonSotaTries) || 0) + (countSearchTry && !boolBeatSota ? 1 : 0),
     beatSotaCount: (Number(prevSite.beatSotaCount) || 0) + (boolBeatSota ? 1 : 0),
     status: prevSite.status === 'EXHAUSTED' ? 'EXHAUSTED' : 'ACTIVE',
     rounds: [...(Array.isArray(prevSite.rounds) ? prevSite.rounds : []), roundId],
@@ -3411,13 +3785,57 @@ export function memoryRecordRound({
   }
   siteTracker[normSite] = nextSite;
 
-  // Champion maintenance: never let degraded rounds, dead-ends, or ablation/stress/scaling sweeps clobber best round!
+  // 3-Mode `stagnationCounter` (`evidence` & `correction` freeze patience counter!)
+  let minSignificantDelta = 0.005;
+  if (fs.existsSync(budgetFilePath(resolvedCwd))) {
+    try {
+      const bObj = JSON.parse(fs.readFileSync(budgetFilePath(resolvedCwd), 'utf8'));
+      if (Number.isFinite(Number(bObj?.convergence?.minSignificantDelta))) {
+        minSignificantDelta = Number(bObj.convergence.minSignificantDelta);
+      }
+    } catch {
+      /* fallback 0.005 */
+    }
+  }
+
+  let nextStagnationCounter = Number(bb.stagnationCounter || 0);
+  if (normRoundMode === 'correction') {
+    nextStagnationCounter = 0;
+  } else if (normRoundMode === 'search') {
+    const prevChampMetric =
+      isPlainObject(bb.champion) && typeof bb.champion.primaryMetric === 'number' ? bb.champion.primaryMetric : null;
+    const improvedOverChamp =
+      prevChampMetric !== null && primaryMetric !== null
+        ? higherIsBetter
+          ? primaryMetric - prevChampMetric >= minSignificantDelta
+          : prevChampMetric - primaryMetric >= minSignificantDelta
+        : false;
+    const firstTimeBeatSota = boolBeatSota && !Boolean(bb.evidenceChecklist?.beatSota);
+    if ((prevChampMetric === null && boolBeatSota) || firstTimeBeatSota || improvedOverChamp) {
+      nextStagnationCounter = 0;
+    } else {
+      nextStagnationCounter += 1;
+    }
+    if (nextStagnationCounter >= 3) {
+      roundWarnings.push(
+        `STAGNATION_PATIENCE_REACHED: ${nextStagnationCounter} consecutive search rounds without significant gain — allocate a novel_exploration slot in the next round!`
+      );
+    }
+  }
+
+  // Champion maintenance: never let degraded rounds, dead-ends, `winner=none`, or ablation/stress/scaling sweeps clobber best round!
   let nextChampion = isPlainObject(bb.champion) ? { ...bb.champion } : null;
-  const canCompeteForChampion = !cleanDeadEnd && ['explore', 'lean-down', 'multiseed'].includes(normKind);
+  const canCompeteForChampion =
+    !cleanDeadEnd &&
+    normWinner !== 'none' &&
+    (['explore', 'lean-down', 'multiseed'].includes(normKind) || normRoundMode === 'correction');
   if (canCompeteForChampion) {
     const candidateChampion = {
       round: numRound,
       roundId,
+      selectedBranch: roundEntry.selectedBranch,
+      groupId,
+      protocolRevision: nextProtocolRevision,
       parent: normParent,
       dataParent: normDataParent,
       dataPipeline: effectiveDataPipeline,
@@ -3426,6 +3844,7 @@ export function memoryRecordRound({
       configPath: `${workspaceMethodPath}/config.json`,
       site: normSite,
       modality: normModality,
+      operator: normOperator,
       kind: normKind,
       beatSota: boolBeatSota,
       primaryMetric,
@@ -3433,7 +3852,7 @@ export function memoryRecordRound({
       summary: cleanSummary,
     };
 
-    if (!nextChampion) {
+    if (!nextChampion || normRoundMode === 'correction') {
       nextChampion = candidateChampion;
     } else if (boolBeatSota && !nextChampion.beatSota) {
       nextChampion = candidateChampion;
@@ -3460,8 +3879,37 @@ export function memoryRecordRound({
     }
   }
 
+  // Update Complementary Archive (`<= 6` empirical donor pool)
+  const slug = pluginSlug();
+  let compArchive = Array.isArray(bb.complementaryArchive)
+    ? bb.complementaryArchive.filter(isPlainObject).map(sanitizePlainObject)
+    : [];
+  for (const cId of compIds) {
+    const cRec = harvested.branchRecords.find((b) => b.branchId === cId);
+    const donorId = `${topicId}-${roundId}-${cId}`;
+    compArchive = compArchive.filter((d) => d.donorId !== donorId);
+    compArchive.push({
+      donorId,
+      topicId,
+      round: numRound,
+      roundId,
+      branchId: cId,
+      donorPath: `.${slug}/memory/topics/${topicId}/donors/${donorId}`,
+      site: cRec?.site || normSite,
+      modality: cRec?.modality || normModality,
+      operator: cRec?.operator || normOperator,
+      primaryMetric: cRec?.primaryMetric ?? null,
+      metrics: cRec?.metrics || null,
+      addedAt: now,
+    });
+  }
+  if (compArchive.length > MAX_COMPLEMENTARY_POOL_SIZE) {
+    compArchive = compArchive.slice(-MAX_COMPLEMENTARY_POOL_SIZE);
+  }
+
   // Dual-track transition (`explore-sites` -> `paper-evidence`) & `evidenceChecklist`
   const checklist = {
+    ...(isPlainObject(bb.evidenceChecklist) ? sanitizePlainObject(bb.evidenceChecklist) : {}),
     beatSota: Boolean(bb.evidenceChecklist?.beatSota),
     leanDown: Boolean(bb.evidenceChecklist?.leanDown),
     ablation: Boolean(bb.evidenceChecklist?.ablation),
@@ -3481,6 +3929,11 @@ export function memoryRecordRound({
   if (normKind === 'stress') checklist.stress = true;
   if (normKind === 'scaling') checklist.scaling = true;
   if (normKind === 'multiseed') checklist.multiseed = true;
+  if (checklistItems !== undefined && checklistItems !== null && checklistItems !== '') {
+    for (const cKey of parseCsvList(checklistItems)) {
+      if (!FORBIDDEN_OBJECT_KEYS.has(cKey)) checklist[cKey] = true;
+    }
+  }
 
   // Dead-end blacklist tracking
   const deadEndList = Array.isArray(bb.deadEndBlacklist) ? [...bb.deadEndBlacklist] : [];
@@ -3531,14 +3984,67 @@ export function memoryRecordRound({
     if (!mergedWarnings.includes(w)) mergedWarnings.push(w);
   }
 
+  // Single-writer versioned `experience-board.md` publication
+  let expPublication = null;
+  if (parsedExpItems !== null || hasV13Flag || harvested.sortedBranches.length > 0) {
+    const autoItems =
+      parsedExpItems !== null
+        ? parsedExpItems
+        : hasRawOnDisk
+          ? [
+              {
+                status: cleanDeadEnd ? 'challenged' : 'supported',
+                factKind: 'measured',
+                scope: `${normModality} @ ${normSite} (${groupId})`,
+                claim:
+                  cleanSummary ||
+                  `Round ${roundId} (${normRoundMode}) observed primaryMetric=${primaryMetric ?? 'n/a'} on ${normSite}.`,
+                evidenceRefs: [onDiskRawRel],
+              },
+            ]
+          : [
+              {
+                status: 'unverified',
+                factKind: 'measured',
+                scope: `${normModality} @ ${normSite} (${groupId})`,
+                claim:
+                  cleanSummary ||
+                  `Round ${roundId} (${normRoundMode}) recorded primaryMetric=${primaryMetric ?? 'n/a'} on ${normSite}.`,
+                evidenceRefs: [],
+              },
+            ];
+    expPublication = publishExperienceBoard({
+      resolvedCwd,
+      topicId,
+      roundId,
+      prevRevision: Number(bb.experienceRevision || 0),
+      champion: nextChampion,
+      complementaryArchive: compArchive,
+      newItems: autoItems,
+    });
+  }
+
   bb.completedRounds = completedRounds;
   bb.currentTrack = nextTrack;
+  bb.roundMode = normRoundMode;
+  bb.protocolRevision = nextProtocolRevision;
+  bb.groupId = groupId;
+  bb.stagnationCounter = nextStagnationCounter;
+  bb.contributionType = normContribType;
   bb.champion = nextChampion;
+  bb.complementaryArchive = compArchive;
+  if (expPublication) {
+    bb.experienceRevision = expPublication.experienceRevision;
+    bb.experienceSha256 = expPublication.experienceSha256;
+  }
   bb.siteTracker = siteTracker;
   bb.deadEndBlacklist = deadEndList;
   bb.evidenceChecklist = checklist;
   bb.warnings = mergedWarnings;
-  bb.recommendedNextFocus = recommendedNextFocus;
+  bb.recommendedNextFocus =
+    nextStagnationCounter >= 3 && nextTrack !== 'paper-evidence'
+      ? `NOVEL_EXPLORATION_REQUIRED: ${nextStagnationCounter} stagnant search rounds; allocate a novel_exploration branch on an orthogonal L1..L4 layer.`
+      : recommendedNextFocus;
   bb.updatedAt = now;
   atomicWriteJson(bbPath, bb);
 
@@ -3565,13 +4071,22 @@ export function memoryRecordRound({
     topicId,
     round: numRound,
     roundId,
+    roundMode: normRoundMode,
+    protocolRevision: nextProtocolRevision,
+    groupId,
+    stagnationCounter: nextStagnationCounter,
     sealedPath: workspaceMethodPath,
     currentTrack: nextTrack,
     champion: nextChampion,
+    complementaryArchive: compArchive,
+    experienceRevision: bb.experienceRevision ?? 0,
+    experienceSha256: bb.experienceSha256 ?? null,
+    experienceBoard: expPublication,
+    pruneResult,
     siteStatus: nextSite,
     evidenceChecklist: checklist,
     warnings: roundWarnings,
-    recommendedNextFocus,
+    recommendedNextFocus: bb.recommendedNextFocus,
     blackboard: bb,
   };
 }
@@ -3628,13 +4143,26 @@ export function memoryConcludeTopic({
       : defaultNoveltyOk;
 
   const cl = bb.evidenceChecklist || {};
-  const isSucceeded =
-    normEarly === 'NONE' &&
-    Boolean(cl.multiseed) &&
-    Boolean(cl.ablation) &&
-    Boolean(cl.beatSota) &&
-    boolRepro &&
-    boolNovelty;
+  let isSucceeded = false;
+  if (normEarly === 'NONE') {
+    if (bb.contributionType) {
+      const adaptive = evaluateAdaptiveChecklist({
+        contributionType: bb.contributionType,
+        checklist: cl,
+        noveltyStatus: { latest: boolNovelty ? 'CLEAR' : 'NONE' },
+        reproPassed: boolRepro,
+        champion: bb.champion,
+      });
+      isSucceeded = adaptive.readyForSucceeded;
+    } else {
+      isSucceeded =
+        Boolean(cl.multiseed) &&
+        Boolean(cl.ablation) &&
+        Boolean(cl.beatSota) &&
+        boolRepro &&
+        boolNovelty;
+    }
+  }
 
   const verdict = isSucceeded ? 'SUCCEEDED' : normEarly === 'NONE' ? 'PIVOTED_AFTER_10' : 'PIVOTED_EARLY';
   const now = new Date().toISOString();
@@ -3770,15 +4298,17 @@ export function memoryConcludeTopic({
 export function memoryQuery({
   cwd = process.cwd(),
   mode = 'brief',
+  type = '',
   topic = '',
+  contributionType = '',
   allTopics = false,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  const normMode = String(mode || 'brief').trim().toLowerCase();
+  const normMode = String(type || mode || 'brief').trim().toLowerCase();
   if (!VALID_MEMORY_QUERIES.has(normMode)) {
     throw makeError(
       'INVALID_MEMORY_QUERY',
-      `Unknown memory query "${mode}" (expected brief, best, blacklist, matrix, or checklist).`
+      `Unknown memory query "${type || mode}" (expected brief, best, blacklist, matrix, checklist, donors, or experience).`
     );
   }
 
@@ -3898,30 +4428,56 @@ export function memoryQuery({
     };
   }
 
-  // `checklist`
+  if (normMode === 'donors') {
+    return {
+      ok: true,
+      query: 'donors',
+      topicId,
+      champion: bb.champion,
+      complementaryCount: Array.isArray(bb.complementaryArchive) ? bb.complementaryArchive.length : 0,
+      complementaryArchive: bb.complementaryArchive || [],
+    };
+  }
+
+  if (normMode === 'experience') {
+    const expPath = experienceBoardFilePath(resolvedCwd, topicId);
+    const markdown = fs.existsSync(expPath) ? fs.readFileSync(expPath, 'utf8') : '';
+    return {
+      ok: true,
+      query: 'experience',
+      topicId,
+      experienceRevision: Number(bb.experienceRevision || 0),
+      experienceSha256: bb.experienceSha256 || null,
+      markdown,
+    };
+  }
+
+  // `checklist` (100% legacy compatible when contributionType is unset; adaptive 5-contribution-type bridge when set)
   const cl = bb.evidenceChecklist || {};
-  const missingItems = [];
-  if (!cl.beatSota) missingItems.push('beatSota');
-  if (!cl.leanDown) missingItems.push('leanDown');
-  if (!cl.ablation) missingItems.push('ablation');
-  if (!cl.stress) missingItems.push('stress');
-  if (!cl.scaling) missingItems.push('scaling');
-  if (!cl.multiseed) missingItems.push('multiseed');
-  const noveltyOk = ['CLEAR', 'OVERLAP_ADDED_BASELINE'].includes(String(bb.noveltyStatus?.latest || ''));
-  if (!noveltyOk) missingItems.push('noveltyClear');
+  const effectiveContrib = contributionType || bb.contributionType || null;
+  const evalRes = evaluateAdaptiveChecklist({
+    contributionType: effectiveContrib,
+    checklist: cl,
+    noveltyStatus: bb.noveltyStatus,
+    reproPassed: Boolean(bb.reproPassed),
+    champion: bb.champion,
+  });
 
   return {
     ok: true,
     query: 'checklist',
     topicId,
+    ...(evalRes.contributionType
+      ? { contributionType: evalRes.contributionType, requiredChecks: evalRes.requiredChecks }
+      : {}),
     completedRounds: bb.completedRounds,
     roundsPerTopic: bb.roundsPerTopic,
     currentTrack: bb.currentTrack,
     evidenceChecklist: cl,
     noveltyStatus: bb.noveltyStatus,
     reproPassed: Boolean(bb.reproPassed),
-    missingItems,
-    readyForSucceeded: Boolean(cl.beatSota && cl.ablation && cl.multiseed && noveltyOk && bb.reproPassed),
+    missingItems: evalRes.missingItems,
+    readyForSucceeded: evalRes.readyForSucceeded,
   };
 }
 
@@ -4539,9 +5095,15 @@ export function checkHumanDocs({
     const pkRel = 'work/deliverables/paper-kit';
     const pkAbs = path.join(resolvedCwd, 'work', 'deliverables', 'paper-kit');
     const pkStat = safeLstat(pkAbs);
+    const pkEntries = pkStat && !pkStat.isSymbolicLink() && pkStat.isDirectory() ? fs.readdirSync(pkAbs) : [];
+    const isLineageStagingOnly =
+      !Boolean(requirePaperKit) &&
+      pkEntries.length === 1 &&
+      pkEntries[0] === 'results' &&
+      fs.existsSync(path.join(pkAbs, 'results', 'evolution_series.json'));
     if (pkStat && pkStat.isSymbolicLink()) {
       pushDocSymlink(pkRel);
-    } else if ((pkStat && pkStat.isDirectory()) || Boolean(requirePaperKit)) {
+    } else if (Boolean(requirePaperKit) || (pkStat && pkStat.isDirectory() && !isLineageStagingOnly)) {
       if (!pkStat || !pkStat.isDirectory()) {
         violations.push({
           file: pkRel,
@@ -4659,6 +5221,8 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'deliverables',
   'paper-kit',
   'data-profile',
+  'per-sample-envelope',
+  'prune',
 ]);
 
 function parseCliPositionalsAndFlags(argv) {
@@ -4756,10 +5320,47 @@ if (isMain) {
         );
       }
       process.exit(res.ok ? 0 : 2);
-    } else if (cmd === 'memory' && sub === 'add-topic') {
+    } else if (cmd === 'evolution' && sub === 'propose') {
+      const res = evolutionPropose({
+        cwd,
+        topic: flags.topic || 'T1',
+        round: flags.round ?? 1,
+        branch: flags.branch || 'b1',
+        layer: flags.layer || 'L3',
+        operator: flags.operator || 'local_mutation',
+        modality: flags.modality || 'code-patch',
+        site: flags.site || '',
+        parent: flags.parent || 'R0',
+        donors: flags.donors || '',
+        hypothesis: flags.hypothesis || '',
+        counterfactual: flags.counterfactual || '',
+        predictedMetrics: flags['predicted-metrics'] ?? null,
+        mechanisms: flags.mechanisms || '',
+        innovationCount: flags['innovation-count'],
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `EVOLUTION_PROPOSED: ${res.topicId}/${res.roundId}/${res.branchId} op=${res.proposal.operator} (${res.proposalPath})`
+      );
+    } else if (cmd === 'evolution' && sub === 'freeze-matrix') {
+      const res = evolutionFreezeMatrix({
+        cwd,
+        topic: flags.topic || 'T1',
+        round: flags.round ?? 1,
+        mode: flags.mode || flags['round-mode'] || 'search',
+        feedbackSummary: flags['feedback-summary'] || flags.feedback || '',
+        waves: flags.waves,
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `EVOLUTION_MATRIX_FROZEN: ${res.topicId}/${res.roundId} mode=${res.roundMode} branches=${res.branchCount} (${res.matrixPath})`
+      );
+    } else if (cmd === 'memory' && (sub === 'add-topic' || sub === 'init')) {
       const res = memoryAddTopic({
         cwd,
-        topic: flags.topic,
+        topic: sub === 'init' ? flags.topic || 'T1' : flags.topic,
         title: flags.title || '',
         sharedHarness: flags['shared-harness'] || 'default',
         bottleneckTarget: flags['bottleneck-target'] || '',
@@ -4798,6 +5399,18 @@ if (isMain) {
         summary: flags.summary || '',
         deadEnd: flags['dead-end'] || '',
         strict: Boolean(flags.strict),
+        roundMode: flags['round-mode'] || flags.mode,
+        contributionType: flags['contribution-type'],
+        winner: flags.winner ?? flags['selected-branch'],
+        complementary: flags.complementary,
+        operator: flags.operator,
+        layer: flags.layer,
+        donors: flags.donors,
+        cost: flags.cost,
+        experienceItems: flags['experience-items'] ?? flags['experience-updates'],
+        perSampleEnvelope: flags['per-sample-envelope'],
+        checklistItems: flags['checklist-items'],
+        prune: flags.prune !== undefined ? flags.prune : true,
       });
       if (asJson) {
         console.log(JSON.stringify(res, null, 2));
@@ -4821,12 +5434,14 @@ if (isMain) {
           : `TOPIC_CONCLUDED: ${res.topicId} verdict=${res.verdict}${res.nextActiveTopic ? ` nextTopic=${res.nextActiveTopic}` : ''}`
       );
     } else if (cmd === 'memory' && sub === 'query') {
-      const qMode = arg3 || flags.mode || 'brief';
+      const qMode = arg3 || flags.type || flags.mode || 'brief';
       const res = memoryQuery({
         cwd,
         mode: qMode,
+        type: flags.type || '',
         topic: flags.topic || '',
         allTopics: Boolean(flags['all-topics']),
+        contributionType: flags['contribution-type'] || '',
       });
       if (asJson) {
         console.log(JSON.stringify(res, null, 2));
@@ -4844,7 +5459,29 @@ if (isMain) {
       } else {
         console.log(JSON.stringify(res, null, 2));
       }
-    } else if (cmd === 'novelty-check') {
+    } else if (cmd === 'memory' && sub === 'replay') {
+      const res = memoryReplay({
+        cwd,
+        topic: flags.topic || 'T1',
+        budget: flags.budget,
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `MEMORY_REPLAY [${res.topicId}]: status=${res.status} completedRounds=${res.completedRounds}`
+      );
+    } else if (cmd === 'memory' && sub === 'export-lineage') {
+      const res = memoryExportLineage({
+        cwd,
+        topic: flags.topic || 'T1',
+        outDir: flags['out-dir'] || 'work/deliverables/paper-kit/results',
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `LINEAGE_EXPORTED [${res.topicId}]: candidates=${res.candidatesCount} csv=${res.csvPath} series=${res.seriesPath}`
+      );
+    } else if (cmd === 'novelty-check' || (cmd === 'memory' && sub === 'check-novelty')) {
       const res = checkNoveltyAudit({
         cwd,
         topic: flags.topic,
@@ -5016,7 +5653,7 @@ if (isMain) {
       console.log(asJson ? JSON.stringify(res, null, 2) : `CACHE_FAILURE_ACTION: ${res.action}`);
     } else {
       console.log(
-        'Commands: project-init | layout-check | memory <add-topic|lock-baselines|record-round|conclude-topic|query> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
+        'Commands: project-init | layout-check | evolution <propose|freeze-matrix> | memory <init|add-topic|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
       );
       process.exit(cmd ? 2 : 0);
     }

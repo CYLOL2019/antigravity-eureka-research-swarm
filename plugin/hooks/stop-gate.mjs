@@ -36,6 +36,7 @@ import {
   stateRoot,
   transcriptMatchesThisPlugin,
 } from './lib-swarm-scope.mjs';
+import { checkRoundCleanroomViolations } from './lib-evolution-core.mjs';
 import { checkHumanDocs } from './research-ledger-cli.mjs';
 
 function hasNonEmptyFile(filePath) {
@@ -107,6 +108,22 @@ function verifyProjectDocPurityIfActive(ctx) {
     return {
       ok: false,
       detail: `human report purity check failed (${first.rule}): ${first.detail}`,
+    };
+  }
+  return { ok: true };
+}
+
+function verifyRoundCleanroomIfActive(ctx) {
+  if (!ctx.hasExplicitCwd) return { ok: true };
+  const projState = readProjectConfig(ctx.cwd, ctx.slug);
+  if (!projState.exists) return { ok: true };
+  if (projState.corrupt) return { ok: false, detail: projState.reason };
+  const cleanViolations = checkRoundCleanroomViolations(ctx.cwd);
+  if (cleanViolations.length > 0) {
+    const first = cleanViolations[0];
+    return {
+      ok: false,
+      detail: `round cleanroom check failed (${first.rule}): ${first.detail}`,
     };
   }
   return { ok: true };
@@ -277,6 +294,8 @@ export const ROLE_CONTRACTS = {
         }
         const purity = verifyProjectDocPurityIfActive(ctx);
         if (!purity.ok) return purity;
+        const cleanroom = verifyRoundCleanroomIfActive(ctx);
+        if (!cleanroom.ok) return cleanroom;
       }
       return { ok: true };
     },
@@ -363,6 +382,8 @@ export const ROLE_CONTRACTS = {
         }
         const purity = verifyProjectDocPurityIfActive(ctx);
         if (!purity.ok) return purity;
+        const cleanroom = verifyRoundCleanroomIfActive(ctx);
+        if (!cleanroom.ok) return cleanroom;
       }
       return { ok: true };
     },

@@ -36,6 +36,7 @@ import {
   safeOwnGet,
   stateRoot,
 } from './lib-swarm-scope.mjs';
+import { pruneRoundCore, recommendBranchesCore } from './lib-evolution-core.mjs';
 import {
   approveSchedule,
   blackboardFilePath,
@@ -59,6 +60,9 @@ export const VALID_ALLOC_DECISIONS = new Set([
 export const VALID_WORKLOAD_TYPES = new Set([
   'general',
   'standard',
+  'heavy-train',
+  'light-train',
+  'fast-eval',
   'latency-bench',
   'multi-seed',
   'multiseed',
@@ -1491,12 +1495,127 @@ function largestPowerOfTwoAtMost(n) {
   return p;
 }
 
+function resolveActivePreset(resolvedCwd, explicitPreset) {
+  if (explicitPreset !== undefined && explicitPreset !== null && String(explicitPreset).trim() !== '') {
+    return String(explicitPreset).trim().toLowerCase();
+  }
+  const projState = readProjectConfig(resolvedCwd, pluginSlug());
+  if (projState.project?.preset) return String(projState.project.preset).trim().toLowerCase();
+  const bPath = budgetFilePath(resolvedCwd);
+  if (fs.existsSync(bPath)) {
+    try {
+      const b = JSON.parse(fs.readFileSync(bPath, 'utf8'));
+      if (b?.preset) return String(b.preset).trim().toLowerCase();
+    } catch {
+      /* ignore */
+    }
+  }
+  return 'standard';
+}
+
+export function recommendBranches({
+  cwd = process.cwd(),
+  preset,
+  roundMode = 'search',
+  workload,
+  workloadType,
+  profile,
+  minVramGb,
+  reqVramMb,
+  maxGpuUtilPct = 85,
+  branchesPerRound = 'auto',
+  device = 'auto',
+  sampleMs = 80,
+  mockHardware,
+} = {}) {
+  const resolvedCwd = path.resolve(cwd);
+  const effectiveWorkloadRaw = String(profile || workload || workloadType || 'general').trim().toLowerCase();
+  if (!VALID_WORKLOAD_TYPES.has(effectiveWorkloadRaw)) {
+    throw makeError(
+      'INVALID_WORKLOAD_TYPE',
+      `--workload-type / --workload must be one of [${[...VALID_WORKLOAD_TYPES].join(', ')}] (got "${profile || workload || workloadType}").`
+    );
+  }
+  const normWorkload = effectiveWorkloadRaw === 'standard' ? 'general' : effectiveWorkloadRaw;
+  const effectivePreset = resolveActivePreset(resolvedCwd, preset);
+
+  let explicitCpuOnly = String(device || 'auto').trim().toLowerCase() === 'cpu';
+  let effectiveReqVramMb = 4096;
+  if (minVramGb !== undefined && minVramGb !== null && minVramGb !== '') {
+    const gb = requireFiniteNonNegative(minVramGb, 'minVramGb');
+    if (gb === 0) explicitCpuOnly = true;
+    effectiveReqVramMb = Math.round(gb * 1024);
+  } else if (reqVramMb !== undefined && reqVramMb !== null && reqVramMb !== '') {
+    const mb = requireFiniteNonNegative(reqVramMb, 'reqVramMb');
+    if (mb === 0) explicitCpuOnly = true;
+    effectiveReqVramMb = Math.round(mb);
+  }
+  const effectiveMaxGpuUtil = requireFiniteNonNegative(maxGpuUtilPct ?? 85, 'maxGpuUtilPct');
+
+  const probeRes = probeHardware({ cwd: resolvedCwd, sampleMs, mockHardware, persist: false });
+  const hw = probeRes.hardwareSummary;
+  const eligibleGpuCount = explicitCpuOnly
+    ? 0
+    : hw.gpus.filter((g) => g.effectiveFreeMb >= effectiveReqVramMb && g.utilPct <= effectiveMaxGpuUtil).length;
+
+  const rec = recommendBranchesCore({
+    preset: effectivePreset,
+    roundMode,
+    workload: normWorkload,
+    branchesPerRound,
+    hardwareSummary: hw,
+    eligibleGpuCount,
+    explicitCpuOnly,
+  });
+
+  return {
+    ok: true,
+    ...rec,
+    reqVramMb: effectiveReqVramMb,
+    hardwareSummary: hw,
+  };
+}
+
+export function pruneRound({
+  cwd = process.cwd(),
+  topic = 'T1',
+  round = 1,
+  winner = '',
+  complementary = [],
+  dryRun = false,
+} = {}) {
+  const resolvedCwd = path.resolve(cwd);
+  const res = pruneRoundCore({ cwd: resolvedCwd, topic, round, winner, complementary, dryRun });
+  const nowIso = new Date().toISOString();
+  const cacheEntriesUpdated = !dryRun ? syncEvictedCacheEntries(resolvedCwd, res.purgedHeavyFiles, nowIso) : 0;
+
+  if (!dryRun && safeLstat(resourceStateFilePath(resolvedCwd))) {
+    const state = readResourceState(resolvedCwd);
+    state.gcHistory.push({
+      timestamp: nowIso,
+      kind: 'prune-round',
+      topicId: res.topicId,
+      roundId: res.roundId,
+      winner: res.winner,
+      reclaimedBytes: res.reclaimedBytes,
+      reclaimedGb: res.reclaimedGb,
+      deletedCount: res.deletedBranchDirs.length + res.purgedHeavyFiles.length,
+    });
+    writeResourceState(resolvedCwd, state);
+  }
+
+  return { ...res, cacheEntriesUpdated };
+}
+
 export function allocateResources({
   cwd = process.cwd(),
   topic = '',
   round = 1,
   route = 'main',
   shards,
+  preset,
+  roundMode = 'search',
+  branchesPerRound,
   gpus,
   requestedGpus,
   minVramGb,
@@ -1535,10 +1654,17 @@ export function allocateResources({
   const boolAutoGc = parseOptionalBoolean(autoGc, 'auto-gc', true);
   const boolApprove = parseOptionalBoolean(approve, 'approve', false);
 
-  const hasExplicitShards = shards !== undefined && shards !== null && shards !== '';
+  const isAutoShards =
+    (shards !== undefined && String(shards).trim().toLowerCase() === 'auto') ||
+    ((shards === undefined || shards === null || shards === '') &&
+      branchesPerRound !== undefined &&
+      branchesPerRound !== null &&
+      String(branchesPerRound).trim() !== '');
+
+  const hasExplicitShards = !isAutoShards && shards !== undefined && shards !== null && shards !== '';
   let numShards = hasExplicitShards ? Math.floor(requireFiniteNonNegative(shards, 'shards')) : 1;
-  if (numShards < 1) {
-    throw makeError('INVALID_SHARDS', `--shards must be >= 1 (got "${shards}").`);
+  if (!isAutoShards && numShards < 1) {
+    throw makeError('INVALID_SHARDS', `--shards must be >= 1 or "auto" (got "${shards}").`);
   }
 
   const rawGpusParam = gpus !== undefined && gpus !== null && gpus !== '' ? gpus : requestedGpus;
@@ -1664,6 +1790,24 @@ export function allocateResources({
   const freeScaled = Math.max(1, Math.floor(Number(hw.estFreeCores || effCores) * 0.75));
   const safeThreads = Math.max(1, Math.min(reserveCap, freeScaled));
 
+  const preEligibleGpus = explicitCpuOnly
+    ? []
+    : [...hw.gpus].filter((g) => g.effectiveFreeMb >= effectiveReqVramMb && g.utilPct <= effectiveMaxGpuUtil);
+
+  let branchRec = null;
+  if (isAutoShards) {
+    branchRec = recommendBranchesCore({
+      preset: resolveActivePreset(resolvedCwd, preset),
+      roundMode,
+      workload: normWorkload,
+      branchesPerRound: branchesPerRound ?? 'auto',
+      hardwareSummary: hw,
+      eligibleGpuCount: preEligibleGpus.length,
+      explicitCpuOnly,
+    });
+    numShards = branchRec.recommendedBranches;
+  }
+
   // Step 2: CPU-Only Approval (`CPU_ONLY_APPROVED`)
   if (hw.gpuCount === 0 || explicitCpuOnly) {
     const env = {
@@ -1685,6 +1829,8 @@ export function allocateResources({
       topicId,
       round: normRound.roundNum,
       roundId: normRound.roundId,
+      requestedShards: numShards,
+      ...(branchRec ? { recommendedBranches: branchRec.recommendedBranches, branchReason: branchRec.reason } : {}),
       safeThreads,
       env,
       leaseId: null,
@@ -1696,13 +1842,11 @@ export function allocateResources({
   }
 
   // Step 3: Multi-GPU Eligibility Scoring (`effectiveFreeMb >= reqVramMb && utilPct <= maxGpuUtilPct`)
-  const eligibleGpus = [...hw.gpus]
-    .filter((g) => g.effectiveFreeMb >= effectiveReqVramMb && g.utilPct <= effectiveMaxGpuUtil)
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      if (b.effectiveFreeMb !== a.effectiveFreeMb) return b.effectiveFreeMb - a.effectiveFreeMb;
-      return a.index - b.index;
-    });
+  const eligibleGpus = [...preEligibleGpus].sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.effectiveFreeMb !== a.effectiveFreeMb) return b.effectiveFreeMb - a.effectiveFreeMb;
+    return a.index - b.index;
+  });
 
   if (eligibleGpus.length === 0) {
     return {
@@ -1788,6 +1932,7 @@ export function allocateResources({
       requestedShards: numShards,
       allocatedShards: activeShardCount,
       deferredShards: Math.max(0, numShards - activeShardCount),
+      ...(branchRec ? { recommendedBranches: branchRec.recommendedBranches, branchReason: branchRec.reason } : {}),
       gpuIndices,
       ports,
       shards: shardPlans,
@@ -1903,6 +2048,8 @@ export function allocateResources({
     topicId,
     round: normRound.roundNum,
     roundId: normRound.roundId,
+    requestedShards: numShards,
+    ...(branchRec ? { recommendedBranches: branchRec.recommendedBranches, branchReason: branchRec.reason } : {}),
     gpuIndex: bestGpu.index,
     gpuIndices: [bestGpu.index],
     cudaVisibleDevices: String(bestGpu.index),
@@ -2837,6 +2984,26 @@ if (isMain) {
             `RESOURCE_PROBE: cpuBusy=${hw.cpuBusyPct}% ramAvail=${hw.availableRamGb}GB gpus=${hw.gpuCount} diskFree=${hw.diskFreeGb}GB`
           );
         }
+      } else if (cmd === 'recommend-branches') {
+        const res = recommendBranches({
+          cwd,
+          preset: flags.preset,
+          roundMode: flags['round-mode'] || flags.mode || 'search',
+          workload: flags.workload || flags['workload-type'] || flags.profile || 'general',
+          minVramGb: flags['min-vram-gb'],
+          reqVramMb: flags['req-vram-mb'] ?? flags['min-vram-mb'],
+          maxGpuUtilPct: flags['max-gpu-util-pct'] ?? 85,
+          branchesPerRound: flags['branches-per-round'] ?? 'auto',
+          device: flags.device || 'auto',
+          sampleMs: flags['sample-ms'] !== undefined ? Number(flags['sample-ms']) : 60,
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(
+            `RECOMMENDED_BRANCHES: ${res.recommendedBranches} (preset=${res.preset} mode=${res.roundMode} reason=${res.reason})`
+          );
+        }
       } else if (cmd === 'allocate') {
         const res = allocateResources({
           cwd,
@@ -2844,6 +3011,9 @@ if (isMain) {
           round: flags.round ?? 1,
           route: flags.route || 'main',
           shards: flags.shards,
+          preset: flags.preset,
+          roundMode: flags['round-mode'] || flags.mode || 'search',
+          branchesPerRound: flags['branches-per-round'],
           gpus: flags.gpus ?? flags['requested-gpus'],
           minVramGb: flags['min-vram-gb'],
           reqVramMb: flags['req-vram-mb'] ?? flags['min-vram-mb'],
@@ -2869,6 +3039,22 @@ if (isMain) {
           console.log(`${res.statusLine}\nALLOC_DECISION: ${res.decision}${res.leaseId ? `\nLEASE_ID: ${res.leaseId}` : ''}`);
         }
         process.exit(res.ok ? 0 : 3);
+      } else if (cmd === 'prune-round') {
+        const res = pruneRound({
+          cwd,
+          topic: flags.topic || 'T1',
+          round: flags.round ?? 1,
+          winner: flags.winner ?? flags['selected-branch'] ?? '',
+          complementary: flags.complementary ?? '',
+          dryRun: Boolean(flags['dry-run']),
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(
+            `PRUNE_ROUND_DONE: ${res.topicId}/${res.roundId} winner=${res.winner} deletedBranches=${res.deletedBranchDirs.length} purgedHeavy=${res.purgedHeavyFiles.length} reclaimed=${res.reclaimedGb}GB`
+          );
+        }
       } else if (cmd === 'run-managed') {
         if (tailCommand.length === 0) {
           throw makeError(
@@ -2946,7 +3132,7 @@ if (isMain) {
         );
       } else {
         console.log(
-          'Commands: probe | allocate | run-managed | register-pid | release | gc | cleanup-sweep'
+          'Commands: probe | recommend-branches | allocate | run-managed | register-pid | release | gc | prune-round | cleanup-sweep'
         );
         process.exit(cmd ? 2 : 0);
       }

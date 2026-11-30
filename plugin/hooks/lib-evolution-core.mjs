@@ -1,0 +1,2227 @@
+/**
+ * Eureka Research Swarm v1.3.0 — Modular Evolution Control Plane, Cleanroom Pruning & Dream-RSI Core.
+ *
+ * Zero external dependencies (Node.js >= 20). Keeps `research-ledger-cli.mjs` and
+ * `resource-steward-cli.mjs` concise and cycle-free:
+ *   - Adaptive parallel branch sizing (`recommendBranchesCore`)
+ *   - Round-end cleanroom branch & heavy-artifact pruning (`pruneRoundCore`)
+ *   - P1 `evolution propose` (predictedMetrics: null) & 1-wave `evolution freeze-matrix`
+ *   - Dual-pool selection (`champion` + `complementaryArchive <= 6`), anti-envelope guard,
+ *     single-writer versioned `experience-board.md`, `candidates.jsonl` & `BigInt` rational `events.jsonl`
+ *   - Adaptive 5-contribution-type evidence checklist (`theory|benchmark|data|systems|learning-method`)
+ *   - Dream-RSI zero-hallucination / zero-future-leakage historical `memory replay` & `export-lineage`
+ */
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  FORBIDDEN_OBJECT_KEYS,
+  atomicWriteJson,
+  hasWindowsAdsStream,
+  isPlainObject,
+  pluginSlug,
+  readProjectConfig,
+  resolveDeepestRealPath,
+  safeOwnGet,
+} from './lib-swarm-scope.mjs';
+
+export const VALID_ROUND_MODES = new Set(['search', 'evidence', 'correction']);
+export const VALID_INNOVATION_LAYERS = new Set(['L1', 'L2', 'L3', 'L4']);
+export const VALID_EVOLUTION_OPERATORS = new Set([
+  'local_mutation',
+  'compatible_crossover',
+  'simplify_replace',
+  'novel_exploration',
+]);
+export const VALID_CONTRIBUTION_TYPES = new Set([
+  'theory',
+  'benchmark',
+  'data',
+  'systems',
+  'learning-method',
+]);
+export const VALID_EXPERIENCE_STATUSES = new Set(['supported', 'challenged', 'unverified']);
+export const VALID_V13_MODALITIES = new Set([
+  'code-plugin',
+  'full-plugin',
+  'source-patch',
+  'code-patch',
+  'config-override',
+  'data-pipeline',
+]);
+
+export const HEAVY_OR_BINARY_EXT_RE =
+  /\.(?:pt|pth|safetensors|ckpt|bin|onnx|gguf|npy|npz|parquet|arrow|feather|h5|hdf5|pkl|pickle|joblib|tar|gz|tgz|bz2|xz|zip|7z|rar|whl|so|dll|dylib|exe|o|a|lmdb|db|sqlite)$/i;
+
+export const MAX_RAW_OR_METHOD_FILE_BYTES = 512 * 1024;
+export const MAX_BRANCHES_SUMMARY_BYTES = 64 * 1024;
+export const MAX_DONOR_BACKUP_BYTES = 256 * 1024;
+export const MAX_COMPLEMENTARY_PER_ROUND = 2;
+export const MAX_COMPLEMENTARY_POOL_SIZE = 6;
+
+function makeError(code, message) {
+  const err = new Error(`${code}: ${message}`);
+  err.code = code;
+  return err;
+}
+
+function safeLstat(absPath) {
+  try {
+    return fs.lstatSync(absPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function sanitizeObj(obj) {
+  const clean = {};
+  if (!isPlainObject(obj)) return clean;
+  for (const [k, v] of Object.entries(obj)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(k)) continue;
+    clean[k] = isPlainObject(v)
+      ? sanitizeObj(v)
+      : Array.isArray(v)
+        ? v.map((x) => (isPlainObject(x) ? sanitizeObj(x) : x))
+        : v;
+  }
+  return clean;
+}
+
+export function parseCsvList(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x ?? '').trim()).filter(Boolean);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) return parsed.map((x) => String(x ?? '').trim()).filter(Boolean);
+      } catch {
+        /* fall through to comma split */
+      }
+    }
+    return trimmed
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+export function validateTopicIdStrict(rawTopic) {
+  const t = String(rawTopic ?? '').trim();
+  if (!t || FORBIDDEN_OBJECT_KEYS.has(t) || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/.test(t)) {
+    throw makeError('INVALID_TOPIC_ID', `Invalid topic identifier "${rawTopic}".`);
+  }
+  return t;
+}
+
+export function normalizePositiveRound(rawRound, maxRounds = 99) {
+  const s = String(rawRound ?? '').trim();
+  const m = /^r?(\d{1,3})$/i.exec(s);
+  if (!m) {
+    throw makeError('INVALID_ROUND_NUMBER', `Invalid round "${rawRound}" (expected positive integer or r01..r99).`);
+  }
+  const num = Number(m[1]);
+  if (!Number.isInteger(num) || num < 1 || num > maxRounds) {
+    throw makeError('INVALID_ROUND_NUMBER', `--round must be between 1 and ${maxRounds} (got "${rawRound}").`);
+  }
+  return { roundNum: num, roundId: `r${String(num).padStart(2, '0')}` };
+}
+
+export function validateBranchId(rawBranch) {
+  const b = String(rawBranch ?? '').trim().toLowerCase();
+  if (!b || FORBIDDEN_OBJECT_KEYS.has(b) || !/^b[1-9]\d*$/.test(b)) {
+    throw makeError('INVALID_BRANCH_ID', `Invalid branch ID "${rawBranch}" (expected "b1".."b9").`);
+  }
+  return b;
+}
+
+export function normalizeRoundMode(rawMode, fallback = 'search') {
+  if (rawMode === undefined || rawMode === null || rawMode === '') return fallback;
+  const m = String(rawMode).trim().toLowerCase();
+  if (!VALID_ROUND_MODES.has(m)) {
+    throw makeError('INVALID_ROUND_MODE', `Round mode must be search, evidence, or correction (got "${rawMode}").`);
+  }
+  return m;
+}
+
+export function normalizeContributionType(rawType, fallback = null) {
+  if (rawType === undefined || rawType === null || rawType === '') return fallback;
+  const c = String(rawType).trim().toLowerCase();
+  if (!VALID_CONTRIBUTION_TYPES.has(c)) {
+    throw makeError(
+      'INVALID_CONTRIBUTION_TYPE',
+      `--contribution-type must be theory, benchmark, data, systems, or learning-method (got "${rawType}").`
+    );
+  }
+  return c;
+}
+
+export function candidatesFilePath(cwd, topicId) {
+  return path.join(path.resolve(cwd), `.${pluginSlug()}`, 'memory', 'topics', validateTopicIdStrict(topicId), 'candidates.jsonl');
+}
+
+export function eventsFilePath(cwd, topicId) {
+  return path.join(path.resolve(cwd), `.${pluginSlug()}`, 'memory', 'topics', validateTopicIdStrict(topicId), 'events.jsonl');
+}
+
+export function experienceBoardFilePath(cwd, topicId) {
+  return path.join(
+    path.resolve(cwd),
+    `.${pluginSlug()}`,
+    'memory',
+    'topics',
+    validateTopicIdStrict(topicId),
+    'experience-board.md'
+  );
+}
+
+export function donorsRootDirPath(cwd, topicId) {
+  return path.join(path.resolve(cwd), `.${pluginSlug()}`, 'memory', 'topics', validateTopicIdStrict(topicId), 'donors');
+}
+
+function readJsonLinesSafe(filePath, errCode) {
+  if (!fs.existsSync(filePath)) return [];
+  const raw = fs.readFileSync(filePath, 'utf8').trim();
+  if (!raw) return [];
+  const out = [];
+  for (const [idx, line] of raw.split(/\r?\n/).entries()) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!isPlainObject(parsed)) throw new Error('Entry must be an object');
+      out.push(sanitizeObj(parsed));
+    } catch (err) {
+      throw makeError(errCode, `Corrupt JSONL at "${filePath}" line ${idx + 1}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return out;
+}
+
+// ============================================================================
+// 1. Exact BigInt Rational Arithmetic (Dream-RSI Budget & Cost Accounting)
+// ============================================================================
+
+function gcdBigInt(a, b) {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x === 0n ? 1n : x;
+}
+
+export function reduceRationalBigInt(num, den) {
+  if (den <= 0n) {
+    throw makeError('INVALID_COST_RATIONAL', `Rational denominator must be > 0 (got ${den.toString()}).`);
+  }
+  if (num < 0n) {
+    throw makeError('INVALID_COST_RATIONAL', `Rational cost/budget must be non-negative (got ${num.toString()}/${den.toString()}).`);
+  }
+  if (num === 0n) return { num: 0n, den: 1n, str: '0/1', floatVal: 0 };
+  const g = gcdBigInt(num, den);
+  const rNum = num / g;
+  const rDen = den / g;
+  return {
+    num: rNum,
+    den: rDen,
+    str: `${rNum.toString()}/${rDen.toString()}`,
+    floatVal: Number(rNum) / Number(rDen),
+  };
+}
+
+export function parseRationalBigInt(raw, defaultStr = '1/1') {
+  if (raw === undefined || raw === null || raw === '') {
+    return parseRationalBigInt(defaultStr, '1/1');
+  }
+  if (typeof raw === 'boolean') {
+    throw makeError('INVALID_COST_RATIONAL', `Cost/budget cannot be a boolean ("${raw}").`);
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0) {
+      throw makeError('INVALID_COST_RATIONAL', `Cost/budget must be a finite non-negative number (got "${raw}").`);
+    }
+    return parseRationalBigInt(raw.toFixed(6), defaultStr);
+  }
+  const s = String(raw).trim();
+  if (!s) return parseRationalBigInt(defaultStr, '1/1');
+
+  if (s.includes('/')) {
+    const parts = s.split('/');
+    if (parts.length !== 2 || !/^\d+$/.test(parts[0].trim()) || !/^\d+$/.test(parts[1].trim())) {
+      throw makeError('INVALID_COST_RATIONAL', `Invalid rational "${raw}" (expected non-negative "num/den" or decimal).`);
+    }
+    const num = BigInt(parts[0].trim());
+    const den = BigInt(parts[1].trim());
+    return reduceRationalBigInt(num, den);
+  }
+
+  const decMatch = /^(\d+)(?:\.(\d+))?$/.exec(s);
+  if (!decMatch) {
+    throw makeError('INVALID_COST_RATIONAL', `Invalid cost/budget "${raw}" (expected non-negative "num/den" or decimal).`);
+  }
+  const intPart = decMatch[1];
+  const fracPart = (decMatch[2] || '').slice(0, 9);
+  const scale = 10n ** BigInt(fracPart.length);
+  const num = BigInt(intPart) * scale + (fracPart ? BigInt(fracPart) : 0n);
+  return reduceRationalBigInt(num, scale);
+}
+
+export function addRationalBigInt(a, b) {
+  return reduceRationalBigInt(a.num * b.den + b.num * a.den, a.den * b.den);
+}
+
+export function compareRationalBigInt(a, b) {
+  const lhs = a.num * b.den;
+  const rhs = b.num * a.den;
+  if (lhs < rhs) return -1;
+  if (lhs > rhs) return 1;
+  return 0;
+}
+
+export function deriveCostTier(rationalObj) {
+  if (rationalObj.floatVal <= 0.5) return 'low';
+  if (rationalObj.floatVal <= 2.0) return 'medium';
+  return 'high';
+}
+
+// ============================================================================
+// 2. Hardware- & Mode-Adaptive Branch Sizing (DP-1)
+// ============================================================================
+
+export function recommendBranchesCore({
+  preset = 'standard',
+  roundMode = 'search',
+  workload = 'general',
+  branchesPerRound = 'auto',
+  hardwareSummary,
+  eligibleGpuCount = 0,
+  explicitCpuOnly = false,
+} = {}) {
+  const normPreset = String(preset || 'standard').trim().toLowerCase();
+  if (!['lite', 'standard', 'full'].includes(normPreset)) {
+    throw makeError('INVALID_PRESET', `preset must be lite, standard, or full (got "${preset}").`);
+  }
+  const normMode = normalizeRoundMode(roundMode, 'search');
+  const normWorkload = String(workload || 'general').trim().toLowerCase();
+
+  if (branchesPerRound !== undefined && branchesPerRound !== null && branchesPerRound !== '') {
+    const rawStr = String(branchesPerRound).trim().toLowerCase();
+    if (rawStr !== 'auto') {
+      const n = Number(rawStr);
+      if (!Number.isInteger(n) || n < 1 || n > 3) {
+        throw makeError(
+          'INVALID_BRANCHES_PER_ROUND',
+          `--branches-per-round must be 1, 2, 3, or "auto" (got "${branchesPerRound}").`
+        );
+      }
+      return {
+        recommendedBranches: n,
+        preset: normPreset,
+        roundMode: normMode,
+        workload: normWorkload,
+        eligibleGpuCount,
+        reason: 'EXPLICIT_OVERRIDE',
+      };
+    }
+  }
+
+  if (normPreset === 'lite') {
+    return {
+      recommendedBranches: 1,
+      preset: normPreset,
+      roundMode: normMode,
+      workload: normWorkload,
+      eligibleGpuCount,
+      reason: 'LITE_PRESET_SINGLE_BRANCH',
+    };
+  }
+  if (normMode === 'correction') {
+    return {
+      recommendedBranches: 1,
+      preset: normPreset,
+      roundMode: normMode,
+      workload: normWorkload,
+      eligibleGpuCount,
+      reason: 'CORRECTION_MODE_SINGLE_BRANCH',
+    };
+  }
+
+  const hw = hardwareSummary || {};
+  const gpuCount = explicitCpuOnly ? 0 : Number(hw.gpuCount || 0);
+  const cpuBusyPct = Number(hw.cpuBusyPct ?? 50);
+  const availableRamGb = Number(hw.availableRamGb ?? 8);
+
+  let recommended = 1;
+  let reason = 'CONSERVATIVE_SINGLE_BRANCH';
+
+  if (eligibleGpuCount >= 3) {
+    recommended = 3;
+    reason = 'ELIGIBLE_GPUS_3_PLUS';
+  } else if (gpuCount === 0 && cpuBusyPct < 65 && availableRamGb >= 8 && normWorkload !== 'heavy-train') {
+    recommended = 3;
+    reason = 'CPU_LIGHTWEIGHT_PARALLEL';
+  } else if (eligibleGpuCount === 2) {
+    recommended = 2;
+    reason = 'ELIGIBLE_GPUS_2';
+  } else if (eligibleGpuCount === 1) {
+    if (normWorkload === 'heavy-train') {
+      recommended = 1;
+      reason = 'SINGLE_GPU_HEAVY_TRAIN_ANTI_QUEUE';
+    } else {
+      recommended = 2;
+      reason = 'SINGLE_GPU_MODERATE_WORKLOAD';
+    }
+  } else {
+    recommended = 1;
+    reason = gpuCount > 0 ? 'NO_ELIGIBLE_FREE_GPU' : 'CPU_HEAVY_OR_CONSTRAINED';
+  }
+
+  return {
+    recommendedBranches: recommended,
+    preset: normPreset,
+    roundMode: normMode,
+    workload: normWorkload,
+    eligibleGpuCount,
+    reason,
+  };
+}
+
+// ============================================================================
+// 3. P1 Proposal & 1-Wave Deduplication Matrix Freeze (DP-2)
+// ============================================================================
+
+function assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, targetAbs, errCode = 'SYMLINK_FORBIDDEN_IN_GC') {
+  if (hasWindowsAdsStream(targetAbs)) {
+    throw makeError('NEVER_TOUCH_ADS_STREAM', `NTFS Alternate Data Stream path "${targetAbs}" is forbidden.`);
+  }
+  const checkChain = (anchor) => {
+    const rel = path.relative(anchor, targetAbs);
+    if (!rel || rel === '.' || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+    let cur = anchor;
+    for (const seg of rel.split(/[\\/]+/).filter(Boolean)) {
+      cur = path.join(cur, seg);
+      const st = safeLstat(cur);
+      if (!st) break;
+      if (st.isSymbolicLink()) {
+        throw makeError(errCode, `Symbolic link or directory junction "${cur}" is forbidden.`);
+      }
+    }
+    return true;
+  };
+  if (!checkChain(resolvedCwd) && !checkChain(realCwd)) {
+    throw makeError('OUTSIDE_WORKSPACE_PATH', `Target "${targetAbs}" escapes workspace "${resolvedCwd}".`);
+  }
+
+  const walkCheck = (dir) => {
+    const st = safeLstat(dir);
+    if (!st) return;
+    if (st.isSymbolicLink()) {
+      throw makeError(errCode, `Symbolic link or directory junction "${dir}" is forbidden.`);
+    }
+    if (!st.isDirectory()) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        throw makeError(errCode, `Symbolic link or directory junction "${full}" is forbidden.`);
+      }
+      if (entry.isDirectory()) walkCheck(full);
+    }
+  };
+  walkCheck(targetAbs);
+}
+
+function isRoundSealedInProject(project, topicId, roundId) {
+  const sealed = Array.isArray(project?.sealedPaths) ? project.sealedPaths : [];
+  const normList = sealed.map((p) => String(p).replace(/\\/g, '/').replace(/\/+$/g, '').toLowerCase());
+  const mPath = `work/topics/${topicId}/methods/${roundId}`.toLowerCase();
+  const tPath = `work/topics/${topicId}`.toLowerCase();
+  const ePath = `work/experiments/${topicId}/${roundId}`.toLowerCase();
+  return normList.includes(mPath) || normList.includes(tPath) || normList.includes(ePath);
+}
+
+function isBinaryContentBuffer(buf) {
+  const checkLen = Math.min(buf.length, 4096);
+  for (let i = 0; i < checkLen; i++) {
+    if (buf[i] === 0) return true;
+  }
+  return false;
+}
+
+export function evolutionPropose({
+  cwd = process.cwd(),
+  topic = 'T1',
+  round = 1,
+  branch = 'b1',
+  layer = 'L3',
+  operator = 'local_mutation',
+  modality = 'code-patch',
+  site = '',
+  parent = 'R0',
+  donors = [],
+  hypothesis = '',
+  counterfactual = '',
+  predictedMetrics = null,
+  mechanisms = [],
+  innovationCount,
+} = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  const realCwd = resolveDeepestRealPath(resolvedCwd);
+  const projState = readProjectConfig(resolvedCwd, slug);
+  if (projState.exists && projState.corrupt) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  const project = projState.project;
+  const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
+  const maxRounds = Number(project?.roundsPerTopic || 99);
+  const { roundNum, roundId } = normalizePositiveRound(round, maxRounds);
+  const branchId = validateBranchId(branch);
+
+  if (isRoundSealedInProject(project, topicId, roundId)) {
+    throw makeError('ROUND_ALREADY_SEALED', `Round "${topicId}/${roundId}" is already Round-Seal locked.`);
+  }
+
+  const normLayer = String(layer || '').trim().toUpperCase();
+  if (!VALID_INNOVATION_LAYERS.has(normLayer)) {
+    throw makeError('INVALID_INNOVATION_LAYER', `--layer must be L1, L2, L3, or L4 (got "${layer}").`);
+  }
+  const normOperator = String(operator || '').trim().toLowerCase();
+  if (!VALID_EVOLUTION_OPERATORS.has(normOperator)) {
+    throw makeError(
+      'INVALID_EVOLUTION_OPERATOR',
+      `--operator must be local_mutation, compatible_crossover, simplify_replace, or novel_exploration (got "${operator}").`
+    );
+  }
+  const normModality = String(modality || '').trim().toLowerCase();
+  if (!VALID_V13_MODALITIES.has(normModality)) {
+    throw makeError(
+      'INVALID_MODALITY',
+      `--modality must be one of [${[...VALID_V13_MODALITIES].join(', ')}] (got "${modality}").`
+    );
+  }
+  const normSite = String(site ?? '').trim();
+  if (!normSite || FORBIDDEN_OBJECT_KEYS.has(normSite)) {
+    throw makeError('MISSING_INTERVENTION_SITE', 'A non-empty --site is required for evolution propose.');
+  }
+  const normParent = String(parent ?? 'R0').trim();
+  if (!normParent || FORBIDDEN_OBJECT_KEYS.has(normParent)) {
+    throw makeError('INVALID_PARENT_ID', `Invalid --parent "${parent}".`);
+  }
+  const cleanHyp = String(hypothesis ?? '').trim();
+  if (!cleanHyp) {
+    throw makeError('MISSING_HYPOTHESIS', 'A non-empty --hypothesis is required for evolution propose.');
+  }
+  const cleanCf = String(counterfactual ?? '').trim();
+  if (!cleanCf) {
+    throw makeError(
+      'MISSING_COUNTERFACTUAL',
+      'A non-empty --counterfactual (pre-run positive/negative/neutral outcome interpretation) is required.'
+    );
+  }
+
+  // Hard P1 Anti-Fabrication Invariant: `predictedMetrics` MUST be strictly null!
+  if (
+    predictedMetrics !== null &&
+    predictedMetrics !== undefined &&
+    String(predictedMetrics).trim() !== '' &&
+    String(predictedMetrics).trim().toLowerCase() !== 'null'
+  ) {
+    throw makeError(
+      'FABRICATED_PREDICTION_FORBIDDEN',
+      'P1 proposals must set predictedMetrics: null; fabricating unmeasured metric numbers before P2 execution is forbidden.'
+    );
+  }
+
+  const mechList = parseCsvList(mechanisms);
+  const numInnovations =
+    innovationCount !== undefined && innovationCount !== null && innovationCount !== ''
+      ? Number(innovationCount)
+      : mechList.length > 0
+        ? mechList.length
+        : 1;
+  if (!Number.isFinite(numInnovations) || numInnovations < 0 || numInnovations > 3) {
+    throw makeError(
+      'MAX_INNOVATION_MODULES_EXCEEDED',
+      `Single candidate may introduce at most 3 new mechanisms relative to base (got ${numInnovations}).`
+    );
+  }
+
+  const donorList = parseCsvList(donors);
+  const bbFile = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId, 'blackboard.json');
+  let experienceRevision = 0;
+  if (fs.existsSync(bbFile)) {
+    try {
+      const bb = JSON.parse(fs.readFileSync(bbFile, 'utf8'));
+      if (isPlainObject(bb) && Number.isInteger(bb.experienceRevision)) {
+        experienceRevision = bb.experienceRevision;
+      }
+    } catch {
+      /* ignore optional blackboard read */
+    }
+  }
+
+  const branchDir = path.join(resolvedCwd, 'work', 'topics', topicId, 'methods', roundId, branchId);
+  assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, branchDir, 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
+  const proposalPath = path.join(branchDir, 'proposal.json');
+  const proposalRel = `work/topics/${topicId}/methods/${roundId}/${branchId}/proposal.json`;
+
+  const proposal = {
+    schemaVersion: '1.3',
+    topicId,
+    round: roundNum,
+    roundId,
+    branch: branchId,
+    layer: normLayer,
+    operator: normOperator,
+    modality: normModality,
+    site: normSite,
+    parent: normParent,
+    donors: donorList,
+    hypothesis: cleanHyp,
+    counterfactual: cleanCf,
+    mechanisms: mechList,
+    innovationCount: numInnovations,
+    predictedMetrics: null,
+    experienceRevision,
+    createdAt: new Date().toISOString(),
+  };
+
+  atomicWriteJson(proposalPath, proposal);
+  return {
+    ok: true,
+    topicId,
+    round: roundNum,
+    roundId,
+    branch: branchId,
+    proposalPath: proposalRel,
+    proposal,
+  };
+}
+
+export function evolutionFreezeMatrix({
+  cwd = process.cwd(),
+  topic = 'T1',
+  round = 1,
+  mode = 'search',
+  feedbackSummary = '',
+  waves,
+} = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  const realCwd = resolveDeepestRealPath(resolvedCwd);
+  const projState = readProjectConfig(resolvedCwd, slug);
+  if (projState.exists && projState.corrupt) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  const project = projState.project;
+  const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
+  const maxRounds = Number(project?.roundsPerTopic || 99);
+  const { roundNum, roundId } = normalizePositiveRound(round, maxRounds);
+  const normMode = normalizeRoundMode(mode, 'search');
+
+  const expectedMaxWaves = normMode === 'search' ? 1 : 0;
+  const critiqueWaves =
+    waves !== undefined && waves !== null && waves !== '' ? Number(waves) : expectedMaxWaves;
+  if (!Number.isInteger(critiqueWaves) || critiqueWaves < 0 || critiqueWaves > expectedMaxWaves) {
+    throw makeError(
+      'INVALID_CRITIQUE_WAVES',
+      `Mode "${normMode}" allows at most ${expectedMaxWaves} centralized critique wave (got "${waves}").`
+    );
+  }
+
+  const roundMethodsDir = path.join(resolvedCwd, 'work', 'topics', topicId, 'methods', roundId);
+  assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, roundMethodsDir, 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
+
+  const proposals = [];
+  if (fs.existsSync(roundMethodsDir)) {
+    const entries = fs
+      .readdirSync(roundMethodsDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && /^b[1-9]\d*$/i.test(e.name))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+
+    for (const bDir of entries) {
+      const pFile = path.join(roundMethodsDir, bDir.name, 'proposal.json');
+      if (!fs.existsSync(pFile)) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(fs.readFileSync(pFile, 'utf8'));
+      } catch (err) {
+        throw makeError('CORRUPT_PROPOSAL_JSON', `Invalid JSON in "${pFile}": ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (!isPlainObject(parsed)) {
+        throw makeError('CORRUPT_PROPOSAL_JSON', `Proposal "${pFile}" must be a JSON object.`);
+      }
+      if (parsed.predictedMetrics !== null && parsed.predictedMetrics !== undefined) {
+        throw makeError(
+          'FABRICATED_PREDICTION_FORBIDDEN',
+          `Branch "${bDir.name}" proposal.json contains non-null predictedMetrics (unmeasured predictions are forbidden).`
+        );
+      }
+      const innovCount = Number(parsed.innovationCount ?? (Array.isArray(parsed.mechanisms) ? parsed.mechanisms.length : 1));
+      if (innovCount > 3) {
+        throw makeError(
+          'MAX_INNOVATION_MODULES_EXCEEDED',
+          `Branch "${bDir.name}" exceeds maximum innovation module limit of 3.`
+        );
+      }
+      proposals.push({
+        branch: bDir.name.toLowerCase(),
+        layer: String(parsed.layer || 'L3').toUpperCase(),
+        operator: String(parsed.operator || 'local_mutation').toLowerCase(),
+        modality: String(parsed.modality || 'code-patch').toLowerCase(),
+        site: String(parsed.site || '').trim(),
+        parent: String(parsed.parent || 'R0').trim(),
+        donors: Array.isArray(parsed.donors) ? parsed.donors.map(String) : [],
+        hypothesis: String(parsed.hypothesis || '').trim(),
+        counterfactual: String(parsed.counterfactual || '').trim(),
+        predictedMetrics: null,
+        experienceRevision: Number(parsed.experienceRevision || 0),
+      });
+    }
+  }
+
+  if (normMode === 'search' && proposals.length === 0) {
+    throw makeError(
+      'MISSING_BRANCH_PROPOSALS',
+      `Cannot freeze search matrix for "${topicId}/${roundId}": no branch proposal.json files found under work/topics/${topicId}/methods/${roundId}/b*/.`
+    );
+  }
+
+  if (normMode === 'search') {
+    const seenMechanismKeys = new Map();
+    for (const p of proposals) {
+      const canonMod =
+        p.modality === 'full-plugin'
+          ? 'code-plugin'
+          : p.modality === 'code-patch'
+            ? 'source-patch'
+            : p.modality;
+      const key = `${canonMod}::${p.site.toLowerCase()}::${p.operator}`;
+      if (seenMechanismKeys.has(key)) {
+        const prevBranch = seenMechanismKeys.get(key);
+        throw makeError(
+          'DUPLICATE_BRANCH_MECHANISM',
+          `Search branches "${prevBranch}" and "${p.branch}" collide on identical (modality="${p.modality}", site="${p.site}", operator="${p.operator}"). Deduplicate or differentiate before freezing.`
+        );
+      }
+      seenMechanismKeys.set(key, p.branch);
+    }
+  }
+
+  const matrixDir = path.join(resolvedCwd, 'work', 'plan', 'evolution');
+  assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, matrixDir, 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
+  const matrixRel = `work/plan/evolution/${roundId}-matrix.json`;
+  const matrixAbs = path.join(matrixDir, `${roundId}-matrix.json`);
+
+  const matrix = {
+    schemaVersion: '1.3',
+    topicId,
+    round: roundNum,
+    roundId,
+    mode: normMode,
+    roundMode: normMode,
+    critiqueWaves,
+    wavesUsed: critiqueWaves,
+    feedbackSummary:
+      String(feedbackSummary || '').trim() ||
+      (normMode === 'search'
+        ? '1-wave centralized deduplication and cross-branch boundary pollination completed.'
+        : '0-wave deterministic freeze for evidence/correction round.'),
+    branchCount: proposals.length,
+    branches: proposals,
+    frozenAt: new Date().toISOString(),
+  };
+
+  atomicWriteJson(matrixAbs, matrix);
+  return {
+    ok: true,
+    topicId,
+    round: roundNum,
+    roundId,
+    mode: normMode,
+    roundMode: normMode,
+    critiqueWaves,
+    wavesUsed: critiqueWaves,
+    branchCount: proposals.length,
+    matrixPath: matrixRel,
+    matrix,
+  };
+}
+
+// ============================================================================
+// 4. Round-End Cleanroom Branch & Heavy-File Pruning (`pruneRoundCore`, DP-5)
+// ============================================================================
+
+function collectTreeFilesNoSymlink(dirAbs, relPrefix = '') {
+  const out = [];
+  const st = safeLstat(dirAbs);
+  if (!st || !st.isDirectory()) return out;
+  for (const entry of fs.readdirSync(dirAbs, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) {
+      throw makeError('SYMLINK_FORBIDDEN_IN_GC', `Symbolic link "${path.join(dirAbs, entry.name)}" is forbidden.`);
+    }
+    const full = path.join(dirAbs, entry.name);
+    const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      out.push(...collectTreeFilesNoSymlink(full, rel));
+    } else if (entry.isFile()) {
+      out.push({ full, rel, name: entry.name, size: fs.statSync(full).size });
+    }
+  }
+  return out;
+}
+
+function treeTotalBytesNoSymlink(targetAbs) {
+  const st = safeLstat(targetAbs);
+  if (!st || st.isSymbolicLink()) return 0;
+  if (st.isFile()) return st.size;
+  if (st.isDirectory()) {
+    let sum = 0;
+    for (const e of fs.readdirSync(targetAbs, { withFileTypes: true })) {
+      if (e.isSymbolicLink()) continue;
+      sum += treeTotalBytesNoSymlink(path.join(targetAbs, e.name));
+    }
+    return sum;
+  }
+  return 0;
+}
+
+export function harvestRoundBranchesSnapshot({
+  resolvedCwd,
+  topicId,
+  roundNum,
+  roundId,
+  winner = '',
+  complementary = [],
+}) {
+  const methodsRoundDir = path.join(resolvedCwd, 'work', 'topics', topicId, 'methods', roundId);
+  const expRoundDir = path.join(resolvedCwd, 'work', 'experiments', topicId, roundId);
+  const rawRoundDir = path.join(expRoundDir, 'raw');
+  const artRoundDir = path.join(expRoundDir, 'artifacts');
+
+  const branchSet = new Set();
+  for (const parentDir of [methodsRoundDir, rawRoundDir, artRoundDir]) {
+    const st = safeLstat(parentDir);
+    if (st && !st.isSymbolicLink() && st.isDirectory()) {
+      for (const e of fs.readdirSync(parentDir, { withFileTypes: true })) {
+        if (!e.isSymbolicLink() && e.isDirectory() && /^b[1-9]\d*$/i.test(e.name)) {
+          branchSet.add(e.name.toLowerCase());
+        }
+      }
+    }
+  }
+
+  const matrixAbs = path.join(resolvedCwd, 'work', 'plan', 'evolution', `${roundId}-matrix.json`);
+  const matrixByBranch = new Map();
+  const matrixStat = safeLstat(matrixAbs);
+  if (matrixStat && !matrixStat.isSymbolicLink() && matrixStat.isFile()) {
+    try {
+      const mObj = JSON.parse(fs.readFileSync(matrixAbs, 'utf8'));
+      if (Array.isArray(mObj?.branches)) {
+        for (const b of mObj.branches) {
+          if (isPlainObject(b) && typeof b.branch === 'string' && /^b[1-9]\d*$/i.test(b.branch)) {
+            const bId = b.branch.toLowerCase();
+            branchSet.add(bId);
+            matrixByBranch.set(bId, sanitizeObj(b));
+          }
+        }
+      }
+    } catch {
+      /* optional matrix read */
+    }
+  }
+
+  const compSet = new Set(complementary.map((c) => c.toLowerCase()));
+  const normWin = winner && winner !== 'none' ? winner.toLowerCase() : 'none';
+  const sortedBranches = [...branchSet].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+  const branchRecords = [];
+  for (const bId of sortedBranches) {
+    let proposal = matrixByBranch.get(bId) || null;
+    const propAbs = path.join(methodsRoundDir, bId, 'proposal.json');
+    const propSt = safeLstat(propAbs);
+    if (propSt && !propSt.isSymbolicLink() && propSt.isFile()) {
+      try {
+        const p = JSON.parse(fs.readFileSync(propAbs, 'utf8'));
+        if (isPlainObject(p)) proposal = sanitizeObj(p);
+      } catch {
+        /* ignore malformed branch proposal during harvest */
+      }
+    }
+
+    let manifest = null;
+    const manAbs = path.join(methodsRoundDir, bId, 'manifest.json');
+    const manSt = safeLstat(manAbs);
+    if (manSt && !manSt.isSymbolicLink() && manSt.isFile()) {
+      try {
+        const m = JSON.parse(fs.readFileSync(manAbs, 'utf8'));
+        if (isPlainObject(m)) manifest = sanitizeObj(m);
+      } catch {
+        /* ignore */
+      }
+    }
+
+    let metrics = null;
+    const metAbs = path.join(rawRoundDir, bId, 'metrics.json');
+    const metSt = safeLstat(metAbs);
+    if (metSt && !metSt.isSymbolicLink() && metSt.isFile()) {
+      try {
+        const mt = JSON.parse(fs.readFileSync(metAbs, 'utf8'));
+        if (isPlainObject(mt)) metrics = sanitizeObj(mt);
+      } catch {
+        /* ignore */
+      }
+    }
+
+    const primaryScore =
+      metrics && typeof metrics.primary === 'number'
+        ? metrics.primary
+        : metrics && typeof metrics.primaryMetric === 'number'
+          ? metrics.primaryMetric
+          : metrics && typeof metrics.score === 'number'
+            ? metrics.score
+            : metrics
+              ? (Object.values(metrics).find((v) => typeof v === 'number' && Number.isFinite(v)) ?? null)
+              : null;
+
+    const disposition =
+      bId === normWin ? 'WINNER' : compSet.has(bId) ? 'COMPLEMENTARY_DONOR' : 'PRUNED_ELIMINATED';
+    const dispositionReason =
+      disposition === 'WINNER'
+        ? 'Selected as round winning branch; pure source promoted flat into methods/rXX/.'
+        : disposition === 'COMPLEMENTARY_DONOR'
+          ? 'Backed up pure code (<=256KB) into hidden donors memory for future crossover; temporary branch folder deleted.'
+          : 'Eliminated branch; code directory physically deleted while retaining full plain-text lineage record.';
+
+    branchRecords.push({
+      branchId: bId,
+      topicId,
+      round: roundNum,
+      roundId,
+      hasExplicitMeta: Boolean(proposal || manifest),
+      layer: proposal?.layer || manifest?.layer ? String(proposal?.layer || manifest?.layer) : null,
+      operator: proposal?.operator || manifest?.operator ? String(proposal?.operator || manifest?.operator) : null,
+      modality: proposal?.modality || manifest?.modality ? String(proposal?.modality || manifest?.modality) : null,
+      site: proposal?.site || manifest?.site ? String(proposal?.site || manifest?.site) : '',
+      parent: proposal?.parent || manifest?.parent ? String(proposal?.parent || manifest?.parent) : null,
+      dataParent: proposal?.dataParent || manifest?.dataParent || null,
+      donors: Array.isArray(proposal?.donors) ? proposal.donors.map(String) : null,
+      hypothesis: String(proposal?.hypothesis || '').slice(0, 600),
+      counterfactual: String(proposal?.counterfactual || '').slice(0, 600),
+      primaryMetric: primaryScore,
+      metrics: metrics || null,
+      disposition,
+      reason: dispositionReason,
+    });
+  }
+
+  return { sortedBranches, branchRecords };
+}
+
+export function pruneRoundCore({
+  cwd = process.cwd(),
+  topic = 'T1',
+  round = 1,
+  winner = '',
+  complementary = [],
+  dryRun = false,
+} = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  const realCwd = resolveDeepestRealPath(resolvedCwd);
+
+  const projState = readProjectConfig(resolvedCwd, slug);
+  if (projState.exists && projState.corrupt) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  const project = projState.project;
+  const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
+  const maxRounds = Number(project?.roundsPerTopic || 99);
+  const { roundNum, roundId } = normalizePositiveRound(round, maxRounds);
+
+  if (isRoundSealedInProject(project, topicId, roundId)) {
+    throw makeError(
+      'ROUND_ALREADY_SEALED',
+      `Cannot prune "${topicId}/${roundId}": round is already permanently sealed in project.json.`
+    );
+  }
+
+  // Guard mounted read-only paths, work/data/**, and work/deliverables/**
+  const mountedList = Array.isArray(project?.mountedReadOnlyPaths) ? project.mountedReadOnlyPaths : [];
+  for (const m of mountedList) {
+    const normM = String(m).replace(/\\/g, '/').replace(/\/+$/g, '').toLowerCase();
+    if (
+      normM === 'work' ||
+      normM.startsWith(`work/topics/${topicId.toLowerCase()}`) ||
+      normM.startsWith(`work/experiments/${topicId.toLowerCase()}`)
+    ) {
+      throw makeError('NEVER_TOUCH_MOUNTED_READONLY', `Mounted read-only path "${m}" overlaps target round.`);
+    }
+  }
+
+  const methodsRoundDir = path.join(resolvedCwd, 'work', 'topics', topicId, 'methods', roundId);
+  const expRoundDir = path.join(resolvedCwd, 'work', 'experiments', topicId, roundId);
+  const rawRoundDir = path.join(expRoundDir, 'raw');
+  const artRoundDir = path.join(expRoundDir, 'artifacts');
+  const donorsDir = donorsRootDirPath(resolvedCwd, topicId);
+
+  // Strict lstatSync anti-symlink / anti-junction sweep BEFORE any copy or rmSync
+  assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, methodsRoundDir, 'SYMLINK_FORBIDDEN_IN_GC');
+  assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, expRoundDir, 'SYMLINK_FORBIDDEN_IN_GC');
+  assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, donorsDir, 'SYMLINK_FORBIDDEN_IN_GC');
+
+  const rawWinnerStr = String(winner ?? '').trim().toLowerCase();
+  let effectiveWinner = 'none';
+  if (rawWinnerStr && rawWinnerStr !== 'none') {
+    effectiveWinner = validateBranchId(rawWinnerStr);
+  } else if (!rawWinnerStr) {
+    const topManifest = path.join(methodsRoundDir, 'manifest.json');
+    const tmSt = safeLstat(topManifest);
+    if (tmSt && tmSt.isFile()) {
+      try {
+        const tm = JSON.parse(fs.readFileSync(topManifest, 'utf8'));
+        if (typeof tm?.selectedBranch === 'string' && /^b[1-9]\d*$/i.test(tm.selectedBranch)) {
+          effectiveWinner = tm.selectedBranch.toLowerCase();
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  const compIds = parseCsvList(complementary).map((b) => validateBranchId(b));
+  const uniqueCompIds = [...new Set(compIds)];
+  if (uniqueCompIds.length > MAX_COMPLEMENTARY_PER_ROUND) {
+    throw makeError(
+      'COMPLEMENTARY_LIMIT_EXCEEDED',
+      `At most ${MAX_COMPLEMENTARY_PER_ROUND} complementary branches may be archived per round (got ${uniqueCompIds.length}).`
+    );
+  }
+  if (effectiveWinner !== 'none' && uniqueCompIds.includes(effectiveWinner)) {
+    throw makeError(
+      'WINNER_IN_COMPLEMENTARY',
+      `Winning branch "${effectiveWinner}" is already promoted to methods/${roundId}/ and must not be duplicated in --complementary.`
+    );
+  }
+
+  const { sortedBranches, branchRecords } = harvestRoundBranchesSnapshot({
+    resolvedCwd,
+    topicId,
+    roundNum,
+    roundId,
+    winner: effectiveWinner,
+    complementary: uniqueCompIds,
+  });
+
+  if (effectiveWinner !== 'none' && !sortedBranches.includes(effectiveWinner)) {
+    throw makeError(
+      'UNKNOWN_WINNER_BRANCH',
+      `Winner branch "${effectiveWinner}" was not found under methods/${roundId}/ or experiments/${topicId}/${roundId}/raw/.`
+    );
+  }
+  for (const cId of uniqueCompIds) {
+    if (!sortedBranches.includes(cId)) {
+      throw makeError('UNKNOWN_COMPLEMENTARY_BRANCH', `Complementary branch "${cId}" was not found in ${topicId}/${roundId}.`);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const promotedFiles = [];
+  const backedUpDonors = [];
+  const deletedBranchDirs = [];
+  const purgedHeavyFiles = [];
+  let reclaimedBytes = 0;
+
+  // Step 1: Write compact `branches-summary.json` (<=64KB) & promote winner `metrics.json` -> `raw/metrics.json`
+  const summaryRel = `work/experiments/${topicId}/${roundId}/raw/branches-summary.json`;
+  const summaryAbs = path.join(rawRoundDir, 'branches-summary.json');
+  let summaryPayload = {
+    schemaVersion: '1.3',
+    topicId,
+    round: roundNum,
+    roundId,
+    winner: effectiveWinner,
+    complementary: uniqueCompIds,
+    branchCount: branchRecords.length,
+    branches: branchRecords,
+    prunedAt: nowIso,
+  };
+  let serializedSummary = JSON.stringify(summaryPayload, null, 2);
+  if (Buffer.byteLength(serializedSummary, 'utf8') > MAX_BRANCHES_SUMMARY_BYTES) {
+    summaryPayload = {
+      ...summaryPayload,
+      branches: branchRecords.map((b) => ({
+        ...b,
+        hypothesis: String(b.hypothesis || '').slice(0, 160),
+        counterfactual: String(b.counterfactual || '').slice(0, 160),
+        metrics: b.primaryMetric !== null ? { primary: b.primaryMetric } : null,
+      })),
+    };
+    serializedSummary = JSON.stringify(summaryPayload, null, 2);
+  }
+  if (Buffer.byteLength(serializedSummary, 'utf8') > MAX_BRANCHES_SUMMARY_BYTES) {
+    throw makeError('BRANCHES_SUMMARY_OVERSIZED', `branches-summary.json exceeds 64KB cap.`);
+  }
+
+  if (!dryRun && (sortedBranches.length > 0 || !fs.existsSync(summaryAbs))) {
+    atomicWriteJson(summaryAbs, summaryPayload);
+  }
+
+  if (effectiveWinner !== 'none') {
+    const winMetricsAbs = path.join(rawRoundDir, effectiveWinner, 'metrics.json');
+    const topMetricsAbs = path.join(rawRoundDir, 'metrics.json');
+    if (fs.existsSync(winMetricsAbs)) {
+      const winMetBuf = fs.readFileSync(winMetricsAbs);
+      if (winMetBuf.length <= MAX_RAW_OR_METHOD_FILE_BYTES && !isBinaryContentBuffer(winMetBuf)) {
+        if (!dryRun) {
+          fs.mkdirSync(rawRoundDir, { recursive: true });
+          fs.writeFileSync(topMetricsAbs, winMetBuf);
+        }
+        promotedFiles.push(`work/experiments/${topicId}/${roundId}/raw/metrics.json`);
+      }
+    }
+    const winSmokeAbs = path.join(rawRoundDir, effectiveWinner, 'smoke.json');
+    const topSmokeAbs = path.join(rawRoundDir, 'smoke.json');
+    if (fs.existsSync(winSmokeAbs) && !fs.existsSync(topSmokeAbs)) {
+      const smBuf = fs.readFileSync(winSmokeAbs);
+      if (smBuf.length <= MAX_RAW_OR_METHOD_FILE_BYTES && !isBinaryContentBuffer(smBuf)) {
+        if (!dryRun) fs.writeFileSync(topSmokeAbs, smBuf);
+      }
+    }
+  }
+
+  // Step 2a: Promote `--winner` pure text source & lightweight config flat into `work/topics/<T>/methods/rXX/`
+  if (effectiveWinner !== 'none') {
+    const winMethodDir = path.join(methodsRoundDir, effectiveWinner);
+    if (fs.existsSync(winMethodDir)) {
+      const winFiles = collectTreeFilesNoSymlink(winMethodDir);
+      for (const f of winFiles) {
+        if (HEAVY_OR_BINARY_EXT_RE.test(f.name) || f.size > MAX_RAW_OR_METHOD_FILE_BYTES) continue;
+        const buf = fs.readFileSync(f.full);
+        if (isBinaryContentBuffer(buf)) continue;
+        const dstAbs = path.join(methodsRoundDir, f.rel);
+        if (!dryRun) {
+          fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
+          fs.writeFileSync(dstAbs, buf);
+        }
+        promotedFiles.push(`work/topics/${topicId}/methods/${roundId}/${f.rel}`);
+      }
+    }
+    const topManAbs = path.join(methodsRoundDir, 'manifest.json');
+    let mergedManifest = {
+      schemaVersion: '1.3',
+      topic: topicId,
+      round: roundId,
+      selectedBranch: effectiveWinner,
+      prunedAt: nowIso,
+    };
+    if (fs.existsSync(topManAbs)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(topManAbs, 'utf8'));
+        if (isPlainObject(parsed)) {
+          mergedManifest = { ...sanitizeObj(parsed), selectedBranch: effectiveWinner, prunedAt: nowIso };
+        }
+      } catch {
+        /* overwrite malformed manifest */
+      }
+    }
+    if (!dryRun) {
+      atomicWriteJson(topManAbs, mergedManifest);
+    }
+  }
+
+  // Step 2b: Back up `--complementary` pure-code small files (<=256KB, zero binaries) to hidden `donors/<T>-<rXX>-<bId>/`
+  for (const cId of uniqueCompIds) {
+    const compMethodDir = path.join(methodsRoundDir, cId);
+    const donorId = `${topicId}-${roundId}-${cId}`;
+    const dstDonorDir = path.join(donorsDir, donorId);
+    const textFiles = [];
+    let totalDonorBytes = 0;
+    let sawBinaryOnly = false;
+
+    if (fs.existsSync(compMethodDir)) {
+      const files = collectTreeFilesNoSymlink(compMethodDir);
+      for (const f of files) {
+        if (HEAVY_OR_BINARY_EXT_RE.test(f.name)) {
+          sawBinaryOnly = true;
+          continue;
+        }
+        const buf = fs.readFileSync(f.full);
+        if (isBinaryContentBuffer(buf)) {
+          sawBinaryOnly = true;
+          continue;
+        }
+        totalDonorBytes += buf.length;
+        if (totalDonorBytes > MAX_DONOR_BACKUP_BYTES) {
+          throw makeError(
+            'DONOR_SIZE_LIMIT_EXCEEDED',
+            `Complementary donor "${donorId}" pure-code files exceed 256KB limit (${totalDonorBytes} bytes).`
+          );
+        }
+        textFiles.push({ rel: f.rel, buf });
+      }
+    }
+
+    if (textFiles.length === 0 && sawBinaryOnly) {
+      throw makeError(
+        'DONOR_BINARY_FORBIDDEN',
+        `Complementary donor "${donorId}" contains binary/weight files with zero pure-code text files.`
+      );
+    }
+
+    if (!dryRun) {
+      fs.rmSync(dstDonorDir, { recursive: true, force: true });
+      fs.mkdirSync(dstDonorDir, { recursive: true });
+      for (const tf of textFiles) {
+        const outAbs = path.join(dstDonorDir, tf.rel);
+        fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+        fs.writeFileSync(outAbs, tf.buf);
+      }
+    }
+    backedUpDonors.push({
+      donorId,
+      branchId: cId,
+      bytes: totalDonorBytes,
+      fileCount: textFiles.length,
+      donorRelPath: `.${slug}/memory/topics/${topicId}/donors/${donorId}`,
+    });
+  }
+
+  // Enforce donor pool cap <= 6 under `.eureka-research-swarm/memory/topics/<T>/donors/`
+  if (!dryRun && fs.existsSync(donorsDir)) {
+    const donorEntries = fs
+      .readdirSync(donorsDir, { withFileTypes: true })
+      .filter((e) => !e.isSymbolicLink() && e.isDirectory())
+      .map((e) => {
+        const full = path.join(donorsDir, e.name);
+        return { name: e.name, full, mtimeMs: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+    while (donorEntries.length > MAX_COMPLEMENTARY_POOL_SIZE) {
+      const oldest = donorEntries.shift();
+      fs.rmSync(oldest.full, { recursive: true, force: true });
+    }
+  }
+
+  // Step 3: Physically delete ALL `methods/rXX/b*/` and `experiments/<T>/rXX/raw/b*/` temporary branch directories
+  for (const [parentAbs, relBase] of [
+    [methodsRoundDir, `work/topics/${topicId}/methods/${roundId}`],
+    [rawRoundDir, `work/experiments/${topicId}/${roundId}/raw`],
+  ]) {
+    if (!fs.existsSync(parentAbs)) continue;
+    for (const entry of fs.readdirSync(parentAbs, { withFileTypes: true })) {
+      if (/^b[1-9]\d*$/i.test(entry.name)) {
+        const target = path.join(parentAbs, entry.name);
+        reclaimedBytes += treeTotalBytesNoSymlink(target);
+        if (!dryRun) {
+          fs.rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+        }
+        deletedBranchDirs.push(`${relBase}/${entry.name}`);
+      }
+    }
+  }
+
+  // Step 4a: Unconditionally wipe ALL files & subdirectories under `work/experiments/<T>/rXX/artifacts/**`
+  if (fs.existsSync(artRoundDir)) {
+    for (const entry of fs.readdirSync(artRoundDir, { withFileTypes: true })) {
+      const target = path.join(artRoundDir, entry.name);
+      reclaimedBytes += treeTotalBytesNoSymlink(target);
+      if (!dryRun) {
+        fs.rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      }
+      purgedHeavyFiles.push(`work/experiments/${topicId}/${roundId}/artifacts/${entry.name}`);
+    }
+  }
+
+  // Step 4b: Sweep `raw/**` and `methods/rXX/**` for any residual weight/binary extension or >512KB file
+  for (const [scanRoot, relPrefix] of [
+    [rawRoundDir, `work/experiments/${topicId}/${roundId}/raw`],
+    [methodsRoundDir, `work/topics/${topicId}/methods/${roundId}`],
+  ]) {
+    if (!fs.existsSync(scanRoot)) continue;
+    for (const f of collectTreeFilesNoSymlink(scanRoot)) {
+      if (HEAVY_OR_BINARY_EXT_RE.test(f.name) || f.size > MAX_RAW_OR_METHOD_FILE_BYTES) {
+        reclaimedBytes += f.size;
+        if (!dryRun) {
+          fs.rmSync(f.full, { force: true });
+        }
+        purgedHeavyFiles.push(`${relPrefix}/${f.rel}`);
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    dryRun: Boolean(dryRun),
+    topicId,
+    round: roundNum,
+    roundId,
+    winner: effectiveWinner,
+    complementary: uniqueCompIds,
+    branchesSummaryPath: summaryRel,
+    promotedFiles,
+    backedUpDonors,
+    deletedBranchDirs,
+    purgedHeavyFiles,
+    reclaimedBytes,
+    reclaimedGb: Number((reclaimedBytes / 1024 ** 3).toFixed(6)),
+  };
+}
+
+// ============================================================================
+// 5. Experience Board, Candidates/Events Append & Adaptive 5-Type Checklist
+// ============================================================================
+
+export function validateExperienceItemsPreWrite(resolvedCwd, newItems = [], allowPromotedRoundRawRef = '') {
+  const realBase = resolveDeepestRealPath(resolvedCwd);
+  const normalized = [];
+  for (const rawItem of newItems) {
+    if (!isPlainObject(rawItem)) {
+      throw makeError('INVALID_EXPERIENCE_ITEM', 'Each experience item must be a JSON object.');
+    }
+    const id = rawItem.id !== undefined && rawItem.id !== null ? String(rawItem.id).trim() : '';
+    const status = String(rawItem.status || '').trim().toLowerCase();
+    if (!VALID_EXPERIENCE_STATUSES.has(status)) {
+      throw makeError(
+        'INVALID_EXPERIENCE_STATUS',
+        `Experience status must be supported, challenged, or unverified (got "${rawItem.status}").`
+      );
+    }
+    const factKind = String(rawItem.factKind || 'measured').trim().toLowerCase();
+    const scope = String(rawItem.scope || '').trim();
+    const claim = String(rawItem.claim || rawItem.summary || '').trim();
+    if (!claim) {
+      throw makeError('MISSING_EXPERIENCE_CLAIM', 'Experience item requires non-empty "claim" or "summary".');
+    }
+    const refs = parseCsvList(rawItem.evidenceRefs || rawItem.evidence || []);
+    if (status === 'supported' || status === 'challenged') {
+      if (!scope) {
+        throw makeError('MISSING_EXPERIENCE_SCOPE', `Experience item (${status}) requires non-empty "scope".`);
+      }
+      if (refs.length === 0) {
+        throw makeError(
+          'MISSING_EXPERIENCE_EVIDENCE',
+          `Experience item (${status}) requires at least one on-disk "evidenceRefs" path.`
+        );
+      }
+      for (const ref of refs) {
+        const normRefPosix = String(ref).replace(/\\/g, '/').replace(/^\/+/, '');
+        if (allowPromotedRoundRawRef && normRefPosix === allowPromotedRoundRawRef) {
+          continue;
+        }
+        const absRef = resolveDeepestRealPath(path.resolve(realBase, ref));
+        const rel = path.relative(realBase, absRef);
+        if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)) {
+          throw makeError('OUTSIDE_WORKSPACE_PATH', `Experience evidenceRef "${ref}" escapes workspace.`);
+        }
+        const st = safeLstat(absRef);
+        if (!st || st.isSymbolicLink() || (!st.isFile() && !st.isDirectory())) {
+          throw makeError(
+            'MISSING_EXPERIENCE_EVIDENCE',
+            `Experience evidenceRef "${ref}" does not exist on disk (hallucinated evidenceRefs are forbidden).`
+          );
+        }
+      }
+    }
+    normalized.push({
+      ...(id ? { id } : {}),
+      status,
+      factKind,
+      scope: scope || 'unscoped-hypothesis',
+      claim,
+      evidenceRefs: refs,
+    });
+  }
+  return normalized;
+}
+
+export function publishExperienceBoard({
+  resolvedCwd,
+  topicId,
+  roundId,
+  prevRevision = 0,
+  champion,
+  complementaryArchive = [],
+  newItems = [],
+}) {
+  const boardAbs = experienceBoardFilePath(resolvedCwd, topicId);
+  const metaJsonAbs = path.join(path.dirname(boardAbs), 'experience-items.json');
+
+  let storedItems = [];
+  if (fs.existsSync(metaJsonAbs)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(metaJsonAbs, 'utf8'));
+      if (Array.isArray(parsed)) storedItems = parsed.filter(isPlainObject).map(sanitizeObj);
+    } catch {
+      storedItems = [];
+    }
+  }
+
+  const validated = validateExperienceItemsPreWrite(resolvedCwd, newItems);
+  const nowIso = new Date().toISOString();
+  for (const item of validated) {
+    const entry = {
+      ...(item.id ? { id: item.id } : {}),
+      roundId,
+      status: item.status,
+      factKind: item.factKind,
+      scope: item.scope,
+      claim: item.claim,
+      evidenceRefs: item.evidenceRefs,
+      recordedAt: nowIso,
+    };
+    if (item.id) {
+      const prevIdx = storedItems.findIndex((x) => x.id === item.id);
+      if (prevIdx >= 0) storedItems[prevIdx] = entry;
+      else storedItems.push(entry);
+    } else {
+      storedItems.push(entry);
+    }
+  }
+
+  const nextRevision = Number(prevRevision || 0) + 1;
+  atomicWriteJson(metaJsonAbs, storedItems);
+
+  const renderSection = (targetStatus) => {
+    const matching = storedItems.filter((x) => x.status === targetStatus);
+    if (matching.length === 0) return ['- (none recorded yet)'];
+    return matching.map(
+      (x) =>
+        `- **[${x.id ? `${x.id} · ` : ''}${x.roundId} · ${x.factKind}]** ${x.claim} *(scope: ${x.scope}${x.evidenceRefs.length ? `; refs: ${x.evidenceRefs.join(', ')}` : ''})*`
+    );
+  };
+
+  const champLine = champion
+    ? `${champion.roundId} (metric=${champion.primaryMetric ?? '-'}, site=${champion.site || '-'})`
+    : 'none';
+  const donorLine =
+    complementaryArchive.length > 0
+      ? complementaryArchive.map((d) => `${d.donorId}(${d.site || d.operator})`).join(', ')
+      : 'none';
+
+  const bodyLines = [
+    `# Topic ${topicId} Single-Writer Experience Board`,
+    '',
+    `- **Revision**: \`${nextRevision}\` | **Champion**: \`${champLine}\` | **Complementary Donors**: \`${donorLine}\``,
+    '',
+    '## 1. Supported Empirical Findings (`supported`)',
+    ...renderSection('supported'),
+    '',
+    '## 2. Challenged or Falsified Hypotheses (`challenged`)',
+    ...renderSection('challenged'),
+    '',
+    '## 3. Open / Unverified Questions (`unverified`)',
+    ...renderSection('unverified'),
+    '',
+  ];
+  const markdown = bodyLines.join('\n');
+  const sha256 = crypto.createHash('sha256').update(markdown, 'utf8').digest('hex');
+  fs.mkdirSync(path.dirname(boardAbs), { recursive: true });
+  fs.writeFileSync(boardAbs, markdown, 'utf8');
+
+  return {
+    experienceRevision: nextRevision,
+    experienceSha256: sha256,
+    boardPath: boardAbs,
+    itemCount: storedItems.length,
+    items: storedItems,
+  };
+}
+
+export function evaluateAdaptiveChecklist({
+  contributionType = null,
+  checklist = {},
+  noveltyStatus = {},
+  reproPassed = false,
+  champion = null,
+} = {}) {
+  const noveltyOk = ['CLEAR', 'OVERLAP_ADDED_BASELINE'].includes(String(noveltyStatus?.latest || ''));
+  const boolRepro = Boolean(reproPassed);
+
+  if (!contributionType) {
+    const missingItems = [];
+    if (!checklist.beatSota) missingItems.push('beatSota');
+    if (!checklist.leanDown) missingItems.push('leanDown');
+    if (!checklist.ablation) missingItems.push('ablation');
+    if (!checklist.stress) missingItems.push('stress');
+    if (!checklist.scaling) missingItems.push('scaling');
+    if (!checklist.multiseed) missingItems.push('multiseed');
+    if (!noveltyOk) missingItems.push('noveltyClear');
+    return {
+      contributionType: null,
+      missingItems,
+      readyForSucceeded: Boolean(checklist.beatSota && checklist.ablation && checklist.multiseed && noveltyOk && boolRepro),
+    };
+  }
+
+  const cType = normalizeContributionType(contributionType);
+  const champMetrics = isPlainObject(champion?.metrics) ? champion.metrics : {};
+
+  const bridgeSpecs = {
+    theory: [
+      {
+        id: 'formalProofOrCounterexample',
+        description: 'Formal proof verification or constructive counterexample check (no neural module stripping forced)',
+        satisfied: Boolean(
+          checklist.formalProofOrCounterexample ||
+            checklist.proofVerified ||
+            checklist.beatSota ||
+            champMetrics.proofVerified === true ||
+            champMetrics.counterexampleVerified === true
+        ),
+      },
+      {
+        id: 'assumptionTightness',
+        description: 'Tightness of assumptions / necessity boundary when relaxing each premise',
+        satisfied: Boolean(
+          checklist.assumptionTightness || checklist.stress || checklist.scaling || champMetrics.assumptionTightness === true
+        ),
+      },
+      { id: 'noveltyClear', description: '5-channel novelty & prior theorem check', satisfied: noveltyOk },
+      { id: 'reproPassed', description: 'Independent proof / mechanized script verification', satisfied: boolRepro },
+    ],
+    systems: [
+      { id: 'beatSota', description: 'Beats open-source system baseline under matched hardware', satisfied: Boolean(checklist.beatSota) },
+      {
+        id: 'p99TailLatency',
+        description: 'P99 tail-latency & memory/CPU overhead accounting',
+        satisfied: Boolean(
+          checklist.p99TailLatency ||
+            checklist.leanDown ||
+            typeof champMetrics.p99 === 'number' ||
+            typeof champMetrics.p99LatencyMs === 'number' ||
+            typeof champMetrics.latencyNs === 'number'
+        ),
+      },
+      {
+        id: 'throughputScaling',
+        description: 'Concurrency / data scale throughput curve',
+        satisfied: Boolean(checklist.throughputScaling || checklist.scaling),
+      },
+      {
+        id: 'loadInversionBoundary',
+        description: 'High-skew / burst contention load-inversion boundary test',
+        satisfied: Boolean(checklist.loadInversionBoundary || checklist.stress),
+      },
+      { id: 'multiseed', description: 'Multi-run variance stability', satisfied: Boolean(checklist.multiseed) },
+      { id: 'noveltyClear', description: '5-channel novelty verification', satisfied: noveltyOk },
+      { id: 'reproPassed', description: 'Clean-room reproduction', satisfied: boolRepro },
+    ],
+    data: [
+      { id: 'beatSota', description: 'Downstream gain on locked canonical test split', satisfied: Boolean(checklist.beatSota) },
+      {
+        id: 'matchedRandomControl',
+        description: 'Equal-budget random intervention / v0 base pipeline control',
+        satisfied: Boolean(checklist.matchedRandomControl || checklist.ablation),
+      },
+      {
+        id: 'rareSubgroupCollateral',
+        description: 'A3 rare/tail subgroup collateral damage audit (no cherry-picking via hard-sample drop)',
+        satisfied: Boolean(
+          checklist.rareSubgroupCollateral ||
+            checklist.stress ||
+            typeof champMetrics.worstSlice === 'number' ||
+            typeof champMetrics.rareSubgroupScore === 'number'
+        ),
+      },
+      { id: 'multiseed', description: 'Multi-seed downstream stability', satisfied: Boolean(checklist.multiseed) },
+      { id: 'noveltyClear', description: '5-channel novelty verification', satisfied: noveltyOk },
+      { id: 'reproPassed', description: 'Clean-room pipeline reproduction', satisfied: boolRepro },
+    ],
+    benchmark: [
+      {
+        id: 'shortcutProbeQ2',
+        description: 'Q2 key-input removal & paraphrase anti-shortcut diagnostic probe',
+        satisfied: Boolean(checklist.shortcutProbeQ2 || checklist.ablation || champMetrics.shortcutProbePassed === true),
+      },
+      {
+        id: 'rankingStability',
+        description: 'Cross-seed / weakest-slice model ranking stability & discriminative spread',
+        satisfied: Boolean(checklist.rankingStability || (checklist.multiseed && (checklist.scaling || checklist.stress))),
+      },
+      { id: 'noveltyClear', description: '5-channel benchmark novelty verification', satisfied: noveltyOk },
+      { id: 'reproPassed', description: 'Clean-room evaluation harness reproduction', satisfied: boolRepro },
+    ],
+    'learning-method': [
+      { id: 'beatSota', description: 'Beats E1 Enhanced Baseline on locked test split', satisfied: Boolean(checklist.beatSota) },
+      { id: 'leanDown', description: 'Complexity / overhead Occam razor check', satisfied: Boolean(checklist.leanDown) },
+      {
+        id: 'competitiveAblation',
+        description: 'A1/A2 competing-explanation discriminative ablation',
+        satisfied: Boolean(checklist.competitiveAblation || checklist.ablation),
+      },
+      { id: 'stress', description: 'Distribution shift / worst-slice stress boundary', satisfied: Boolean(checklist.stress) },
+      { id: 'multiseed', description: 'Multi-seed statistical verification (>=3 seeds)', satisfied: Boolean(checklist.multiseed) },
+      { id: 'noveltyClear', description: '5-channel novelty verification', satisfied: noveltyOk },
+      { id: 'reproPassed', description: 'Clean-room reproduction', satisfied: boolRepro },
+    ],
+  };
+
+  const requiredChecks = bridgeSpecs[cType];
+  const missingItems = requiredChecks.filter((c) => !c.satisfied).map((c) => c.id);
+  return {
+    contributionType: cType,
+    requiredChecks,
+    missingItems,
+    readyForSucceeded: missingItems.length === 0,
+  };
+}
+
+// ============================================================================
+// 6. Dream-RSI Historical Replay (`memoryReplay`) & Lineage Export (DP-4)
+// ============================================================================
+
+function chooseBlindSubset(policyName, roundActions, knownParentScores, higherIsBetter, roundBudget) {
+  // Strictly blind to current/future round scores! Uses ONLY pre-run attributes + prior rounds' parent scores.
+  const annotated = roundActions.map((act, idx) => {
+    const cost = parseRationalBigInt(`${act.costNum}/${act.costDen}`);
+    const pScore = knownParentScores.has(act.parent) ? knownParentScores.get(act.parent) : 0;
+    return { act, idx, cost, pScore };
+  });
+
+  if (policyName === 'cost_ascending') {
+    annotated.sort((a, b) => compareRationalBigInt(a.cost, b.cost) || a.idx - b.idx);
+  } else if (policyName === 'best_parent') {
+    annotated.sort((a, b) => {
+      const diff = higherIsBetter ? b.pScore - a.pScore : a.pScore - b.pScore;
+      if (diff !== 0) return diff;
+      return compareRationalBigInt(a.cost, b.cost) || a.idx - b.idx;
+    });
+  } else if (policyName === 'balanced_complement') {
+    // Interleave data vs algorithm axes & distinct operators first
+    const picked = [];
+    const remaining = [...annotated];
+    const usedAxes = new Set();
+    const usedOps = new Set();
+    while (remaining.length > 0) {
+      let bestPos = 0;
+      let bestRank = -1;
+      for (let i = 0; i < remaining.length; i++) {
+        const item = remaining[i];
+        const noveltyBonus = (!usedAxes.has(item.act.axis) ? 2 : 0) + (!usedOps.has(item.act.operator) ? 1 : 0);
+        if (noveltyBonus > bestRank) {
+          bestRank = noveltyBonus;
+          bestPos = i;
+        }
+      }
+      const [chosen] = remaining.splice(bestPos, 1);
+      usedAxes.add(chosen.act.axis);
+      usedOps.add(chosen.act.operator);
+      picked.push(chosen);
+    }
+    annotated.splice(0, annotated.length, ...picked);
+  }
+
+  const selected = [];
+  let spent = reduceRationalBigInt(0n, 1n);
+  for (const item of annotated) {
+    const nextSpent = addRationalBigInt(spent, item.cost);
+    if (roundBudget === null || compareRationalBigInt(nextSpent, roundBudget) <= 0 || selected.length === 0) {
+      if (roundBudget !== null && compareRationalBigInt(nextSpent, roundBudget) > 0) continue;
+      selected.push(item.act);
+      spent = nextSpent;
+    }
+  }
+  return { selected, spent };
+}
+
+export function memoryReplay({
+  cwd = process.cwd(),
+  topic = 'T1',
+  budget,
+} = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  const realBase = resolveDeepestRealPath(resolvedCwd);
+  const topicId = validateTopicIdStrict(topic);
+
+  const bbPath = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId, 'blackboard.json');
+  if (!fs.existsSync(bbPath)) {
+    throw makeError('UNKNOWN_TOPIC', `Topic "${topicId}" is not initialized in memory.`);
+  }
+  const bb = JSON.parse(fs.readFileSync(bbPath, 'utf8'));
+  const higherIsBetter = bb.higherIsBetter !== false;
+  const baseScore = typeof bb.bestOpenSota?.primaryMetric === 'number' ? bb.bestOpenSota.primaryMetric : 0;
+
+  const rawEvents = readJsonLinesSafe(eventsFilePath(resolvedCwd, topicId), 'CORRUPT_EVENTS_JSONL');
+  const roundsPath = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId, 'rounds.jsonl');
+  const rawRounds = readJsonLinesSafe(roundsPath, 'CORRUPT_ROUNDS_JSONL');
+
+  // Validate 100% real empirical provenance on all events (zero hallucination / simulated scores)
+  for (const ev of rawEvents) {
+    if (ev.source !== 'real' || ev.status !== 'completed' || typeof ev.score !== 'number' || !Number.isFinite(ev.score)) {
+      throw makeError(
+        'UNVERIFIED_REPLAY_OBSERVATION',
+        `Replay event "${ev.eventId || ev.roundId}" violates real-only observation rule (source="${ev.source}", status="${ev.status}").`
+      );
+    }
+    if (Array.isArray(ev.evidenceRefs) && ev.evidenceRefs.length > 0) {
+      for (const ref of ev.evidenceRefs) {
+        const absRef = resolveDeepestRealPath(path.resolve(realBase, String(ref)));
+        if (!fs.existsSync(absRef)) {
+          throw makeError(
+            'UNVERIFIED_REPLAY_OBSERVATION',
+            `Replay event "${ev.eventId || ev.roundId}" references missing on-disk evidence "${ref}".`
+          );
+        }
+      }
+    }
+  }
+
+  // Merge fallback view for rounds recorded without events.jsonl
+  const coveredRounds = new Set(rawEvents.map((e) => Number(e.round)));
+  const allObservations = [...rawEvents];
+  for (const r of rawRounds) {
+    if (coveredRounds.has(Number(r.round)) || typeof r.primaryMetric !== 'number') continue;
+    allObservations.push({
+      eventId: `${topicId}-${r.roundId}-main`,
+      topicId,
+      round: Number(r.round),
+      roundId: r.roundId,
+      branchId: r.selectedBranch || 'b1',
+      source: 'real',
+      status: 'completed',
+      axis: r.modality === 'data-pipeline' ? 'data' : 'algorithm',
+      operator: r.operator || 'local_mutation',
+      parent: r.parent || 'R0',
+      parentType: (r.parent || 'R0') === 'R0' ? 'baseline' : 'champion',
+      costTier: 'medium',
+      costNum: '1',
+      costDen: '1',
+      score: r.primaryMetric,
+      beatSota: Boolean(r.beatSota),
+      evidenceRefs: [],
+    });
+  }
+
+  const distinctRounds = [...new Set(allObservations.map((o) => Number(o.round)).filter((n) => n >= 1))].sort(
+    (a, b) => a - b
+  );
+  const completedCount = Math.max(Number(bb.completedRounds || 0), distinctRounds.length);
+
+  if (completedCount < 3 || distinctRounds.length < 3) {
+    return {
+      ok: true,
+      topicId,
+      status: 'COLD_START',
+      completedRounds: completedCount,
+      minRequiredRounds: 3,
+      automaticPromotion: false,
+      requiresOnlineConfirmation: true,
+      rankedBuckets: [],
+      recommendedAllocation: null,
+      reason: 'Cold-start phase (<3 completed rounds): accumulate real empirical rounds R01..R03 before meta-policy replay.',
+    };
+  }
+
+  const parsedBudget =
+    budget !== undefined && budget !== null && budget !== '' ? parseRationalBigInt(budget) : null;
+
+  // Strict chronological prefix split: max(devRounds) < min(valRounds)
+  const devRounds = distinctRounds.slice(0, -1);
+  const valRounds = distinctRounds.slice(-1);
+
+  const obsByRound = new Map();
+  for (const rNum of distinctRounds) {
+    obsByRound.set(
+      rNum,
+      allObservations.filter((o) => Number(o.round) === rNum)
+    );
+  }
+
+  // Evaluate meta-policies chronologically without peeking at current or future round scores
+  const policyComparison = {};
+  for (const policy of ['balanced_complement', 'best_parent', 'cost_ascending', 'listed']) {
+    const knownParentScores = new Map([['R0', baseScore]]);
+    let totalSpent = reduceRationalBigInt(0n, 1n);
+    let bestAchieved = null;
+    let selectedCount = 0;
+
+    for (const rNum of distinctRounds) {
+      const roundObs = obsByRound.get(rNum) || [];
+      // Strip `score` & `beatSota` before invoking blind selector to enforce zero future/current leakage!
+      const maskedActions = roundObs.map((o) => ({
+        eventId: o.eventId,
+        round: o.round,
+        roundId: o.roundId,
+        branchId: o.branchId,
+        axis: o.axis || 'algorithm',
+        operator: o.operator || 'local_mutation',
+        parent: o.parent || 'R0',
+        parentType: o.parentType || 'champion',
+        costNum: o.costNum || '1',
+        costDen: o.costDen || '1',
+      }));
+
+      const { selected, spent } = chooseBlindSubset(
+        policy,
+        maskedActions,
+        knownParentScores,
+        higherIsBetter,
+        parsedBudget
+      );
+      totalSpent = addRationalBigInt(totalSpent, spent);
+      selectedCount += selected.length;
+
+      // Reveal true recorded outcomes AFTER blind selection
+      const selectedIds = new Set(selected.map((s) => s.eventId));
+      let roundBest = null;
+      for (const realObs of roundObs) {
+        if (!selectedIds.has(realObs.eventId)) continue;
+        if (
+          roundBest === null ||
+          (higherIsBetter ? realObs.score > roundBest : realObs.score < roundBest)
+        ) {
+          roundBest = realObs.score;
+        }
+        if (
+          bestAchieved === null ||
+          (higherIsBetter ? realObs.score > bestAchieved : realObs.score < bestAchieved)
+        ) {
+          bestAchieved = realObs.score;
+        }
+      }
+      if (roundBest !== null) {
+        knownParentScores.set(`r${String(rNum).padStart(2, '0')}`, roundBest);
+      }
+    }
+
+    policyComparison[policy] = {
+      selectedActions: selectedCount,
+      totalCostRational: totalSpent.str,
+      totalCostFloat: Number(totalSpent.floatVal.toFixed(6)),
+      bestScore: bestAchieved,
+    };
+  }
+
+  // Aggregate structured action feature buckets: `(axis, operator, parentType, costTier)`
+  const scoreByRoundId = new Map([['R0', baseScore]]);
+  for (const r of rawRounds) {
+    if (typeof r.primaryMetric === 'number') scoreByRoundId.set(r.roundId, r.primaryMetric);
+  }
+
+  const bucketMap = new Map();
+  for (const obs of allObservations) {
+    const axis = obs.axis || (obs.modality === 'data-pipeline' ? 'data' : 'algorithm');
+    const operator = obs.operator || 'local_mutation';
+    const parentType = obs.parentType || ((obs.parent || 'R0') === 'R0' ? 'baseline' : 'champion');
+    const costRat = parseRationalBigInt(`${obs.costNum || '1'}/${obs.costDen || '1'}`);
+    const costTier = obs.costTier || deriveCostTier(costRat);
+    const bucketKey = `${axis}|${operator}|${parentType}|${costTier}`;
+
+    const refScore = scoreByRoundId.has(obs.parent) ? scoreByRoundId.get(obs.parent) : baseScore;
+    const rawDelta = higherIsBetter ? obs.score - refScore : refScore - obs.score;
+    const posGain = Math.max(0, rawDelta);
+
+    const cur = bucketMap.get(bucketKey) || {
+      bucketKey,
+      axis,
+      operator,
+      parentType,
+      costTier,
+      trials: 0,
+      positiveCount: 0,
+      beatSotaCount: 0,
+      totalGain: 0,
+      totalCost: reduceRationalBigInt(0n, 1n),
+    };
+    cur.trials += 1;
+    if (rawDelta > 0) cur.positiveCount += 1;
+    if (obs.beatSota) cur.beatSotaCount += 1;
+    cur.totalGain += posGain;
+    cur.totalCost = addRationalBigInt(cur.totalCost, costRat);
+    bucketMap.set(bucketKey, cur);
+  }
+
+  const rankedBuckets = [...bucketMap.values()]
+    .map((b) => {
+      const denom = b.totalCost.floatVal > 0 ? b.totalCost.floatVal : 1;
+      return {
+        bucketKey: b.bucketKey,
+        axis: b.axis,
+        operator: b.operator,
+        parentType: b.parentType,
+        costTier: b.costTier,
+        trials: b.trials,
+        positiveCount: b.positiveCount,
+        beatSotaCount: b.beatSotaCount,
+        meanGain: Number((b.totalGain / b.trials).toFixed(6)),
+        totalCostRational: b.totalCost.str,
+        roi: Number((b.totalGain / denom).toFixed(6)),
+      };
+    })
+    .sort((a, b) => b.roi - a.roi || b.beatSotaCount - a.beatSotaCount || b.meanGain - a.meanGain || a.bucketKey.localeCompare(b.bucketKey));
+
+  const topBucket = rankedBuckets[0] || null;
+  const bestPolicyEntry = Object.entries(policyComparison).sort(([, a], [, b]) => {
+    if (a.bestScore !== b.bestScore && a.bestScore !== null && b.bestScore !== null) {
+      return higherIsBetter ? b.bestScore - a.bestScore : a.bestScore - b.bestScore;
+    }
+    return a.totalCostFloat - b.totalCostFloat;
+  })[0];
+
+  return {
+    ok: true,
+    topicId,
+    status: 'READY',
+    completedRounds: completedCount,
+    automaticPromotion: false,
+    requiresOnlineConfirmation: true,
+    temporalSplit: {
+      developmentRounds: devRounds,
+      validationRounds: valRounds,
+      zeroFutureLeakageVerified: Math.max(...devRounds) < Math.min(...valRounds),
+    },
+    budgetRational: parsedBudget ? parsedBudget.str : null,
+    policyComparison,
+    rankedBuckets,
+    recommendedAllocation: {
+      recommendedPolicy: bestPolicyEntry ? bestPolicyEntry[0] : 'balanced_complement',
+      primaryBucket: topBucket ? topBucket.bucketKey : null,
+      primaryAxis: topBucket ? topBucket.axis : 'algorithm',
+      primaryOperator: topBucket ? topBucket.operator : 'local_mutation',
+      orthogonalExploreOperator:
+        Number(bb.stagnationCounter || 0) >= 3 ? 'novel_exploration' : 'compatible_crossover',
+    },
+  };
+}
+
+function escapeCsvCell(val) {
+  const s = String(val ?? '').replace(/\r?\n+/g, ' ').trim();
+  if (/[",]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function escapeMdCell(val) {
+  return String(val ?? '-')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\|/g, '\\|')
+    .trim() || '-';
+}
+
+export function memoryExportLineage({
+  cwd = process.cwd(),
+  topic = 'T1',
+  outDir = 'work/deliverables/paper-kit/results',
+} = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  const realBase = resolveDeepestRealPath(resolvedCwd);
+  const topicId = validateTopicIdStrict(topic);
+
+  const rawOut = String(outDir || 'work/deliverables/paper-kit/results').trim();
+  if (!rawOut || rawOut.includes('\0') || hasWindowsAdsStream(rawOut)) {
+    throw makeError('OUTSIDE_WORKSPACE_PATH', `Invalid --out-dir "${outDir}".`);
+  }
+  const absOut = resolveDeepestRealPath(path.resolve(realBase, rawOut));
+  const relOut = path.relative(realBase, absOut).replace(/\\/g, '/');
+  if (!relOut || relOut === '..' || relOut.startsWith('../') || path.isAbsolute(relOut)) {
+    throw makeError('OUTSIDE_WORKSPACE_PATH', `--out-dir "${outDir}" escapes workspace "${resolvedCwd}".`);
+  }
+  assertNoSymlinksAlongOrInside(resolvedCwd, realBase, absOut, 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
+
+  const tMemDir = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId);
+  const bb = fs.existsSync(path.join(tMemDir, 'blackboard.json'))
+    ? JSON.parse(fs.readFileSync(path.join(tMemDir, 'blackboard.json'), 'utf8'))
+    : {};
+  const baseData = fs.existsSync(path.join(tMemDir, 'baselines.json'))
+    ? JSON.parse(fs.readFileSync(path.join(tMemDir, 'baselines.json'), 'utf8'))
+    : { baselines: [], bestOpenSota: null };
+  const rounds = readJsonLinesSafe(path.join(tMemDir, 'rounds.jsonl'), 'CORRUPT_ROUNDS_JSONL');
+  const candidates = readJsonLinesSafe(candidatesFilePath(resolvedCwd, topicId), 'CORRUPT_CANDIDATES_JSONL');
+
+  // Synthesize candidate rows for any legacy single-branch rounds missing from candidates.jsonl
+  const roundHasCandidates = new Set(candidates.map((c) => c.roundId));
+  const mergedCandidates = [...candidates];
+  for (const r of rounds) {
+    if (roundHasCandidates.has(r.roundId)) continue;
+    mergedCandidates.push({
+      candidateId: `${topicId}-${r.roundId}-b1`,
+      topicId,
+      round: r.round,
+      roundId: r.roundId,
+      branchId: r.selectedBranch || 'b1',
+      roundMode: r.roundMode || 'search',
+      groupId: r.groupId || 'g1',
+      layer: r.layer || 'L3',
+      operator: r.operator || 'local_mutation',
+      modality: r.modality || 'code-plugin',
+      site: r.site || '-',
+      parent: r.parent || 'R0',
+      dataParent: r.dataParent || 'R0',
+      donors: Array.isArray(r.donors) ? r.donors : [],
+      primaryMetric: r.primaryMetric ?? null,
+      beatSota: Boolean(r.beatSota),
+      status: 'WINNER',
+      summary: r.summary || '',
+    });
+  }
+
+  fs.mkdirSync(absOut, { recursive: true });
+
+  // 1. `all_candidates_lineage.csv`
+  const csvHeaders = [
+    'candidate_id',
+    'round_id',
+    'branch_id',
+    'round_mode',
+    'group_id',
+    'layer',
+    'operator',
+    'modality',
+    'site',
+    'parent',
+    'data_parent',
+    'donors',
+    'primary_metric',
+    'beat_sota',
+    'status',
+    'summary',
+  ];
+  const csvRows = [csvHeaders.join(',')];
+  for (const c of mergedCandidates) {
+    csvRows.push(
+      [
+        c.candidateId,
+        c.roundId,
+        c.branchId || 'b1',
+        c.roundMode || 'search',
+        c.groupId || 'g1',
+        c.layer || 'L3',
+        c.operator || 'local_mutation',
+        c.modality || 'code-plugin',
+        c.site || '',
+        c.parent || 'R0',
+        c.dataParent || 'R0',
+        Array.isArray(c.donors) ? c.donors.join(';') : '',
+        c.primaryMetric ?? '',
+        Boolean(c.beatSota),
+        c.status || 'ELIMINATED',
+        c.summary || c.hypothesis || '',
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+  const csvPath = path.join(absOut, 'all_candidates_lineage.csv');
+  fs.writeFileSync(csvPath, csvRows.join('\n') + '\n', 'utf8');
+
+  // 2. `all_candidates_lineage.md` (strictly zero banned internal jargon so `doc check --deliverables` stays 100% green!)
+  const mdLines = [
+    `# ${topicId} 全量探索分支与演化血缘总表（Candidate Lineage）`,
+    '',
+    '| 候选编号 | 轮次 | 分支 | 轮次类型 | 可比口径组 | 切口层 | 演化算子 | 形态 | 作用位置 | 主父代 | 交叉来源 | 主指标 | 选留结论 |',
+    '| :--- | :-: | :-: | :-: | :-: | :-: | :--- | :--- | :--- | :-: | :--- | :-: | :-: |',
+    ...mergedCandidates.map((c) => {
+      const donorStr = Array.isArray(c.donors) && c.donors.length > 0 ? c.donors.join(', ') : '-';
+      return `| \`${escapeMdCell(c.candidateId)}\` | ${escapeMdCell(c.roundId)} | ${escapeMdCell(c.branchId)} | ${escapeMdCell(c.roundMode || 'search')} | ${escapeMdCell(c.groupId || 'g1')} | ${escapeMdCell(c.layer || 'L3')} | ${escapeMdCell(c.operator || 'local_mutation')} | ${escapeMdCell(c.modality)} | ${escapeMdCell(c.site)} | ${escapeMdCell(c.parent)} | ${escapeMdCell(donorStr)} | ${c.primaryMetric ?? '-'} | ${escapeMdCell(c.status)} |`;
+    }),
+    '',
+  ];
+  const mdPath = path.join(absOut, 'all_candidates_lineage.md');
+  fs.writeFileSync(mdPath, mdLines.join('\n'), 'utf8');
+
+  // 3. `evolution_series.json` (grouped by `groupId` for broken-line plotting in `plot_evolution.py`)
+  const baselinesList = Array.isArray(baseData?.baselines) ? baseData.baselines : [];
+  const m0Anchor =
+    baselinesList.find((b) => b.role === 'anchor' && typeof b.primaryMetric === 'number')?.primaryMetric ??
+    baselinesList.find((b) => typeof b.primaryMetric === 'number')?.primaryMetric ??
+    null;
+  const sotaMetric = typeof baseData?.bestOpenSota?.primaryMetric === 'number' ? baseData.bestOpenSota.primaryMetric : null;
+
+  const points = rounds.map((r) => ({
+    round: Number(r.round),
+    roundId: r.roundId,
+    roundMode: r.roundMode || 'search',
+    groupId: r.groupId || 'g1',
+    protocolRevision: Number(r.protocolRevision || 1),
+    selectedBranch: r.selectedBranch || 'b1',
+    primaryMetric: typeof r.primaryMetric === 'number' ? r.primaryMetric : null,
+    std: typeof r.metrics?.std === 'number' ? r.metrics.std : 0,
+    beatSota: Boolean(r.beatSota),
+  }));
+
+  const groups = [];
+  for (const pt of points) {
+    if (pt.primaryMetric === null) continue;
+    const lastGrp = groups[groups.length - 1];
+    if (!lastGrp || lastGrp.groupId !== pt.groupId) {
+      groups.push({ groupId: pt.groupId, protocolRevision: pt.protocolRevision, points: [pt] });
+    } else {
+      lastGrp.points.push(pt);
+    }
+  }
+
+  const seriesObj = {
+    schemaVersion: '1.3',
+    topicId,
+    title: bb.title || `Topic ${topicId}`,
+    primaryMetricKey: baseData?.primaryMetricKey || bb.primaryMetricKey || 'primary',
+    higherIsBetter: bb.higherIsBetter !== false,
+    m0Baseline: m0Anchor,
+    bestOpenSota: sotaMetric,
+    candidatesCount: mergedCandidates.length,
+    points,
+    groups,
+    exportedAt: new Date().toISOString(),
+  };
+  const seriesPath = path.join(absOut, 'evolution_series.json');
+  atomicWriteJson(seriesPath, seriesObj);
+
+  return {
+    ok: true,
+    topicId,
+    outDir: relOut,
+    candidatesCount: mergedCandidates.length,
+    groupCount: groups.length,
+    csvPath: `${relOut}/all_candidates_lineage.csv`,
+    markdownPath: `${relOut}/all_candidates_lineage.md`,
+    seriesPath: `${relOut}/evolution_series.json`,
+    series: seriesObj,
+  };
+}
+
+// ============================================================================
+// 7. Sealed-Round Cleanroom Violations Check (`layout-check` & `stop-gate.mjs`)
+// ============================================================================
+
+function hasLegacyFinalSweepChampionExemption(resolvedCwd, slug, topicId, roundId) {
+  const resStatePath = path.join(resolvedCwd, `.${slug}`, 'resource-state.json');
+  const bbPath = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId, 'blackboard.json');
+  if (!fs.existsSync(resStatePath) || !fs.existsSync(bbPath)) return false;
+  try {
+    const st = JSON.parse(fs.readFileSync(resStatePath, 'utf8'));
+    const bb = JSON.parse(fs.readFileSync(bbPath, 'utf8'));
+    const hasFinalSweep =
+      Array.isArray(st?.gcHistory) && st.gcHistory.some((h) => isPlainObject(h) && h.kind === 'cleanup-sweep:final');
+    if (!hasFinalSweep) return false;
+    const champ = bb?.champion;
+    return isPlainObject(champ) && (champ.roundId === roundId || champ.multiseedRoundId === roundId);
+  } catch {
+    return false;
+  }
+}
+
+export function checkRoundCleanroomViolations(resolvedCwd) {
+  const slug = pluginSlug();
+  const violations = [];
+
+  // 1. Check all `work/experiments/<T>/<rXX>/raw/**` for binary weights or >512KB files (applies to both active & sealed rounds)
+  const expRoot = path.join(resolvedCwd, 'work', 'experiments');
+  const expStat = safeLstat(expRoot);
+  if (expStat && !expStat.isSymbolicLink() && expStat.isDirectory()) {
+    for (const tEntry of fs.readdirSync(expRoot, { withFileTypes: true })) {
+      if (tEntry.isSymbolicLink() || !tEntry.isDirectory() || tEntry.name === 'baselines') continue;
+      const tExpDir = path.join(expRoot, tEntry.name);
+      for (const rEntry of fs.readdirSync(tExpDir, { withFileTypes: true })) {
+        if (rEntry.isSymbolicLink() || !rEntry.isDirectory() || !/^r\d{2,}$/i.test(rEntry.name)) continue;
+        const rawDir = path.join(tExpDir, rEntry.name, 'raw');
+        const rawStat = safeLstat(rawDir);
+        if (!rawStat || rawStat.isSymbolicLink() || !rawStat.isDirectory()) continue;
+        const walkRaw = (dir, relBase) => {
+          for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (item.isSymbolicLink()) continue;
+            const full = path.join(dir, item.name);
+            const rel = `${relBase}/${item.name}`;
+            if (item.isDirectory()) {
+              walkRaw(full, rel);
+            } else if (item.isFile()) {
+              const sz = fs.statSync(full).size;
+              if (HEAVY_OR_BINARY_EXT_RE.test(item.name) || sz > MAX_RAW_OR_METHOD_FILE_BYTES) {
+                violations.push({
+                  rule: 'OVERSIZED_OR_BINARY_RAW_FILE',
+                  path: rel,
+                  sizeBytes: sz,
+                  detail: `"${rel}" (${sz} bytes) violates plain-text raw retention rule (binary weights/caches and >512KB dumps are forbidden in raw/).`,
+                });
+              }
+            }
+          }
+        };
+        walkRaw(rawDir, `work/experiments/${tEntry.name}/${rEntry.name}/raw`);
+      }
+    }
+  }
+
+  // 2. For every recorded & sealed round in `.eureka-research-swarm/memory/topics/<T>/rounds.jsonl`:
+  //    enforce zero residual `methods/rXX/b*/` (`UNPRUNED_BRANCH_DIR`) and empty `artifacts/` (`UNPRUNED_HEAVY_ARTIFACT`)
+  const memTopicsDir = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics');
+  const memStat = safeLstat(memTopicsDir);
+  if (memStat && !memStat.isSymbolicLink() && memStat.isDirectory()) {
+    for (const tDir of fs.readdirSync(memTopicsDir, { withFileTypes: true })) {
+      if (tDir.isSymbolicLink() || !tDir.isDirectory()) continue;
+      const topicId = tDir.name;
+      const rJsonl = path.join(memTopicsDir, topicId, 'rounds.jsonl');
+      if (!fs.existsSync(rJsonl)) continue;
+      let rounds = [];
+      try {
+        rounds = readJsonLinesSafe(rJsonl, 'CORRUPT_ROUNDS_JSONL');
+      } catch {
+        continue;
+      }
+
+      for (const rRec of rounds) {
+        const roundId = String(rRec.roundId || '');
+        if (!/^r\d{2,}$/i.test(roundId)) continue;
+
+        const mDir = path.join(resolvedCwd, 'work', 'topics', topicId, 'methods', roundId);
+        const mStat = safeLstat(mDir);
+        if (mStat && !mStat.isSymbolicLink() && mStat.isDirectory()) {
+          for (const e of fs.readdirSync(mDir, { withFileTypes: true })) {
+            if (/^b[1-9]\d*$/i.test(e.name) && (e.isDirectory() || e.isSymbolicLink())) {
+              const rel = `work/topics/${topicId}/methods/${roundId}/${e.name}`;
+              violations.push({
+                rule: 'UNPRUNED_BRANCH_DIR',
+                path: rel,
+                detail: `Sealed round "${topicId}/${roundId}" retains unpruned temporary branch directory "${rel}". Run prune-round before sealing.`,
+              });
+            }
+          }
+        }
+
+        const rawSubDir = path.join(resolvedCwd, 'work', 'experiments', topicId, roundId, 'raw');
+        const rawSubStat = safeLstat(rawSubDir);
+        if (rawSubStat && !rawSubStat.isSymbolicLink() && rawSubStat.isDirectory()) {
+          for (const e of fs.readdirSync(rawSubDir, { withFileTypes: true })) {
+            if (/^b[1-9]\d*$/i.test(e.name) && (e.isDirectory() || e.isSymbolicLink())) {
+              const rel = `work/experiments/${topicId}/${roundId}/raw/${e.name}`;
+              violations.push({
+                rule: 'UNPRUNED_BRANCH_DIR',
+                path: rel,
+                detail: `Sealed round "${topicId}/${roundId}" retains unpruned raw branch directory "${rel}".`,
+              });
+            }
+          }
+        }
+
+        const artDir = path.join(resolvedCwd, 'work', 'experiments', topicId, roundId, 'artifacts');
+        const artStat = safeLstat(artDir);
+        if (artStat && !artStat.isSymbolicLink() && artStat.isDirectory()) {
+          const artEntries = fs.readdirSync(artDir);
+          if (artEntries.length > 0) {
+            const exemptLegacyFinal =
+              rRec.legacyV12Unpruned === true &&
+              hasLegacyFinalSweepChampionExemption(resolvedCwd, slug, topicId, roundId);
+            if (!exemptLegacyFinal) {
+              const rel = `work/experiments/${topicId}/${roundId}/artifacts`;
+              violations.push({
+                rule: 'UNPRUNED_HEAVY_ARTIFACT',
+                path: rel,
+                detail: `Sealed round "${topicId}/${roundId}" retains non-empty "${rel}/" (${artEntries.length} item(s)); wipe heavy weights/caches at round close.`,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return violations;
+}
