@@ -1,109 +1,86 @@
-# Eureka Research Swarm v1.2 Architecture & Antigravity `/swarm` Specification
+# Eureka Research Swarm `v1.3.0` Architecture & Antigravity `/swarm` Specification
 
-本文档定义 **`antigravity-eureka-research-swarm` v1.2.0** 在 Google Antigravity 2.0 原生 `/swarm` 运行时之上的四层系统架构、四象限工作区隔离拓扑、13+1 角色双平面零信任矩阵、十重内核级防作弊硬不变量、以及三大零依赖控制面 CLI 协议。完整 v1.2 设计规范归档见 [`docs/specs/eureka-v1.2-spec.md`](./docs/specs/eureka-v1.2-spec.md)（v1.1 历史规范见 [`docs/specs/eureka-v1.1-spec.md`](./docs/specs/eureka-v1.1-spec.md)）。
+本文档定义 **`antigravity-eureka-research-swarm` v1.3.0** 在 Google Antigravity 2.0 原生 `/swarm` 运行时之上的四层系统架构、认识论与多分支演化双引擎、四象限净室工作区拓扑、`13+1` 角色零信任矩阵及零依赖控制面 CLI 契约（历史规范归档见 [`docs/specs/`](./docs/specs/)）。
 
 ---
 
-## 1. Four-Layer System Architecture & Four-Quadrant Workspace（四层控制面与四象限物理隔离）
+## 1. Four-Layer System Architecture（四层零信任科研架构）
 
 ```text
-+---------------------------------------------------------------------------------------+
-| Layer 4: Dynamic Role Extension Plane (role-foundry + forge-agent-cli.mjs)            |
-|   - Smart Reuse-Before-Forge gate; generates 65~85 line custom-skills/ext-<slug>/     |
-|   - Atomically updates 4-quadrant ownership.json + Screenshot & @res-reviewer loop    |
-+---------------------------------------------------------------------------------------+
-| Layer 3: v1.2 CS Methodology & 14-Role SOP Plane (plugin/skills/ + rules/AGENTS.md)   |
-|   - R0 Dirty-RAW Profiling (DATA_PROFILE.md) + base_pipeline (10ms leak canary)       |
-|   - 4-Modality Algorithm x Data Iteration + 5-Channel De-Jargoned Novelty Check       |
-|   - Focused paper-kit/ (2-Section Core Draft) + 13 Crisp Role Skills (63~88 lines)    |
-+---------------------------------------------------------------------------------------+
-| Layer 2: Dual-Memory, Layout & Physical Resource Steward CLI Plane                    |
-|   - research-ledger-cli.mjs: project-init, layout-check (canonicalTestCount),         |
-|     <5ms memory (champion + dataParent), novelty-check, doc check (--deliverables)    |
-|   - resource-steward-cli.mjs: CPU/RAM/GPU/disk probe, 3-tier auto-GC, 6-preset        |
-|     multi-GPU/CPU allocator, run-managed PID tracking & zero-collateral cleanup-sweep |
-+---------------------------------------------------------------------------------------+
-| Layer 1: Zero-Trust Kernel Hook Engine (lib-swarm-scope / pre-tool / stop-gate)       |
-|   - ~1ms fast-path coexistence skip for unrelated chats and external Swarms           |
-|   - 6 Role Isolation Invariants + 4 Dynamic Seal Locks (incl. full work/data/** lock) |
-|   - Multi-turn Stop Gate (CLEANUP_DONE, paper-kit purity, 13 roles + dynamic ext-*)   |
-+---------------------------------------------------------------------------------------+
-| Layer 0: Google Antigravity 2.0 Native /swarm Runtime                                 |
-|   - swarm(add/status/model/kill/title), post_message, read_board, swarm_wait,         |
-|     tasks[] sharding, workspace: "inherit" | "share" | "branch", swarm_pane           |
-+---------------------------------------------------------------------------------------+
++-----------------------------------------------------------------------------------------+
+| Layer 4: Dynamic Role Extension Plane (role-foundry + forge-agent-cli.mjs)              |
+|   - Lexical Reuse-Before-Forge gate; mints 65~85 line custom-skills/ext-<slug>/         |
+|   - Atomically merges 4-quadrant ownership.json + Screenshot & @res-reviewer loop       |
++-----------------------------------------------------------------------------------------+
+| Layer 3: Epistemological Brain & 14-Role SOP Plane (plugin/skills/ + rules/AGENTS.md)   |
+|   - Built-in research-design/ (Q1..T2 rules, L1~L4 layers, 5 cards, 16 full-CS cases)   |
+|   - P1 1-Wave Dedup -> P2 Multi-GPU Sharded Execution -> P3 Audit & Clean-Room Prune    |
+|   - Focused paper-kit/ (2-Section Core Draft + on-demand plot_evolution.py SVG/PDF/PNG) |
++-----------------------------------------------------------------------------------------+
+| Layer 2: Evolutionary Ledger, Replay & Physical Steward CLI Plane (Zero npm deps)       |
+|   - research-ledger-cli.mjs (+ lib-evolution-core.mjs): project-init, layout-check,     |
+|     evolution propose/freeze-matrix, dual-pool memory, R04+ BigInt replay, doc check    |
+|   - resource-steward-cli.mjs: probe, recommend-branches (k=auto 1..3), allocate,        |
+|     run-managed, 3-tier auto-GC, round-end prune-round & zero-collateral cleanup-sweep  |
++-----------------------------------------------------------------------------------------+
+| Layer 1: Zero-Trust Kernel Hook Engine (lib-swarm-scope / pre-tool-write / stop-gate)   |
+|   - ~1ms coexistence fast-path skip for unrelated chats and external Swarms             |
+|   - Bidirectional review/repro locks, unsealed b1..bk isolation & Round-Seal immutability|
+|   - Stop Gate enforcing status codes, unpruned branch/heavy-file blocks & doc purity    |
++-----------------------------------------------------------------------------------------+
+| Layer 0: Google Antigravity 2.0 Native /swarm Runtime                                   |
+|   - swarm(add/status/model/kill/title), post_message, read_board, swarm_wait,           |
+|     tasks[] sharding, workspace: "inherit" | "share" | "branch", swarm_pane             |
++-----------------------------------------------------------------------------------------+
 ```
 
-### 四象限工作区物理契约（`project-init`）
-1. **象限 1 · AI 隐身控制与毫秒级快查记忆区（`.eureka-research-swarm/`）**：托管 `project.json`、`ownership.json`、`resource-state.json`（真实硬件规格、显存软租约与受管 PID 注册表）、`budget.json`、`ledger.jsonl`、`cache-index.json` 与 `memory/{portfolio.json, topics/<T>/{baselines.json, rounds.jsonl, blackboard.json}}`。
-2. **象限 2 · 跨课题共享地基区（`work/{data, literature, framework, baselines}/`）**：`R0` 阶段完成脏数据扫描（`DATA_PROFILE.md <=80` 行）、去同源切分（锁死 `canonicalTestCount`）、标准无泄漏管线 `work/framework/loader/base_pipeline.*`（含 10ms 批次防偷窥金丝雀）、铁面裁判与官方开源 SOTA 实测；调用 `memory lock-baselines` 后整棵 `work/data/**`、裁判与已锁基线一键只读，供 `T1..Tk` 零成本复用。
-3. **象限 3 · 多课题主干区（`work/topics/<T>/`）**：存放 `<=100` 行零机器黑话过程简报（`TOPIC.md` + `rounds/round-01..10.md`）与**四模态双轴轻量源码包**（`methods/r01..r10/`：`code-plugin | data-pipeline | config-override | source-patch`），每轮记账触发 `Round-Seal` 永久只读封存。
-4. **象限 4 · 重型产物、审计与 `paper-kit/` 交付区（`work/{experiments, reviews, repro-reports, extensions, deliverables}/`）**：`experiments/**/raw/**` 只增存证（含 `n_test` 与 `dataLineage`），权重与 `processed-data/` 大缓存入 `artifacts/` 供资源管家安全回收，标准终局交付收拢于 `work/deliverables/paper-kit/{code/, results/, method_and_experiments_draft.md, MANIFEST.md, refs.bib}`。
+---
+
+## 2. Core Fusion Architecture: `research-design` × Multi-Branch Evolution（双核协同设计）
+
+### 2.1 渐进式认识论大脑（`references/research-design/` · 单次按需注入 `<1.2K tokens`）
+1. **结构化知识库（纯 ASCII 命名，共 8 份文件）**：`00-routing-index.md`（决策路由与迁移四前提）、`01-problem-framing.md`（`Q1..Q4` 与 `Q2` 去关键输入捷径探针）、`02-method-innovation.md`（`L1~L4` 四层切口与 `M1..M7`）、`03-main-experiments.md`（`E1` 增强最近基线与 `E2..E4` 成本/部署切片）、`04-ablation-mechanisms.md`（`A1~A3` 竞争解释分歧对照与数据稀有子群旁损分离）、`05-result-interpretation.md`（`R1..R3` 六座证据桥与三态反事实转向）、`06-domain-adaptation.md`（五类主贡献专属验收桥与 `T1/T2`）、`case-cards.md`（原版 `01..13` + 新增 `14` 系统尾延迟、`15` 程序修复语义捷径、`16` 安全梯度掩码 = **16 张 16 行案例卡**）。
+2. **后台内隐建卡、前台纯粹好读（零散乱文件膨胀）**：5 张认识论卡片 `1:1` 寄宿于 `work/plan/{problem-sheet,method-protocol,claim-matrix,evolution/round-XX-spec}.md` 与 `blackboard.json -> epistemicFocus`；前台 `TOPIC.md` 与 `rounds/round-01..10.md` 严守 `<=100` 行自然学术语言。
+
+### 2.2 自适应多分支演化、双池记忆与每轮净室双清（`Pre-Round → P1 → P2 → P3`）
+- **自适应分支数 `k = auto (1..3)`**：`Lite` 或 `correction` 固定 `k=1`；空闲达标 GPU `>=3` 张或轻量 CPU 任务跑 `k=3`；双卡跑 `k=2`；单 GPU 跑 `heavy-train` 自动收为 `k=1` 防排队拖慢 3 倍单轮时间。
+- **`P1` 仅 `1` 波集中去重**：`search` 轮各分片提交 `methods/rXX/b1..bk/proposal.json`（强制 `predictedMetrics: null`），由 `@res-methodologist` 执行 **1 波**去重（拦 `DUPLICATE_BRANCH_MECHANISM`）与亮点互鉴后运行 `evolution freeze-matrix`（`evidence / correction` 轮 **0 波**直跑）。
+- **双池选留与 `R04+` Dream-RSI 回放**：维护 `champion`（算法+`dataParent` 双指针）与切片互补池 `complementaryArchive[] <= 6`（硬拦跨分支逐测试样本取最高分包络 `POST_HOC_ENVELOPE_FORBIDDEN`）；单写者更新 `experience-board.md`；`R04+` 由 `memory replay` 基于 `BigInt` 精确有理数成本在特征桶 `(axis, operator, parentType, costTier)` 上零幻觉、零未来偷看地评估历史性价比（`automaticPromotion: false`）。
+- **每轮封板前净室物理双清（`prune-round`）**：在触发 `Round-Seal` 之前，自动汇总全分支纯文本摘要至 `raw/branches-summary.json`、将胜出源码平铺提拔至 `methods/rXX/`、将互补供体 `<=256KB` 纯代码备份至 `memory/topics/<T>/donors/<donorId>/`、**物理删除全部未胜出分支目录 `methods/rXX/b*/`**，并**无条件清空 `experiments/<T>/rXX/artifacts/**` 下所有模型权重与大体积结果文件**！
 
 ---
 
-## 2. Zero-Collision `13 + 1` Role Topology & Stop Contracts（零撞名角色与门禁矩阵）
+## 3. Role Contracts & Kernel Hard Invariants（角色门禁与内核硬锁）
 
-### 2.1 命名空间防撞与零新增角色原则
-Eureka 严格采用互不冲突的四组角色前缀（`<= 24` 字符，与 `gstack-swarm` 等多插件零碰撞）：`coordinator`（1）+ 科研核心组 `res-{lead,librarian,methodologist,specialist,synthesizer,reviewer,evolver,scheduler}`（8，其中 `res-scheduler` 在 v1.2 原位升级为物理资源管家与环境清道夫）+ 框架组 `fw-{architect,developer,integrator,reproducer}`（4）+ 元铸造组 `role-foundry -> ext-<slug>`（1+N），并保留底盘兼容别名 `planner / producer / verifier`。
+### 3.1 `13 + 1` 角色 `Stop` 门禁与防幻觉磁盘校验矩阵
 
-### 2.2 全角色 `Stop` 门禁状态码与物理防幻觉核验表
-
-| 技能后缀 / 标识 | Roster 角色名 | 必填状态码正则（不区分大小写） | 磁盘非空防幻觉与报告/交付门禁校验 |
+| 技能标识 | Roster 角色名 | 必填状态码正则 | 磁盘防幻觉、净室与纯净度校验 |
 | :--- | :--- | :--- | :--- |
-| `lead` | `res-lead` | `/(?:LEAD_STATUS\|PLAN_STATUS):\s*(READY\|CONCLUDE\|NEEDS_INPUT)/i` | `READY`: `ownership.json` 存在且 `work/plan/` 非空；`CONCLUDE`: `work/plan/` 非空或 `ledger.jsonl` 存在 |
-| `librarian` | `res-librarian` | `/LIT_STATUS:\s*(READY\|BLOCKED)/i` | `work/literature/` 存在非空文件 |
-| `methodologist` | `res-methodologist` | `/METHOD_STATUS:\s*(READY\|BLOCKED)/i` | `work/plan/` 存在非空文件 |
-| `specialist` | `res-specialist` | `/(?:EXPERIMENT_STATUS\|DELIVERABLE_STATUS):\s*(READY_FOR_REVIEW\|READY_FOR_AUDIT\|REVISED\|BLOCKED)/i` | `work/experiments/` 或 `work/deliverables/`（兼容 `Lite`）非空 |
-| `synthesizer` | `res-synthesizer` | `/(?:SYNTHESIS_STATUS\|DELIVERABLE_STATUS):\s*(READY_FOR_REVIEW\|READY_FOR_AUDIT\|REVISED\|BLOCKED)/i` | `work/deliverables/` 或 `work/drafts/` 非空；存在 `paper-kit/` 时强验四大件非空、零黑话且禁含独立 Intro/Related Work 章节 |
-| `reviewer` | `res-reviewer` | `/(?:RES_REVIEW_)?VERDICT:\s*(PASS\|REVISE\|NEEDS_MORE_EVIDENCE\|REWORK_IMPL\|DOWNGRADE_CLAIM)/i` | `work/reviews/` 存在非空评审报告 |
-| `evolver` | `res-evolver` | `/(?:RES_)?EVOLVE_DECISION:\s*(KEEP\|MODIFY\|BRANCH\|PRUNE\|CONCLUDE)/i` | `ledger.jsonl` 非空或 `work/plan/evolution/` 非空（且核验 `TOPIC.md`/`round-XX.md` 纯净度） |
-| `scheduler` | `res-scheduler` | `/SCHEDULE_STATUS:\s*(APPROVED\|QUEUED\|CACHE_HIT\|BUDGET_EXHAUSTED\|CLEANUP_DONE\|BLOCKED)/i` | `CLEANUP_DONE`: `work/plan/schedule/cleanup-report.md` 与 `resource-state.json` 非空；其余非 `BLOCKED`: `budget.json` 存在 |
-| `arch` | `fw-architect` | `/ARCH_STATUS:\s*(READY\|BLOCKED)/i` | `work/plan/framework/` 或 `work/framework/` 非空 |
-| `dev` | `fw-developer` | `/DEV_STATUS:\s*(READY_FOR_INTEGRATION\|REVISED\|BLOCKED)/i` | `work/framework/` 存在非空文件 |
-| `integrator` | `fw-integrator` | `/INTEGRATION_STATUS:\s*(PIPELINE_READY\|REVISED\|BLOCKED)/i` | `work/framework/` 存在非空文件 |
-| `reproducer` | `fw-reproducer` | `/REPRO_VERDICT:\s*(REPRODUCIBLE\|NON_REPRODUCIBLE)/i` | `work/repro-reports/` 存在非空复现报告 |
-| `foundry` | `role-foundry` | `/FOUNDRY_STATUS:\s*(FORGED\|REUSED_EXISTING\|BLOCKED)/i` | `FORGED`: `ownership.json` 存在且 `custom-skills/` 非空 |
-| `ext-*`（动态） | `ext-<slug>` | `/EXT_DELIVERABLE_STATUS:\s*(READY_FOR_REVIEW\|READY\|REVISED\|BLOCKED)/i` | `work/extensions/<extRoleName>/` 非空 |
+| `lead` / `librarian` | `res-lead` / `res-librarian` | `(?:LEAD\|PLAN)_STATUS: (READY\|CONCLUDE\|NEEDS_INPUT)` ｜ `LIT_STATUS: (READY\|BLOCKED)` | `ownership.json` + `work/plan/` 非空 + `doc check` ｜ `work/literature/` 非空 |
+| `methodologist` | `res-methodologist` | `METHOD_STATUS: (READY\|BLOCKED)` | `work/plan/` 协议或 `rXX-matrix.json` 非空 |
+| `specialist` | `res-specialist` (`-1..k`) | `(?:EXPERIMENT\|DELIVERABLE)_STATUS: (READY_FOR_REVIEW\|READY_FOR_AUDIT\|REVISED\|BLOCKED)` | `work/experiments/`（或 `Lite` 下 `deliverables/`）非空、紧凑文本合规、`doc check` |
+| `synthesizer` | `res-synthesizer` | `(?:SYNTHESIS\|DELIVERABLE)_STATUS: (READY_FOR_REVIEW\|READY_FOR_AUDIT\|REVISED\|BLOCKED)` | `paper-kit/` 四大件齐备非空、零黑话、禁独立 Intro/Related Work、含三要素 |
+| `reviewer` | `res-reviewer` | `(?:RES_REVIEW_)?VERDICT: (PASS\|REVISE\|NEEDS_MORE_EVIDENCE\|REWORK_IMPL\|DOWNGRADE_CLAIM)` | 双向锁死仅写 `work/reviews/` 且评审报告非空 |
+| `evolver` | `res-evolver` | `(?:RES_)?EVOLVE_DECISION: (KEEP\|MODIFY\|BRANCH\|PRUNE\|CONCLUDE)` | `ledger.jsonl` 或 `plan/evolution/` 非空；已封存轮零残留 `b*/` 与重型 `artifacts/`；过 `doc check` |
+| `scheduler` | `res-scheduler` | `SCHEDULE_STATUS: (APPROVED\|QUEUED\|CACHE_HIT\|BUDGET_EXHAUSTED\|CLEANUP_DONE\|BLOCKED)` | `CLEANUP_DONE` 强验 `cleanup-report.md` 与 `resource-state.json` 非空；其余验 `budget.json` |
+| `arch` / `dev` / `integrator` | `fw-{architect,developer,integrator}` | `ARCH_STATUS: READY` / `DEV_STATUS: READY_FOR_INTEGRATION` / `INTEGRATION_STATUS: PIPELINE_READY` | `work/plan/framework/` 或 `work/framework/` 对应源码/流水线非空 |
+| `reproducer` / `foundry` | `fw-reproducer` / `role-foundry` | `REPRO_VERDICT: (REPRODUCIBLE\|NON_REPRODUCIBLE)` ｜ `FOUNDRY_STATUS: (FORGED\|REUSED_EXISTING\|BLOCKED)` | 双向锁死 `work/repro-reports/` 非空 ｜ `ownership.json` + `custom-skills/` 非空 |
+
+### 3.2 内核级零信任不变量（`lib-swarm-scope.mjs` & `stop-gate.mjs`）
+1. **双向防自审与规划层隔离**：非评审禁写 `reviews/`、非复现禁写 `repro-reports/`；`res-lead / methodologist / scheduler` 硬拦用写工具触碰代码、实验与交付区，物理清盘仅限经 `resource-steward-cli.mjs` 白名单执行。
+2. **分片写隔离与四把动态封存锁**：未封存轮允许 `@res-specialist` 写 `methods/rXX/b1..bk/` 与 `experiments/<T>/rXX/{raw,artifacts}/b1..bk/`；`raw/**` 只增禁覆写；`mountedReadOnlyPaths[]` 原位保护；`baselineLocked` 锁死整棵 `work/data/**`、裁判与开源基线；`Round-Seal` 锁死已入账 `methods/rXX` 只读。
+3. **考卷守恒、反软链与净室门禁**：`layout-check` 强验 `n_test === canonicalTestCount`、`test_ids_sha256`、`BATCH_STAT_LEAKAGE_DETECTED`、零软链/Junction，以及封存轮零 `UNPRUNED_BRANCH_DIR`、零 `UNPRUNED_HEAVY_ARTIFACT`、零 `OVERSIZED_OR_BINARY_RAW_FILE`。
 
 ---
 
-## 3. Hard Kernel Invariants, Dual-Plane Isolation & Dynamic Seal Locks（十重防作弊硬锁）
+## 4. Native Zero-Dependency CLI & Tooling Contracts（控制面协议总览）
 
-在 [lib-swarm-scope.mjs](./plugin/hooks/lib-swarm-scope.mjs) 与 [stop-gate.mjs](./plugin/hooks/stop-gate.mjs) 中，6 条静态角色隔离不变量 + 4 条动态项目封存锁优先于 `ownership.json` 求值：
-
-1. **双向独立评审与盲测复现锁（Invariants 1–3）**：双向锁死仅 `res-reviewer` 可写 `work/reviews/**`、仅 `fw-reproducer` 可写 `work/repro-reports/**`，硬拒冒用评审契约自审放行。
-2. **双平面物理清盘与规划层隔离（Invariant 4）**：`res-lead / res-methodologist / res-scheduler` 硬拦截用 `write_file / edit_file` 触碰 `work/{experiments,topics/*/methods,baselines,framework,deliverables,reviews,repro-reports}/**`；`@res-scheduler` 仅获准额外写 `.eureka-research-swarm/resource-state.json` 与 `work/plan/schedule/cleanup-report.md`，磁盘缓存物理清扫仅限经受控 TCB 工具 `resource-steward-cli.mjs` 的七重禁删白名单执行。
-3. **`raw/` 证据只增锁与动态 `ext-*` 沙箱锁（Invariants 5–6）**：`work/experiments/**/raw/**` 仅允许 `res-specialist` 新建或 `Append: true` 追加；未注册 `ext-*` 一律 Fail-Closed。
-4. **四把动态阶段封存锁（Invariants 7–10）**：
-   - `mountedReadOnlyPaths[]`：原位只读锁死用户本地数据与原仓源码；
-   - `baselineLocked === true`（v1.2 扩充）：一键锁死**整棵 `work/data/**`（含 `raw/`, `splits/`, `smoke/`, `DATA_PROFILE.md`, `DATA_MANIFEST.json`）**、`work/framework/{evaluator,loader}/**` 与已锁 `work/baselines/<slug>/**`；
-   - `sealedPaths[]`（`Round-Seal`）：每轮 `memory record-round` 自动封存 `work/topics/<T>/methods/rXX` 只读；
-   - `resolveDeepestRealPath` + `lstatSync` 反软链/UNC 越界与 `Object.create(null)` 原型链污染防护。
-
----
-
-## 4. Native Zero-Dependency CLI Protocols（三大核心控制面 CLI）
-
-### 4.1 `plugin/hooks/resource-steward-cli.mjs`（v1.2 物理资源管家与清道夫引擎）
-- **`probe [--cwd <dir>] [--json]`**：`250ms` 双采样 CPU 繁忙率（兼容 Linux cgroup 限核）+ Linux `MemAvailable`/Win `freemem` + `nvidia-smi` 多卡拓扑叠加软租约（无卡降级纯 CPU）+ `fs.statfsSync` 磁盘检测。
-- **`allocate` & `gc`**：磁盘低水位时自动触发三级渐进 `gc`（Tier 1 沙箱/临时包/中途断点 -> Tier 2 淘汰轮大权重 -> Tier 3 非 `champion.dataParent` 历史 `processed-data/`），随后执行六档分配（`WAIT_CPU_RAM`［含 `latency-bench` 低噪档］、`WAIT_GPU`、`MULTI_GPU_SHARDED`、`MULTI_GPU_DDP`、`SINGLE_GPU_PINNED`、`CPU_ONLY_APPROVED`）。
-- **`run-managed`、`release` & `cleanup-sweep --scope <topic|final>`**：注入 `EUREKA_SWARM_WORKSPACE_HASH` 登记 `pidRegistry`，终止前二次核验进程命令行归属 `work/` 确保 100% 零误杀外部 Python 进程，按范围清扫中间缓存并生成 `<=42` 行 `cleanup-report.md`。
-
-### 4.2 `plugin/hooks/research-ledger-cli.mjs`（四模态双轴记忆、反删难例巡检与 `paper-kit/` 门禁）
-- **`project-init` & `layout-check [--strict]`**：非 `fast-track` 开局生成 `DATA_PROFILE.md` 骨架（初始 `canonicalTestCount: null` 确保 `T1..T53` 零回归兼容；`R0` 写入正整数后激活 `TEST_SAMPLE_COUNT_MISMATCH` 与 `TEST_IDS_TAMPERED` 强校验），拦截工作区软链、垃圾命名与 `splits/test` 窥探。
-- **`memory` 子命令族**：扩充第四模态 `'data-pipeline'`、`--canonical-test-count` / `--canonical-test-ids-sha256`、`--data-parent <R0|rXX>` 及 `champion.dataParent` `<5ms` 记忆追踪。
-- **`novelty-check` & `doc check [--deliverables]`**：除校验过程报告 `<=100` 行与零机器黑话外，对 `work/deliverables/paper-kit/` 机械核验四大件齐备非空、拦截独立 `Introduction / Related Work` 标题并校验结论三要素锚点。
-
-### 4.3 `plugin/hooks/forge-agent-cli.mjs`（第 14 角色 `role-foundry` 铸造协议）
-- `check-reuse / forge / validate / list`：智能识别特种科研能力需求，原子生成 65~85 行 `custom-skills/ext-<slug>/SKILL.md`、无损合并 `ownership.json` 并输出带 `Screenshot:` 协议的自包含 `brief`。
-
----
-
-## 5. Official Antigravity Plugin Spec & Coexistence Checklist（官方规范清单）
-
-`npm run validate`（[scripts/validate-plugin.mjs](./scripts/validate-plugin.mjs)）自动校验：
-1. `plugin.json` 仅含官方白名单字段，`suggestedPrompts <= 3` 条，版本号 `"1.2.0"`。
-2. `rules/AGENTS.md` 纯 Markdown 零 YAML frontmatter 且 `< 1 KB`。
-3. `hooks.json` 位于插件根目录，`PreToolUse` 分组、`Stop` 扁平数组，无关会话 ~1ms 短路放行。
-4. 全部 13 个岗位 `SKILL.md` 严格控制在 `63..88` 行精炼窗口（总控 `SKILL.md` `95..115` 行），MCP 键名全带 `eureka-research-swarm-` 前缀，零个人主目录硬编码路径、零裸 `PLUGIN_ROOT` 变量陷阱。
+1. **`plugin/hooks/resource-steward-cli.mjs`**：
+   - `probe`、`recommend-branches`（`k=auto 1..3`）、`allocate`（含 `--shards auto` 与低磁盘三级渐进 `gc`）、`run-managed`（注入 `EUREKA_SWARM_WORKSPACE_HASH` 防误杀）、`release`、`prune-round`（轮末删淘汰分支与清零 `artifacts/**` 大文件）、`cleanup-sweep --scope <topic|final>`。
+2. **`plugin/hooks/research-ledger-cli.mjs`（挂载高内聚内核 `lib-evolution-core.mjs`）**：
+   - `project-init`、`layout-check [--strict]`、`doc init / check`（拦新旧机器黑话与 `paper-kit/` 套话标题）；
+   - `evolution propose`（强验 `predictedMetrics: null`）与 `evolution freeze-matrix`（`1` 波去重冻结）；
+   - `memory init / add-topic / lock-baselines / check-novelty / record-round`（含 `--round-mode`、`--contribution-type`、`--winner`、`--complementary`、`--experience-items`，联动 `prune-round` 与 `Round-Seal`）、`memory query`（含五类主贡献 `--type checklist --contribution-type`）、`memory replay`（`R04+` 特征桶历史复盘）、`memory export-lineage`、`memory conclude-topic`。
+3. **按需绘图与角色铸造**：
+   - `plugin/skills/eureka-research-swarm/scripts/plot_evolution.py`（`<=120` 行只读脚本，按 `groupId` 自动断线输出矢量 `.svg` 及可选 `.pdf/.png`）；
+   - `plugin/hooks/forge-agent-cli.mjs`（`check-reuse / forge / validate / list`）与 `scripts/validate-plugin.mjs`（全量官方规范与行数健康门禁：13 个岗位 `SKILL.md` 严控 `64..84` 行，总控 `SKILL.md` `85..108` 行，`AGENTS.md < 1024` bytes）。

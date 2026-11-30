@@ -1,24 +1,29 @@
-# `<=100` 行过程简报模板与 `paper-kit/` 论文素材包纯两章交付手册（Pure Report & Paper-Kit Templates · v1.2）
+# `<=100` 行过程简报模板与 `paper-kit/` 论文素材包纯两章交付手册（Pure Report & Paper-Kit Templates · v1.3）
 
-本手册定义 Eureka Research Swarm v1.2 的**过程纯干货报告契约**（`PORTFOLIO.md`、`TOPIC.md`、`round-01..10.md`、`DATA_PROFILE.md`）与**终局「论文素材弹药包 `work/deliverables/paper-kit/`」四大组件及纯干货核心两章初稿模板**。
-*（路径约定：`<plugin-root>` 为当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿使用未注入的 `PLUGIN_ROOT` 环境变量。）*
+本手册定义 Eureka Research Swarm `v1.3.0` 的**过程纯干货报告契约**（`PORTFOLIO.md`、`TOPIC.md`、`round-01..10.md`、`DATA_PROFILE.md`）与**终局「论文素材弹药包 `work/deliverables/paper-kit/`」四大组件、按需演化图及纯干货核心两章初稿模板**。
+*（路径约定：`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
 ---
 
 ## 一、双层纯净门禁契约（`doc check` 过程简报 vs. `paper-kit/` 终局交付）
 
-所有机器控制字段留存于 `.eureka-research-swarm/memory/`，人类阅读文档通过 `doc check` 自动执行分层校验：
+所有 AI 内部思考卡片与机器控制字段严格留存于 `work/plan/**` 与 `.eureka-research-swarm/memory/`；人类阅读文档通过 `doc check` 自动执行分层校验：
 ```bash
-node "<plugin-root>/hooks/research-ledger-cli.mjs" doc check [--topic <T>] [--deliverables] [--json]
+node "<plugin-root>/hooks/research-ledger-cli.mjs" doc check [--topic <T>] [--deliverables] [--paper-kit] [--json]
 ```
 
 1. **过程简报层（`PORTFOLIO.md <=80` 行 / `DATA_PROFILE.md <=80` 行 / `TOPIC.md <=100` 行 / `round-01..10.md <=100` 行）**：
    - **硬行数与代码块上限**：严守各自总行数上限，单段代码块 **`<= 8` 行**（仅放 1~2 行核心公式或复跑命令，禁贴终端长日志），零软链接；
-   - **零内部机器黑话拦截**：严禁出现 `passedGuardrails`、`configFingerprint`、`mechanismId`、`effectiveRounds`、`DIMINISHING_RETURNS`、`att1..3`、`STAGE: SCOPED`、`Gate N1..N3`、`HARD_COLLISION`、`Tier-1..4`、`Skeleton(I,O,L,B)` 等内部代号；
-   - **锁死相对链接**：`TOPIC.md` 内写 `./methods/rXX/`、`./rounds/round-XX.md`、`../../baselines/<slug>/`；`round-XX.md` 内写 `../methods/rXX/`、`../../../experiments/<T>/rXX/raw/metrics.json`。
-2. **终局交付层（`work/deliverables/paper-kit/`，挂载于 `@res-synthesizer` 的 `stop-gate.mjs`）**：
-   - **零黑话、零软链、零垃圾文件名**：严禁在 `work/deliverables/` 内使用软链接或 `*_v0 / *_v2 / *_final` 后缀；**解除核心初稿的 100 行上限与 8 行代码块上限**，允许写出完整算法伪代码（Algorithm Block）与多维实验大表；
-   - **一刀砍掉空洞场面话章节**：机械拦截 `method_and_experiments_draft.md` 出现独立的 `Abstract / 摘要`、`Introduction / 引言 / 研究背景`、`Related Work / 相关工作 / 文献综述` 一二级标题！强制核验 `code/`、`results/`、`method_and_experiments_draft.md`、`MANIFEST.md` 四大件非空及结论三要素锚点。
+   - **零内部机器黑话拦截**：严禁在人读文档中出现 `passedGuardrails`、`configFingerprint`、`mechanismId`、`effectiveRounds`、`DIMINISHING_RETURNS`、`att1..3`、`STAGE: SCOPED`、`Gate N1..N3`、`HARD_COLLISION`、`Tier-1..4`、`Skeleton(I,O,L,B)`，以及 `v1.3` 内部字段 `donorRefs`、`complementaryArchive`、`experienceRevision`、`epistemicFocus`、`protocolRevision`、`predictedMetrics`、`costTier`（内部规则代号 `Q1..T2` 亦应转化为同行自然学术语言）；
+   - **锁死相对链接**：`TOPIC.md` 内写 `./methods/rXX/`、`./rounds/round-XX.md`、`../../baselines/<slug>/`；`round-XX.md` 内写 `../methods/rXX/`、`../../../experiments/<T>/rXX/raw/metrics.json`（及 `branches-summary.json`）。
+2. **终局交付层与按需演化折线图（`work/deliverables/paper-kit/`）**：
+   - **零黑话、零软链、零垃圾文件名**：严禁在 `work/deliverables/` 内使用软链接或 `*_v0 / *_v2 / *_final` 后缀；**解除核心初稿的 100 行上限与 8 行代码块上限**，支持完整算法伪代码与多维实验大表；
+   - **一刀砍掉空洞场面话章节**：机械拦截 `method_and_experiments_draft.md` 出现独立的 `Abstract / 摘要`、`Introduction / 引言 / 研究背景`、`Related Work / 相关工作 / 文献综述` 标题！强制核验四大件非空及结论三要素锚点；
+   - **平时每轮不画图，破纪录或结题按需生成 1~2 张演化折线图**：仅在突破开源 SOTA 里程碑或组装 `paper-kit/` 时调用：
+     ```bash
+     node "<plugin-root>/hooks/research-ledger-cli.mjs" memory export-lineage --cwd <dir> --topic <T> --out-dir work/deliverables/paper-kit/results
+     python "<plugin-root>/skills/eureka-research-swarm/scripts/plot_evolution.py" --cwd <dir> --topic <T> --out-dir work/deliverables/paper-kit/results/figures
+     ```
 
 ---
 
@@ -33,13 +38,13 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" doc check [--topic <T>] [--de
 ## 1. 候选课题队列与 10 轮攻关状态
 | 课题编号 | 课题核心切入点 | 迭代进度 | 最强开源 SOTA | 本课题最优结果 | 最终状态与切换原因 | 课题报告 |
 | :-: | :--- | :-: | :---: | :---: | :--- | :-: |
-| `T1` | <方向一简述> | `10 / 10 轮` | `0.742` | `0.739 (-0.4%)` | 试遍算法与数据正交位点仍受限于带宽瓶颈，已清扫缓存切 `T2` | [TOPIC.md](./topics/T1/TOPIC.md) |
-| **`T2`** | **<方向二简述（直击 T1 真瓶颈）>** | **`10 / 10 轮`** | **`0.742`** | **`0.798 (+7.5%)`** | **3 种子稳超全部开源 SOTA，已生成 `paper-kit/`** | [**TOPIC.md**](./topics/T2/TOPIC.md) |
+| `T1` | <方向一简述> | `10 / 10 轮` | `0.742` | `0.739 (-0.4%)` | 多切口探索证实受限于带宽下界，已清扫切 `T2` | [TOPIC.md](./topics/T1/TOPIC.md) |
+| **`T2`** | **<方向二简述（直击真瓶颈）>** | **`10 / 10 轮`** | **`0.742`** | **`0.798 (+7.5%)`** | **3 种子稳超增强基线与开源 SOTA，已出 `paper-kit/`** | [**TOPIC.md**](./topics/T2/TOPIC.md) |
 
 ## 2. 跨课题关键科学认知与避坑结论
-- **已验证有效的核心机理（支撑依据）**：<总结胜出课题中算法与数据处理协同成立的物理/数学原因>。
-- **已排除路线与适用条件**：<总结前序课题证伪假设与成立边界>。
-- **未决问题**：<列出当前规模或理论边界下留待后续探索的开放问题>。
+- **支撑依据**：<总结胜出课题中算法与数据处理协同成立的实测证据与因果对照>。
+- **适用条件**：<总结前序课题证伪假设、收益反转临界点与成立边界>。
+- **未决问题**：<列出当前规模或理论边界下留待后续验证的开放问题>。
 ```
 
 ---
@@ -49,38 +54,37 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" doc check [--topic <T>] [--de
 ```markdown
 # <课题名称：直白点明研究问题与所提核心方法>
 
-- **当前状态**：已打通（10/10 轮完成，3 随机种子稳超全部参比开源 SOTA） *(或：进行中 第 X/10 轮 / 满 10 轮未破局已封存转下一课题)*
-- **一句话核心结论**：针对 <具体场景与核心痛点>，提出 <方法直白名称>，在固定测试集上将 <主指标> 从最强开源 SOTA 的 `<A>` 提升至 **`<B> (+C%)`**，关键开销控制在 `<D>` 以内。
+- **当前状态**：已打通（10/10 轮完成，3 随机种子稳超增强基线与全部开源 SOTA） *(或：进行中 第 X/10 轮 / 满 10 轮未破局已封存)*
+- **一句话核心结论**：针对 <具体场景与核心痛点>，提出 <方法直白名称>，在固定测试集考卷上将 <主指标> 从最强开源 SOTA 的 `<A>` 提升至 **`<B> (+C%)`**，最弱部署切片保持正向增益，关键开销控制在 `<D>` 以内。
 
 ## 1. 原始数据痛点、现有方法瓶颈与核心设计
-- **数据与现有方法卡在哪**：原始数据存在 `<概述 DATA_PROFILE 发现的噪声/偏斜问题>`，主流开源方案（`<SOTA-1>`、`<SOTA-2>`）在开发集 `<具体失效桶>` 上因 `<机理矛盾>` 严重退化。
+- **数据与现有方法卡在哪**：原始数据存在 `<概述 DATA_PROFILE 异常>`，主流开源方案在开发集 `<具体失效桶>` 上因 `<机理矛盾>` 严重退化（去捷径探针已排除题面漏洞）。
 - **核心创新设计**：
   1. **<核心模块 / 无泄漏数据管线 1>**：<1~2 句同行大白话讲透输入什么、怎么算、为何能解上述瓶颈>；
-  2. **<核心模块 2>**：<1~2 句讲清如何补齐边界短板，全方法新增关键超参 `<=2` 个>。
+  2. **<核心模块 / 互补机制融合 2>**：<1~2 句讲清如何补齐长尾边界短板，全方案新增关键超参 `<=2` 个>。
 
 ## 2. 实验设置与开源 SOTA 主结果对比
-- **公平对齐设置**：基于 `<基准名称>`（测试集样本数锁死不变，统计量仅在训练集拟合），在 `<真实探针硬件规格与保瓶颈缩尺条件>` 下实测全部开源方法（汇报 `>=3` 种子 `均值 ± 标准差`）。
+- **公平对齐设置**：测试集样本数锁死不变，统计量仅在训练集拟合；将相同训练/数据可移植增强同步赋给最近开源基线同场对比（汇报 `>=3` 种子 `均值 ± 标准差`）。
 
-| 对比方法 | 发表来源与开源仓库 | 主指标 `<名称 ↑>` | 副指标 `<名称 ↑>` | 关键开销 `<延迟/显存 ↓>` | 相对最强开源 SOTA |
+| 对比方法 | 来源与实验配置 | 主指标 `<名称 ↑>` | 最弱切片 `<名称 ↑>` | 关键开销 `<延迟/显存 ↓>` | 相对最强开源 SOTA |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | `<经典基础方法>` | 标准默认实现（[`代码`](../../baselines/<slug>/)） | ... | ... | ... | ... |
-| `<开源 SOTA>` | `<会议'年份>` 官方开源仓 | ... | ... | ... | `0.0% (基准)` |
+| `<最近开源 SOTA（含同条件增强）>` | `<会议'年份>` 官方仓 + 同数据管线 | ... | ... | ... | `+...%` |
 | **本文方法（最优版 `R10`）** | **本工作（[`源码入口`](./methods/r10/)）** | **`... ± ...`** | **`... ± ...`** | **`...`** | **`+...%`** |
 
 ## 3. 与最相近工作的本质区别（供作者写 Related Work 参考）
-- **对比 `<相近工作 1>`**：对方依赖 `<静态假设>`，本方法通过 `<核心差异>` 消除退化（完整排查见 [`novelty-<T>.md`](../../literature/novelty-<T>.md)）。
+- **对比 `<相近工作 1>`**：对方依赖 `<静态假设>`，本方法通过 `<核心差异>` 消除退化（五通道查重见 [`novelty-<T>.md`](../../literature/novelty-<T>.md)）。
 
 ## 4. 10 轮演进与验证全脉络
-| 轮次 | 本轮核心动作（算法 / 数据处理 / 验证） | 针对的具体问题 | 主指标 `<↑>` | 关键开销 `<↓>` | 本轮结论 | 单轮报告 |
-| :-: | :--- | :--- | :---: | :---: | :--- | :-: |
-| R01 | 实现 `<模块 1>` 最小核心骨架 | 解决开发集头号失分桶 | ... | ... | 有效，设为主线 | [round-01](./rounds/round-01.md) |
-| R02 | 探索 `<训练集去噪/重采样/表征管线>` | 缓解尾部类别高噪干扰 | ... | ... | 净涨点，设为数据锚点 | [round-02](./rounds/round-02.md) |
-| R03~R09 | 核心模块叠加 / 开销瘦身 / 模块与数据剥离消融 / 极端压测 / 超参缩放 | 补齐完整证据链 | ... | ... | 消融与鲁棒性闭合 | `round-03..09` |
-| R10 | 最优完整版 3 随机种子分卡统测与独立盲测复现 | 锁定统计显著性 | **`... ± ...`** | **`...`** | **终局核验通过** | [round-10](./rounds/round-10.md) |
+| 轮次 | 本轮探索或验证重点 | 胜出/验证动作简述 | 主指标 `<↑>` | 本轮结论 | 单轮报告 |
+| :-: | :--- | :--- | :---: | :--- | :-: |
+| R01~R03 | 多分支互补探索（算法结构与训练集清洗） | 锁定核心算子与无旁损清洗管线 | ... | 确立主线与备选亮点 | [round-01](./rounds/round-01.md)..`03` |
+| R04~R09 | 跨分支亮点融合 / 增强基线对照 / 分歧消融 / 极端压测 | 验证因果归属与长尾稳健区间 | ... | 证据链闭合 | `round-04..09` |
+| R10 | 最优完整版 3 随机种子分卡统测与洁净室盲测复现 | 锁定统计显著性 | **`... ± ...`** | **终局核验通过** | [round-10](./rounds/round-10.md) |
 
-## 5. 消融实锤、支撑依据、适用条件与未决问题
-- **剥离消融（支撑依据）**：拿掉 `<模块 1>` 回落 `<-A%>`，回退至基础数据管线回落 `<-B%>`，实证各项设计不可或缺。
-- **适用条件与未决问题**：在 `<成立边界与退化条件>` 下收益收窄至 `<...>`；后续待在 `<更大集群/真实硬件>` 上进一步验证。
+## 5. 因果对照实锤、支撑依据、适用条件与未决问题
+- **支撑依据**：分歧对照与剥离消融证实核心增益来自 `<机理 A>` 而非单纯容量增加或删样本偏差，稀有子群无旁损。
+- **适用条件与未决问题**：在 `<成立边界与负载反转阈值>` 外收益收窄至 `<...>`；后续待在 `<未决方向>` 上进一步验证。
 ```
 
 ---
@@ -88,86 +92,39 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" doc check [--topic <T>] [--de
 ## 四、标准模板 3：单轮纯干货简报 `work/topics/<T>/rounds/round-01..10.md`（`<= 100` 行）
 
 ```markdown
-# 第 <XX> 轮：<一句话写清本轮唯一算法改动、数据处理探索或验证主题>
+# 第 <XX> 轮：<一句话写清本轮互补探索主题或因果对照验证目标>
 
-- **出发基准**：算法基于第 `<k>` 轮，数据管线基于 `<基础标准管线 / 第 m 轮管线>`
-- **本轮核心结论**：<1~2 句话直白总结做了什么，在完全相同的测试集考卷上主指标相对最强开源 SOTA 和出发版本变了多少，结论是「更新为当前最优」、「未达预期回退」还是「完成消融/压测验证」>。
+- **出发基准**：主线算法基于第 `<k>` 轮，数据管线基于 `<基础标准管线 / 第 m 轮管线>`
+- **本轮核心结论**：<1~2 句话直白总结本轮并行验证了哪几个思路（或对照项），在相同测试集考卷上谁胜出更新为主线（淘汰分支代码与大体积权重缓存已清理，完整纯文本记录已归档）>。
 
-## 1. 针对的具体问题与本轮设计
-- **要解决的短板 / 待验证问题**：出发版本在开发集 `<具体子集>` 上暴露出 `<定量现象>`。
-- **本轮唯一改动或实验设置**：<用自然语言和最多 1~2 行公式讲清算法改动或仅在训练集拟合的数据处理规则>。
-- **代码与原始证据跳转**：本轮实现见 [`../methods/rXX/`](../methods/rXX/) ｜ 原始评测数据见 [`metrics.json`](../../../experiments/<T>/rXX/raw/metrics.json)。
+## 1. 针对的具体问题与本轮方案设计
+- **待解短板与关键未知**：出发版本在开发集 `<具体子集>` 暴露 `<定量瓶颈>`；本轮从不同切口设计对照方案验证原因假设。
+- **胜出方案与原始记录跳转**：保留源码见 [`../methods/rXX/`](../methods/rXX/) ｜ 胜出指标见 [`metrics.json`](../../../experiments/<T>/rXX/raw/metrics.json) ｜ 全分支纯文本记录见 [`branches-summary.json`](../../../experiments/<T>/rXX/raw/branches-summary.json)。
 
-## 2. 实测结果硬对比
-| 对比对象 | 主指标 `<名称 ↑>` | 副指标 `<名称 ↑>` | 关键开销 `<延迟/显存 ↓>` | 相对最强开源 SOTA |
-| :--- | :---: | :---: | :---: | :---: |
-| 最强开源 SOTA（`<名称>`） | ... | ... | ... | `0.0%` |
-| 出发基准版本（`第 k 轮`） | ... | ... | ... | `+...%` |
-| **本轮实测结果（`第 XX 轮`）** | **`...`** | **`...`** | **`...`** | **`+...%`** |
+## 2. 本轮各分支与基线实测对比微表
+| 分支 / 对照项 | 尝试的具体改法（大白话） | 主指标 `<↑>` | 最弱切片 `<↑>` | 关键开销 `<↓>` | 选留结果与原因 |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| 最强开源 SOTA / 出发主线 | 锁定对照基准 | ... | ... | ... | 参比基线 |
+| **分支 1（本轮胜出保留）** | **<改法 1 简述>** | **`...`** | **`...`** | **`...`** | **提拔为主线：总分与长尾双升** |
+| 分支 2（备选亮点备份） | <改法 2 简述> | ... | `...` | ... | 仅备份轻量代码：高偏斜子集占优，待后续融合 |
+| 分支 3（证伪已删代码） | <改法 3 简述> | ... | ... | ... | 淘汰删夹：与随机筛选无异，已排除该假设 |
 
-## 3. 原因剖析、适用边界与下一轮计划
-- **为什么有效 / 为什么没成**：指标变化源于 `<具体算法或数据分布机理>`，明确 `<适用条件或副作用>`。
-- **下一轮动作**：第 `<XX+1>` 轮将 `<继续攻克剩余瓶颈 / 满 3 轮未果切换正交位点 / 转入剥离消融与极端压测>`。
+## 3. 机理剖析、适用边界与下一轮计划
+- **为什么成 / 为什么败**：实测区分了 `<竞争解释>`，确认生效边界为 `<适用条件>`。
+- **下一轮动作**：第 `<XX+1>` 轮将 `<融合备选亮点 / 固定版本补齐增强基线与分歧消融 / 切换新切口>`。
 ```
 
 ---
 
-## 五、终局「论文素材弹药包 `work/deliverables/paper-kit/`」四大组件与纯两章模板（供 `@res-synthesizer`）
-
-### 1. 标准课题四大组件物理结构（零跨轮悬空引用、零软链、零 `*_v0/*_final` 垃圾后缀）
+## 五、终局 `work/deliverables/paper-kit/` 四大组件与纯两章模板（供 `@res-synthesizer`）
 
 ```text
 work/deliverables/paper-kit/
-├── code/                                    # (a) 开箱可跑自包含源码与评测底座包（展平消除 ../rXX 相对引用）
-│   ├── method/                              #     整理干净的最终胜出轮（champion）核心算法/系统/证明源码
-│   ├── data_pipeline/                       #     最终采用的数据清洗与变换管线源码 + base_pipeline 对照入口
-│   ├── framework/                           #     精简统一评测底座（loader + evaluator + 开源 SOTA UPSTREAM_LOCK 清单）
-│   ├── clean.patch                          #     [仅 mount 模式生成] 针对用户原位只读仓的一键可合入 git diff 补丁
-│   ├── requirements.txt / pyproject.toml    #     语言栈环境依赖锁文件（或 Cargo.toml / package-lock.json / lakefile.lean）
-│   └── reproduce.{sh,ps1} & README.md       #     固定种子、采用 ${CUDA_VISIBLE_DEVICES:-0} 可移植写法的一键复跑脚本与核对表
-├── results/                                 # (b) 零手抄误差的双格式结构化结果表（.csv/.json + .md）与高清图表包
-│   ├── main_comparison.{csv,json,md}        #     开源 SOTA vs 本文最优方法主对比表（>=3 种子 均值±标准差、开销、提升比）
-│   ├── ablation_study.{csv,json,md}         #     核心创新模块逐一剥离消融表
-│   ├── data_pipeline_variants.{csv,json,md} #     [若有跨轮数据迭代时生成] 基础管线 vs 各数据处理变体同考卷对比表
-│   ├── boundary_and_overhead.{csv,json,md}  #     极端偏斜/OOD/白盒自适应压测、超参缩放敏感度与时空开销明细
-│   └── figures/                             #     发表级矢量/高清图表（PDF/SVG + PNG，经多模态逐数核对）
-├── method_and_experiments_draft.md          # (c) 纯干货核心初稿 —— 仅写最硬的两章（严禁写 Intro 与 Related Work！）
-└── MANIFEST.md & refs.bib                   # (d) Claim->Table/Figure->reproduce命令->raw/metrics.json 1:1 映射单 + 核验引文库
+├── code/                                    # (a) 展平自包含源码包（method/ + data_pipeline/ + framework/ + clean.patch[mount] + reproduce.{sh,ps1}）
+├── results/                                 # (b) 双格式结果表（main_comparison / ablation_study / data_pipeline_variants / boundary_and_overhead /
+│   └── figures/                             #     all_candidates_lineage.{csv,md} + evolution_overview.{svg,pdf,png} 按需断线演化图）
+├── method_and_experiments_draft.md          # (c) 纯干货核心两章初稿（严禁写 Abstract / Introduction / Related Work 场面话章节！）
+└── MANIFEST.md & refs.bib                   # (d) 主张—证据审计映射单（含 E1 对齐与三要素）+ 真实核验 BibTeX 引文库
 ```
 
-### 2. `paper-kit/method_and_experiments_draft.md` 纯干货核心两章标准模板
-
-```markdown
-# <精准技术标题：直接点明方法机制与目标问题（严禁设 Abstract / Introduction / Related Work 章节！）>
-
-## 1. 方法描述（Proposed Method）
-
-### 1.1 问题形式化与符号定义
-- 精确定义输入空间、优化目标函数、刚性资源/安全护栏约束及测试集无泄漏变换约束 $x' = T(x;\theta_{\text{train}})$，列出集中数学符号表（Notation Table）。
-
-### 1.2 整体流程与数据-算法协同架构
-- 给出端到端数据流向；若采纳了跨轮迭代胜出的数据处理管线，明确阐述训练集拟合算子 $\theta_{\text{train}} = \operatorname{Fit}(\mathcal{D}_{\text{train}})$ 与推理期无状态变换 `transform_eval` 的执行边界（测试样本数恒定守恒），以及数据管线与下游核心模块的互补机理。
-
-### 1.3 核心创新模块公式、伪代码与原理解释
-- 按模块逐一给出：① 所针对的开发集定量失效瓶颈与现有方法取舍死锁；② 闭式数学公式与完整算法伪代码（Algorithm Block，写明输入、输出、逐行步骤）；③ 底层数学/系统起效原理解释、关键超参（全方法 `<=2` 个）与时间/空间复杂度增量核算。
-
-## 2. 实验设置、结果分析与核心结论（Experiments & Conclusion）
-
-### 2.1 数据集、原始数据体检清洗与公平评测设置
-- **数据体检与零泄漏切分**：引用 `DATA_PROFILE.md` 说明数据源规模、`R0` 探查出的脏数据异常（缺失、毛刺、乱序、近重复簇）及防同源污染切分与标准清洗流程；
-- **真实软硬件规格与保瓶颈缩尺**：读取 `.eureka-research-swarm/resource-state.json -> hardwareSummary` 如实填入 CPU/GPU 型号、内存/显存规格及单机保瓶颈缩尺比；
-- **参比开源 SOTA 与评价指标**：列明同场实测的官方开源基线（含仓库版本，透明说明无公开代码或 15 分钟冒烟损坏跳过的论文）与主副指标口径。
-
-### 2.2 主结果对比与定量归因
-- 嵌入 `results/main_comparison.md`（汇报 `>=3` 随机种子 `均值 ± 标准差` 与独立盲测复现一致性），结合细粒度分桶剖析净收益来源与开销性价比。
-
-### 2.3 剥离消融、数据处理变体与极端边界分析
-- 基于 `ablation_study.md`、`data_pipeline_variants.md`（若有）与 `boundary_and_overhead.md` 定量解读各核心模块的独立净贡献、不同数据处理变体的有效性与负迁移原因、以及极端偏斜/OOD/白盒自适应攻击与超参宽区间表现。
-
-### 2.4 核心结论
-- **支撑依据**：锚定 `paper-kit/code/` 一键复跑脚本、`results/` 主表/消融表与多随机种子统计证据；
-- **适用条件与成立边界**：诚实划清方法生效前提、收益收窄或退化的边界工况，以及内部/外部/构念/统计四大效度控制边界；
-- **未决问题**：指出当前实证留下的具体技术开放问题与下一步验证方向。
-```
-
-- **负结果/反例与单交轻量兼容说明**：科学负结果、构造性反例或多课题未破局边界**同样交付完整 `paper-kit/`**（封装最小反例或对照评测代码与全位点失败结果表，并在 `2.4 核心结论` 完整展开**负结果五要素**）；用户点名单交纯综述（`work/deliverables/{survey.md,refs.bib,MANIFEST.md}`）、纯数据集（`work/deliverables/dataset-kit/`）或独立复核报告（`work/deliverables/replication-kit/`）走轻量兼容路由。
+- **`method_and_experiments_draft.md` 固定两章骨架**：**`## 1. 方法描述`**（1.1 问题形式化、无泄漏约束 $x'=T(x;\theta_{\text{train}})$ 与符号表；1.2 端到端数据-算法协同流程；1.3 核心模块数学公式、完整算法伪代码与复杂度）+ **`## 2. 实验设置、结果分析与核心结论`**（2.1 `DATA_PROFILE.md` 清洗流程、硬件规格与 `E1` 增强开源基线设置；2.2 主结果与部署切片剖析；2.3 竞争解释分歧消融、`A3` 数据变体旁损与极端压测分析；2.4 核心结论——强制写清**支撑依据、适用条件与成立边界、未决问题**；负结果/反例完整展开五要素）。
