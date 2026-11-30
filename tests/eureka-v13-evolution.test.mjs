@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { atomicWriteJson, checkSwarmOwnership } from '../plugin/hooks/lib-swarm-scope.mjs';
+import { parseRationalBigInt, reduceRationalBigInt } from '../plugin/hooks/lib-evolution-core.mjs';
 import {
   candidatesFilePath,
   checkHumanDocs,
@@ -1507,6 +1508,535 @@ test('T84. End-to-end v1.3.0 multi-branch closed loop: recommend -> propose/free
 
     const docs = checkHumanDocs({ cwd: tmp, topic: 'T1', checkDeliverables: true });
     assert.equal(docs.ok, true, JSON.stringify(docs.violations));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T85. [QA ISSUE-001] Non-numeric branch subdirectories (b_leftover, b_failed, b0, branch_x) blocked across lib-swarm-scope, prune-round, layout-check, and stop-gate', () => {
+  const tmp = makeTmpDir('eureka-t85-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  const prevData = process.env.PLUGIN_DATA;
+  process.env.PLUGIN_DATA = stateDir;
+  try {
+    seedTopicBaselines(tmp, 'T1');
+    const specTx = writeWorkerTranscript(tmp, 'spec85.jsonl', 'res-specialist-1');
+
+    // 1. lib-swarm-scope blocks non-canonical subdirs under methods/rXX/ and raw/, plus binary weights in methods/
+    for (const badRel of [
+      path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'b_leftover', 'x.py'),
+      path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'b0', 'x.py'),
+      path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw', 'b_failed', 'metrics.json'),
+      path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'b1', 'model.pt'),
+    ]) {
+      const dec = checkSwarmOwnership({
+        conversationId: 't85-spec',
+        transcriptPath: specTx,
+        filePath: badRel,
+        cwd: tmp,
+      });
+      assert.equal(dec.allowed, false, `Expected "${badRel}" to be blocked`);
+    }
+
+    // 2. prune-round deletes b_leftover, b_failed, b0 alongside b1
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 1, branch: 'b1', metricsObj: { acc: 0.84, std: 0.01 } });
+    for (const stray of ['b_leftover', 'b_failed', 'b0']) {
+      fs.mkdirSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', stray), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', stray, 'junk.py'), 'x = 1\n', 'utf8');
+      fs.mkdirSync(path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw', stray), { recursive: true });
+    }
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 1, winner: 'b1', site: 's1', modality: 'code-patch', beatSota: true });
+    for (const stray of ['b1', 'b_leftover', 'b_failed', 'b0']) {
+      assert.equal(fs.existsSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', stray)), false);
+      assert.equal(fs.existsSync(path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw', stray)), false);
+    }
+
+    // 3. Re-planting `methods/r01/b_leftover` in sealed round fails BOTH layout-check AND stop-gate
+    fs.mkdirSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'b_leftover'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'b_leftover', 'x.py'), 'x=1\n', 'utf8');
+    const lc = checkWorkspaceLayout({ cwd: tmp });
+    assert.equal(lc.ok, false);
+    assert.ok(lc.violations.some((v) => v.rule === 'UNPRUNED_BRANCH_DIR' && v.path.endsWith('/b_leftover')));
+
+    const evSkill = `/plugins/${SLUG}/skills/${SLUG}-evolver/SKILL.md`;
+    const evTx = writeWorkerTranscript(tmp, 'ev85.jsonl', 'res-evolver', [
+      { type: 'TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: evSkill } }] },
+      { type: 'PLANNER_RESPONSE', content: 'EVOLVE_DECISION: KEEP' },
+    ]);
+    const stopRes = evaluateStopContract({
+      conversationId: 't85-ev',
+      transcriptPath: evTx,
+      cwd: tmp,
+      terminationReason: 'NO_TOOL_CALL',
+      fullyIdle: true,
+      continuationActive: false,
+    });
+    assert.equal(stopRes.decision, 'continue');
+    assert.match(stopRes.reason, /UNPRUNED_BRANCH_DIR/);
+  } finally {
+    if (prevData === undefined) delete process.env.PLUGIN_DATA;
+    else process.env.PLUGIN_DATA = prevData;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T86. [QA ISSUE-002] resource-steward-cli recommend-branches & allocate --shards auto natively support --workload light-eval', () => {
+  const tmp = makeTmpDir('eureka-t86-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', preset: 'standard' });
+    const mockOneGpu = JSON.stringify({
+      logicalCores: 16,
+      cpuBusyPct: 20,
+      totalRamGb: 64,
+      availableRamGb: 32,
+      diskTotalGb: 500,
+      diskFreeGb: 200,
+      gpus: [{ index: 0, totalGb: 24, freeGb: 22, utilPct: 10 }],
+    });
+    const cliRec = runCli(
+      STEWARD_CLI,
+      ['recommend-branches', '--cwd', tmp, '--workload', 'light-eval', '--min-vram-gb', '12', '--json'],
+      { EUREKA_MOCK_HARDWARE_JSON: mockOneGpu }
+    );
+    assert.equal(cliRec.status, 0, cliRec.stderr);
+    assert.equal(JSON.parse(cliRec.stdout).recommendedBranches, 2);
+
+    const alloc = allocateResources({
+      cwd: tmp,
+      round: 1,
+      shards: 'auto',
+      workload: 'light-eval',
+      minVramGb: 12,
+      mockHardware: JSON.parse(mockOneGpu),
+    });
+    assert.equal(alloc.ok, true);
+    assert.equal(alloc.recommendedBranches, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T87. [QA ISSUE-003 & CSO-V13-03/04] plot_evolution.py (<=120 lines) supports custom topic IDs (sys-kv), multi-topic series isolation, and blocks mounted/sealed/protected --out-dir', () => {
+  const tmp = makeTmpDir('eureka-t87-');
+  try {
+    const plotLines = fs.readFileSync(PLOT_SCRIPT, 'utf8').replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(plotLines.length <= 120, `plot_evolution.py has ${plotLines.length} lines (must be <= 120)`);
+
+    fs.mkdirSync(path.join(tmp, 'mounted-figs'), { recursive: true });
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', mountData: 'mounted-figs' });
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      primaryMetricKey: 'acc',
+      baselines: [{ slug: 'sota', name: 'SOTA', role: 'open-sota', repoUrl: 'https://github.com/org/sota', commit: '1111111', metrics: { acc: 0.5 } }],
+    });
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 1, branch: 'b1', metricsObj: { acc: 0.55, std: 0.01 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 1, winner: 'b1', site: 's1', modality: 'code-patch', beatSota: true });
+    memoryExportLineage({ cwd: tmp, topic: 'T1' }); // Writes evolution_series.json for T1!
+
+    // Add second custom-slug topic `sys-kv` with distinct score 0.91
+    assert.equal(runCli(LEDGER_CLI, ['memory', 'add-topic', '--cwd', tmp, '--topic', 'sys-kv', '--title', 'KV Cache Tail', '--json']).status, 0);
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'sys-kv',
+      primaryMetricKey: 'hit_rate',
+      baselines: [{ slug: 'sota-kv', name: 'SOTA KV', role: 'open-sota', repoUrl: 'https://github.com/org/kv', commit: '2222222', metrics: { hit_rate: 0.88 } }],
+    });
+    seedBranchArtifacts(tmp, { topic: 'sys-kv', round: 1, branch: 'b1', metricsObj: { hit_rate: 0.91, std: 0.01 } });
+    memoryRecordRound({ cwd: tmp, topic: 'sys-kv', round: 1, winner: 'b1', site: 'ring', modality: 'code-patch', beatSota: true });
+
+    const pyBin = detectPythonBin();
+    const okPy = spawnSync(
+      pyBin,
+      [PLOT_SCRIPT, '--cwd', tmp, '--topic', 'sys-kv', '--out-dir', 'work/experiments/sys-kv/figures', '--json'],
+      { encoding: 'utf8', env: { ...process.env, EUREKA_DISABLE_MATPLOTLIB: '1' } }
+    );
+    assert.equal(okPy.status, 0, okPy.stderr);
+    const svg = fs.readFileSync(path.join(tmp, 'work', 'experiments', 'sys-kv', 'figures', 'evolution_overview.svg'), 'utf8');
+    // Must render sys-kv's title & SOTA (0.88), NOT T1's stale evolution_series.json (0.5)!
+    assert.match(svg, /KV Cache Tail/);
+    assert.match(svg, /0\.88/);
+
+    // Protected --out-dir targets MUST fail closed
+    for (const forbiddenOut of [
+      'mounted-figs/out',
+      'work/data/figs',
+      'work/topics/T1/methods/r01',
+      'work/experiments/T1/r01/artifacts',
+      'work/experiments/T1/r01/raw',
+      '.eureka-research-swarm/figs',
+    ]) {
+      const bad = spawnSync(pyBin, [PLOT_SCRIPT, '--cwd', tmp, '--topic', 'sys-kv', '--out-dir', forbiddenOut], {
+        encoding: 'utf8',
+        env: { ...process.env, EUREKA_DISABLE_MATPLOTLIB: '1' },
+      });
+      assert.notEqual(bad.status, 0, `Expected --out-dir "${forbiddenOut}" to be rejected`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T88. [Security · CSO-V13-01] Omitting --winner auto-promotes sole branch b1, blocks >=2 branches with MISSING_WINNER_BRANCH, and winner=none never crowns empty directory as champion', () => {
+  const tmp = makeTmpDir('eureka-t88-');
+  try {
+    seedTopicBaselines(tmp, 'T1');
+
+    // 1. Single branch b1 WITHOUT --winner -> auto-promotes b1 source & metrics and crowns r01 as champion
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 1, branch: 'b1', codeText: 'def sole_winner(): return 42\n', metricsObj: { acc: 0.84, std: 0.01 } });
+    const r1 = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      site: 'sole-branch',
+      modality: 'code-patch',
+      beatSota: true,
+      summary: 'Sole branch auto-selected.',
+    });
+    assert.equal(r1.champion.roundId, 'r01');
+    assert.equal(r1.champion.primaryMetric, 0.84);
+    assert.equal(fs.existsSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'solver.py')), true);
+
+    // 2. Two branches b1 & b2 WITHOUT --winner -> throws MISSING_WINNER_BRANCH without deleting either branch!
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 2, branch: 'b1', metricsObj: { acc: 0.82 } });
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 2, branch: 'b2', metricsObj: { acc: 0.86 } });
+    assert.throws(
+      () => memoryRecordRound({ cwd: tmp, topic: 'T1', round: 2, parent: 'r01', site: 'multi', modality: 'code-patch', beatSota: true }),
+      (err) => err.code === 'MISSING_WINNER_BRANCH'
+    );
+    assert.throws(
+      () => pruneRound({ cwd: tmp, topic: 'T1', round: 2 }),
+      (err) => err.code === 'MISSING_WINNER_BRANCH'
+    );
+    assert.equal(fs.existsSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r02', 'b2', 'solver.py')), true);
+
+    // 3. Explicit winner: 'none' prunes branches cleanly and preserves r01 as champion
+    const r2 = memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 2,
+      parent: 'r01',
+      winner: 'none',
+      site: 'multi',
+      modality: 'code-patch',
+      beatSota: false,
+      metrics: { acc: 0.79 },
+      summary: 'All branches rejected.',
+    });
+    assert.equal(r2.champion.roundId, 'r01');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T89. [Security · CSO-V13-02] Anti-envelope guard blocks on-disk raw/metrics.json perSampleEnvelope (boolean & string) even when masked by CLI --metrics, in prune-round, and in layout-check', () => {
+  const tmp = makeTmpDir('eureka-t89-');
+  try {
+    seedTopicBaselines(tmp, 'T1');
+
+    // 1. prune-round blocks branch metrics containing string "true" envelope marker
+    seedBranchArtifacts(tmp, {
+      topic: 'T1',
+      round: 1,
+      branch: 'b1',
+      metricsObj: { acc: 0.91, perSampleEnvelope: 'true' },
+    });
+    assert.throws(
+      () => pruneRound({ cwd: tmp, topic: 'T1', round: 1, winner: 'b1' }),
+      (err) => err.code === 'POST_HOC_ENVELOPE_FORBIDDEN'
+    );
+    fs.rmSync(path.join(tmp, 'work', 'experiments', 'T1', 'r01'), { recursive: true, force: true });
+    fs.rmSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01'), { recursive: true, force: true });
+
+    // 2. Top-level on-disk raw/metrics.json with perSampleEnvelope: true CANNOT be masked by clean CLI --metrics!
+    const rawDir = path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw');
+    fs.mkdirSync(rawDir, { recursive: true });
+    atomicWriteJson(path.join(rawDir, 'metrics.json'), { acc: 0.93, perSampleEnvelope: true });
+
+    const maskedCli = runCli(LEDGER_CLI, [
+      'memory',
+      'record-round',
+      '--cwd',
+      tmp,
+      '--topic',
+      'T1',
+      '--round',
+      '1',
+      '--site',
+      'qk-norm',
+      '--modality',
+      'code-patch',
+      '--beat-sota',
+      'true',
+      '--metrics',
+      '{"acc":0.93}',
+      '--json',
+    ]);
+    assert.equal(maskedCli.status, 2);
+    assert.equal(JSON.parse(maskedCli.stdout).code, 'POST_HOC_ENVELOPE_FORBIDDEN');
+
+    // 3. checkWorkspaceLayout catches tampered raw/metrics.json
+    const lc = checkWorkspaceLayout({ cwd: tmp, strict: true });
+    assert.equal(lc.ok, false);
+    assert.ok(lc.violations.some((v) => v.rule === 'POST_HOC_ENVELOPE_FORBIDDEN'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T90. [Security · CSO-V13-03] Bidirectional segment-aware protected-path guard blocks ancestor mounts, avoids T10/T1 false positives, guards export-lineage --out-dir, and blocks external/symlink replay evidenceRefs', () => {
+  const tmp = makeTmpDir('eureka-t90-');
+  const outsideDir = makeTmpDir('eureka-t90-outside-');
+  try {
+    const extSecret = path.join(outsideDir, 'secret.json');
+    fs.writeFileSync(extSecret, '{"ok":true}\n', 'utf8');
+
+    // 1. mountedReadOnlyPaths = ["work/topics/T10"] MUST NOT false-positive block T1; ["work/topics"] MUST block T1!
+    fs.mkdirSync(path.join(tmp, 'work', 'topics', 'T10'), { recursive: true });
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+    const projFile = path.join(tmp, `.${SLUG}`, 'project.json');
+    const proj = JSON.parse(fs.readFileSync(projFile, 'utf8'));
+    proj.mountedReadOnlyPaths = ['work/topics/T10'];
+    atomicWriteJson(projFile, proj);
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      primaryMetricKey: 'acc',
+      baselines: [{ slug: 'sota', name: 'SOTA', role: 'open-sota', repoUrl: 'https://github.com/org/sota', commit: '1111111', metrics: { acc: 0.8 } }],
+    });
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 1, branch: 'b1', metricsObj: { acc: 0.83 } });
+    const okPrune = pruneRound({ cwd: tmp, topic: 'T1', round: 1, winner: 'b1' });
+    assert.equal(okPrune.ok, true);
+
+    // Ancestor mount "work/topics" blocks pruneRound on r02
+    proj.mountedReadOnlyPaths = ['work/topics'];
+    atomicWriteJson(projFile, proj);
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 2, branch: 'b1', metricsObj: { acc: 0.84 } });
+    assert.throws(
+      () => pruneRound({ cwd: tmp, topic: 'T1', round: 2, winner: 'b1' }),
+      (err) => err.code === 'NEVER_TOUCH_MOUNTED_READONLY'
+    );
+    proj.mountedReadOnlyPaths = ['work/topics/T10'];
+    atomicWriteJson(projFile, proj);
+
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 1, site: 's1', modality: 'code-patch', beatSota: true, metrics: { acc: 0.83 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 2, parent: 'r01', winner: 'b1', site: 's1', modality: 'code-patch', beatSota: true });
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 3, branch: 'b1', metricsObj: { acc: 0.85 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 3, parent: 'r02', winner: 'b1', site: 's1', modality: 'code-patch', beatSota: true });
+
+    // 2. memoryExportLineage rejects mounted, sealed, data, raw, and hidden control --out-dir
+    for (const [badOut, expectedCode] of [
+      ['work/topics/T10/out', 'NEVER_TOUCH_MOUNTED_READONLY'],
+      ['work/topics/T1/methods/r01', 'ROUND_ALREADY_SEALED'],
+      ['work/experiments/T1/r01/artifacts', 'ROUND_ALREADY_SEALED'],
+      ['work/data/out', 'PROTECTED_EXPORT_OUT_DIR'],
+      ['work/experiments/T1/r01/raw', 'PROTECTED_EXPORT_OUT_DIR'],
+      [`.${SLUG}/out`, 'PROTECTED_EXPORT_OUT_DIR'],
+    ]) {
+      assert.throws(
+        () => memoryExportLineage({ cwd: tmp, topic: 'T1', outDir: badOut }),
+        (err) => err.code === expectedCode,
+        `Expected ${badOut} to throw ${expectedCode}`
+      );
+    }
+
+    // 3. memoryReplay blocks host-outside evidenceRefs (`OUTSIDE_WORKSPACE_PATH`)
+    fs.appendFileSync(
+      eventsFilePath(tmp, 'T1'),
+      JSON.stringify({
+        eventId: 'T1-r04-b1',
+        round: 4,
+        roundId: 'r04',
+        source: 'real',
+        status: 'completed',
+        score: 0.86,
+        costNum: '1',
+        costDen: '1',
+        evidenceRefs: [extSecret],
+      }) + '\n',
+      'utf8'
+    );
+    assert.throws(
+      () => memoryReplay({ cwd: tmp, topic: 'T1' }),
+      (err) => err.code === 'OUTSIDE_WORKSPACE_PATH'
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('T91. [Security · CSO-V13-04] Hard Kernel Invariants protect .eureka-research-swarm/{memory,ledger.jsonl,ownership.json,custom-skills,budget.json} even without ownership.json', () => {
+  const tmp = makeTmpDir('eureka-t91-');
+  const stateDir = path.join(tmp, 'plugin-data');
+  const prevData = process.env.PLUGIN_DATA;
+  process.env.PLUGIN_DATA = stateDir;
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+    fs.rmSync(path.join(tmp, `.${SLUG}`, 'ownership.json'), { force: true });
+    assert.equal(fs.existsSync(path.join(tmp, `.${SLUG}`, 'ownership.json')), false);
+
+    const specTx = writeWorkerTranscript(tmp, 'spec91.jsonl', 'res-specialist-1');
+    const evolverTx = writeWorkerTranscript(tmp, 'ev91.jsonl', 'res-evolver');
+    const foundryTx = writeWorkerTranscript(tmp, 'fn91.jsonl', 'role-foundry');
+    const schedTx = writeWorkerTranscript(tmp, 'sc91.jsonl', 'res-scheduler');
+
+    for (const protectedRel of [
+      `.${SLUG}/memory/topics/T1/donors/T1-r01-b2/solver.py`,
+      `.${SLUG}/memory/topics/T1/experience-board.md`,
+      `.${SLUG}/memory/topics/T1/events.jsonl`,
+      `.${SLUG}/ledger.jsonl`,
+      `.${SLUG}/ownership.json`,
+      `.${SLUG}/custom-skills/ext-pwn/SKILL.md`,
+      `.${SLUG}/budget.json`,
+    ]) {
+      const dec = checkSwarmOwnership({
+        conversationId: 't91-spec',
+        transcriptPath: specTx,
+        filePath: path.join(tmp, protectedRel),
+        cwd: tmp,
+      });
+      assert.equal(dec.allowed, false, `Expected @res-specialist-1 to be blocked from "${protectedRel}"`);
+    }
+
+    // Legitimate role owners remain allowed
+    assert.equal(
+      checkSwarmOwnership({
+        conversationId: 't91-ev',
+        transcriptPath: evolverTx,
+        filePath: path.join(tmp, `.${SLUG}`, 'memory', 'topics', 'T1', 'experience-board.md'),
+        cwd: tmp,
+      }).allowed,
+      true
+    );
+    assert.equal(
+      checkSwarmOwnership({
+        conversationId: 't91-fn',
+        transcriptPath: foundryTx,
+        filePath: path.join(tmp, `.${SLUG}`, 'ownership.json'),
+        cwd: tmp,
+      }).allowed,
+      true
+    );
+    assert.equal(
+      checkSwarmOwnership({
+        conversationId: 't91-sc',
+        transcriptPath: schedTx,
+        filePath: path.join(tmp, `.${SLUG}`, 'resource-state.json'),
+        cwd: tmp,
+      }).allowed,
+      true
+    );
+    // @res-evolver cannot forge ownership.json
+    assert.equal(
+      checkSwarmOwnership({
+        conversationId: 't91-ev',
+        transcriptPath: evolverTx,
+        filePath: path.join(tmp, `.${SLUG}`, 'ownership.json'),
+        cwd: tmp,
+      }).allowed,
+      false
+    );
+  } finally {
+    if (prevData === undefined) delete process.env.PLUGIN_DATA;
+    else process.env.PLUGIN_DATA = prevData;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T92. [Security & Rigor · ISSUE-004 & CSO-V13-05/06/07] Bounded 64-digit BigInt rationals, CSV formula-injection escaping, devRounds-only same-group replay attribution, and SUCCEEDED topic sealing', () => {
+  const tmp = makeTmpDir('eureka-t92-');
+  try {
+    // 1. CSO-V13-05: >64-digit string rejected; >310-digit coprime BigInt ratio stays finite non-NaN
+    assert.throws(
+      () => parseRationalBigInt('9'.repeat(65) + '/1'),
+      (err) => err.code === 'INVALID_COST_RATIONAL'
+    );
+    const hugeNum = 10n ** 320n * 3n;
+    const hugeDen = 10n ** 320n * 2n + 1n;
+    const reducedHuge = reduceRationalBigInt(hugeNum, hugeDen);
+    assert.equal(Number.isFinite(reducedHuge.floatVal), true);
+    assert.ok(Math.abs(reducedHuge.floatVal - 1.5) < 1e-6);
+
+    // 2. ISSUE-004 & CSO-V13-06/07: Replay skips R03(correction) calibration jump & R05(val holdout), CSV neutralizes formulas, SUCCEEDED seals topic
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', csDomain: 'theory', topic: 'T1', roundsPerTopic: 5 });
+    memoryLockBaselines({
+      cwd: tmp,
+      topic: 'T1',
+      primaryMetricKey: 'acc',
+      baselines: [{ slug: 'sota', name: 'SOTA', role: 'open-sota', repoUrl: 'https://github.com/org/sota', commit: '1111111', metrics: { acc: 0.70 } }],
+    });
+
+    // R01 (g1, search): local_mutation +0.02 -> 0.72
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 1, branch: 'b1', metricsObj: { acc: 0.72 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 1, roundMode: 'search', winner: 'b1', operator: 'local_mutation', site: 's1', modality: 'code-patch', beatSota: false, summary: '=CMD|" /C calc"!A0' });
+
+    // R02 (g1, search): simplify_replace +0.05 -> 0.77
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 2, branch: 'b1', metricsObj: { acc: 0.77 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 2, parent: 'r01', roundMode: 'search', winner: 'b1', operator: 'simplify_replace', site: 's1', modality: 'config-override', beatSota: false, summary: '+SUM(A1:A2)' });
+
+    // R03 (g2, correction): protocol fix jumps raw metric to 0.95 (novel_exploration) — MUST NOT be credited as +0.18 operator gain!
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 3, branch: 'b1', metricsObj: { acc: 0.95 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 3, parent: 'r02', roundMode: 'correction', winner: 'b1', operator: 'novel_exploration', site: 'harness', modality: 'code-patch', beatSota: true });
+
+    // R04 (g2, search, in devRounds): local_mutation 0.96 vs g2 anchor 0.95 -> true delta +0.01
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 4, branch: 'b1', metricsObj: { acc: 0.96 } });
+    memoryRecordRound({ cwd: tmp, topic: 'T1', round: 4, parent: 'r03', roundMode: 'search', winner: 'b1', operator: 'local_mutation', site: 's2', modality: 'code-patch', beatSota: true });
+
+    // R05 (g2, search, holdout valRound!): compatible_crossover 0.99 — MUST NOT leak into rankedBuckets!
+    seedBranchArtifacts(tmp, { topic: 'T1', round: 5, branch: 'b1', metricsObj: { acc: 0.99 } });
+    memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 5,
+      parent: 'r04',
+      roundMode: 'search',
+      contributionType: 'theory',
+      winner: 'b1',
+      operator: 'compatible_crossover',
+      site: 's2',
+      modality: 'code-patch',
+      beatSota: true,
+      checklistItems: ['formalProofOrCounterexample', 'assumptionTightness'],
+    });
+
+    const rep = memoryReplay({ cwd: tmp, topic: 'T1' });
+    assert.equal(rep.status, 'READY');
+    assert.deepEqual(rep.temporalSplit.developmentRounds, [1, 2, 3, 4]);
+    assert.deepEqual(rep.temporalSplit.validationRounds, [5]);
+    // Neither R03(novel_exploration correction) nor R05(compatible_crossover holdout) appears in rankedBuckets; R02(simplify_replace +0.05) wins!
+    assert.equal(rep.rankedBuckets.some((b) => b.operator === 'novel_exploration'), false);
+    assert.equal(rep.rankedBuckets.some((b) => b.operator === 'compatible_crossover'), false);
+    assert.match(rep.rankedBuckets[0].bucketKey, /simplify_replace/);
+    assert.equal(rep.validationHoldout.balanced_complement.bestScore, 0.99);
+
+    // CSO-V13-06: CSV formula injection neutralized with leading apostrophe
+    const exp = memoryExportLineage({ cwd: tmp, topic: 'T1' });
+    const csvText = fs.readFileSync(path.join(tmp, exp.csvPath), 'utf8');
+    assert.match(csvText, /"'=CMD\|"" \/C calc""!A0"/);
+    assert.match(csvText, /"'\+SUM\(A1:A2\)"/);
+
+    // CSO-V13-07: SUCCEEDED topic seals `work/topics/T1` & blocks further proposals/pruning
+    fs.mkdirSync(path.join(tmp, 'work', 'literature'), { recursive: true });
+    const novFile = 'work/literature/T1-nov.md';
+    fs.writeFileSync(
+      path.join(tmp, novFile),
+      '# Novelty\n| A | B | C | D |\n|---|---|---|---|\n| X | arXiv:2401.00001 | p | d |\n| Y | STOC 2024 | p | d |\n| Z | 10.1145/1.2 | p | d |\nNon-overlap rationale: tight bound.\n',
+      'utf8'
+    );
+    checkNoveltyAudit({ cwd: tmp, topic: 'T1', stage: 'final', file: novFile, status: 'CLEAR' });
+    const conc = memoryConcludeTopic({ cwd: tmp, topic: 'T1', reproPassed: true, noveltyClear: true });
+    assert.equal(conc.verdict, 'SUCCEEDED');
+    assert.ok(conc.sealedPaths.includes('work/topics/T1'));
+
+    assert.throws(
+      () => evolutionPropose({ cwd: tmp, topic: 'T1', round: 1, branch: 'b1', site: 's1', hypothesis: 'late' }),
+      (err) => err.code === 'TOPIC_ALREADY_CONCLUDED'
+    );
+    assert.throws(
+      () => pruneRound({ cwd: tmp, topic: 'T1', round: 1, winner: 'none' }),
+      (err) => err.code === 'TOPIC_ALREADY_CONCLUDED'
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

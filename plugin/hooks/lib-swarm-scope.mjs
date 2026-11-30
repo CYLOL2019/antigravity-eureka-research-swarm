@@ -821,7 +821,72 @@ function enforceHardKernelInvariants({ role, baseRole, normFile, filePath, baseD
     }
   }
 
-  // 3. Dynamic Extension Role (`ext-*`) Mandatory Protected-Path Blacklist
+  // 3b. Control-Plane & Memory Hard Kernel Invariants (`.${slug}/**` protected even without ownership.json)
+  const ctrlRoot = normalizePosix(path.join(baseDir, `.${slug}`), baseDir).replace(/\/+$/g, '');
+  if (normFile === ctrlRoot || normFile.startsWith(ctrlRoot + '/')) {
+    const ctrlSub = (normFile === ctrlRoot ? '' : normFile.slice(ctrlRoot.length + 1)).toLowerCase();
+    const isLeadOrPlanner =
+      baseRole === 'res-lead' ||
+      baseRole === 'lead-planner' ||
+      baseRole.endsWith('-planner') ||
+      role === 'res-lead' ||
+      role === 'lead-planner';
+    const isFoundry = baseRole === 'role-foundry' || baseRole.endsWith('-foundry') || role === 'role-foundry';
+    const isEvolver = baseRole === 'res-evolver' || baseRole.endsWith('-evolver') || role === 'res-evolver';
+    const isScheduler = baseRole === 'res-scheduler' || baseRole.endsWith('-scheduler') || role === 'res-scheduler';
+
+    if (ctrlSub === 'ownership.json' || ctrlSub === 'custom-skills' || ctrlSub.startsWith('custom-skills/')) {
+      if (!isLeadOrPlanner && !isFoundry) {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] Zero-Trust Control-Plane Guard: Only "@res-lead" or "@role-foundry" may modify "${filePath}" (blocked "@${role}").`,
+        };
+      }
+    } else if (ctrlSub === 'budget.json' || ctrlSub === 'cache-index.json' || ctrlSub === 'resource-state.json') {
+      if (!isLeadOrPlanner && !isScheduler && !isEvolver) {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] Zero-Trust Control-Plane Guard: Only "@res-lead", "@res-scheduler", or "@res-evolver" may modify "${filePath}" (blocked "@${role}").`,
+        };
+      }
+    } else if (!isLeadOrPlanner && !isEvolver) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Zero-Trust Memory & Ledger Guard: Only "@res-lead" or "@res-evolver" may modify control-plane memory "${filePath}" (blocked "@${role}").`,
+      };
+    }
+  }
+
+  // 3c. Canonical Branch Subdirectory (`b1..bk` only) & Anti-Binary Guard under `methods/rXX/` and `raw/`
+  const normWsBase = normalizePosix(baseDir, baseDir).replace(/\/+$/g, '');
+  if (normFile.startsWith(normWsBase + '/')) {
+    const relWs = normFile.slice(normWsBase.length + 1);
+    const methodSubMatch = /^work\/topics\/[^/]+\/methods\/r\d{2,}\/([^/]+)\/(.+)$/i.exec(relWs);
+    if (methodSubMatch && !/^b[1-9]\d*$/i.test(methodSubMatch[1])) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Cleanroom Branch Guard: Non-canonical subdirectory "${methodSubMatch[1]}" under methods/rXX/ is forbidden ("${filePath}"); use flat files or canonical b1..bk branch folders.`,
+      };
+    }
+    const rawSubMatch = /^work\/experiments\/[^/]+\/r\d{2,}\/raw\/([^/]+)\/(.+)$/i.exec(relWs);
+    if (rawSubMatch && !/^b[1-9]\d*$/i.test(rawSubMatch[1])) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Cleanroom Branch Guard: Non-canonical subdirectory "${rawSubMatch[1]}" under experiments/raw/ is forbidden ("${filePath}"); use canonical b1..bk branch folders.`,
+      };
+    }
+    if (
+      (/^work\/topics\/[^/]+\/methods\//i.test(relWs) || /^work\/experiments\/[^/]+\/r\d{2,}\/raw\//i.test(relWs)) &&
+      /\.(?:pt|pth|safetensors|ckpt|bin|onnx|gguf|npy|npz|parquet|h5|hdf5)$/i.test(relWs)
+    ) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Cleanroom Binary Guard: Heavy weights/arrays ("${filePath}") are forbidden under methods/ and raw/; store heavy outputs in experiments/<T>/rXX/artifacts/ only.`,
+      };
+    }
+  }
+
+  // 4. Dynamic Extension Role (`ext-*`) Mandatory Protected-Path Blacklist
   if (role.startsWith('ext-') || baseRole.startsWith('ext-')) {
     const extForbidden = [
       `.${slug}/**`,

@@ -39,6 +39,7 @@ import {
   evolutionPropose,
   experienceBoardFilePath,
   harvestRoundBranchesSnapshot,
+  hasForbiddenEnvelopeFlag,
   memoryExportLineage,
   memoryReplay,
   normalizeContributionType,
@@ -2652,6 +2653,13 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
           detail: `Batch-level test statistic leakage flag detected in "${rel}".`,
         });
       }
+      if (hasForbiddenEnvelopeFlag(parsedRaw)) {
+        violations.push({
+          rule: 'POST_HOC_ENVELOPE_FORBIDDEN',
+          path: rel,
+          detail: `Post-hoc per-sample oracle envelope flag detected in "${rel}".`,
+        });
+      }
 
       if (entry.name === 'metrics.json' && !/^work\/experiments\/baselines\//i.test(rel)) {
         if (canonicalTestCount !== null && canonicalTestCount > 0) {
@@ -3270,17 +3278,52 @@ export function memoryRecordRound({
   if (rawWinnerArg !== undefined && rawWinnerArg !== null && String(rawWinnerArg).trim() !== '') {
     const wTrim = String(rawWinnerArg).trim().toLowerCase();
     normWinner = wTrim === 'none' ? 'none' : validateBranchId(wTrim);
+  } else {
+    const topManPath = path.join(resolvedCwd, 'work', 'topics', topicId, 'methods', roundId, 'manifest.json');
+    const topManSt = safeLstat(topManPath);
+    if (topManSt && !topManSt.isSymbolicLink() && topManSt.isFile()) {
+      try {
+        const tm = JSON.parse(fs.readFileSync(topManPath, 'utf8'));
+        if (isPlainObject(tm) && typeof tm.selectedBranch === 'string' && /^b[1-9]\d*$/i.test(tm.selectedBranch.trim())) {
+          normWinner = tm.selectedBranch.trim().toLowerCase();
+        }
+      } catch {
+        /* ignore malformed optional manifest */
+      }
+    }
   }
   const compIds = parseCsvList(complementary).map((b) => validateBranchId(b));
 
-  const harvested = harvestRoundBranchesSnapshot({
+  let harvested = harvestRoundBranchesSnapshot({
     resolvedCwd,
     topicId,
     roundNum: numRound,
     roundId,
-    winner: normWinner,
+    winner: normWinner || 'none',
     complementary: compIds,
   });
+
+  if (!normWinner) {
+    if (String(deadEnd || '').trim() !== '') {
+      normWinner = 'none';
+    } else if (harvested.sortedBranches.length === 1 && !compIds.includes(harvested.sortedBranches[0])) {
+      normWinner = harvested.sortedBranches[0];
+      harvested = harvestRoundBranchesSnapshot({
+        resolvedCwd,
+        topicId,
+        roundNum: numRound,
+        roundId,
+        winner: normWinner,
+        complementary: compIds,
+      });
+    } else if (harvested.sortedBranches.length >= 2) {
+      throw makeError(
+        'MISSING_WINNER_BRANCH',
+        `Multiple branches (${harvested.sortedBranches.join(', ')}) exist in "${topicId}/${roundId}"; pass --winner <b1..bk|none> explicitly before recording round.`
+      );
+    }
+  }
+
   const winRecord =
     normWinner && normWinner !== 'none'
       ? harvested.branchRecords.find((b) => b.branchId === normWinner) || null
@@ -3339,16 +3382,6 @@ export function memoryRecordRound({
     parsedMetrics = sanitizePlainObject(winRecord.metrics);
   }
 
-  const hasForbiddenEnvelopeFlag = (obj) =>
-    isPlainObject(obj) &&
-    (obj.perSampleEnvelope === true ||
-      obj.postHocEnvelope === true ||
-      obj.oracle_envelope === true ||
-      obj.oracleEnvelope === true ||
-      obj.per_sample_max === true ||
-      obj.perSampleMax === true ||
-      String(obj.kind || '').toLowerCase() === 'envelope');
-
   if (hasForbiddenEnvelopeFlag(parsedMetrics)) {
     throw makeError(
       'POST_HOC_ENVELOPE_FORBIDDEN',
@@ -3391,6 +3424,13 @@ export function memoryRecordRound({
     } catch {
       diskMetricsParseFailed = true;
     }
+  }
+
+  if (hasForbiddenEnvelopeFlag(diskMetrics)) {
+    throw makeError(
+      'POST_HOC_ENVELOPE_FORBIDDEN',
+      `On-disk raw metrics in ${topicId}/${roundId} contain forbidden post-hoc per-sample oracle envelope (CLI --metrics cannot mask on-disk raw metrics).`
+    );
   }
 
   if (hasBatchLeakageMarker(parsedMetrics) || hasBatchLeakageMarker(diskMetrics)) {
@@ -3828,6 +3868,7 @@ export function memoryRecordRound({
   const canCompeteForChampion =
     !cleanDeadEnd &&
     normWinner !== 'none' &&
+    (harvested.sortedBranches.length === 0 || Boolean(normWinner)) &&
     (['explore', 'lean-down', 'multiseed'].includes(normKind) || normRoundMode === 'correction');
   if (canCompeteForChampion) {
     const candidateChampion = {
@@ -4184,13 +4225,13 @@ export function memoryConcludeTopic({
 
   let activatedNextTopic = null;
 
-  if (!isSucceeded) {
-    // 1. Permanently seal `work/topics/<T>` so archived topic cannot be mutated
-    const sealedSet = new Set(Array.isArray(project.sealedPaths) ? project.sealedPaths : []);
-    sealedSet.add(`work/topics/${topicId}`);
-    project.sealedPaths = [...sealedSet];
+  // Permanently seal `work/topics/<T>` for BOTH `SUCCEEDED` and `PIVOTED_*` so concluded topics cannot be mutated
+  const sealedSet = new Set(Array.isArray(project.sealedPaths) ? project.sealedPaths : []);
+  sealedSet.add(`work/topics/${topicId}`);
+  project.sealedPaths = [...sealedSet];
 
-    // 2. Merge dead-end blacklist & exposed bottlenecks into `portfolio.json`
+  if (!isSucceeded) {
+    // Merge dead-end blacklist & exposed bottlenecks into `portfolio.json`
     const globalBlacklist = Array.isArray(portfolio.globalDeadEndBlacklist) ? [...portfolio.globalDeadEndBlacklist] : [];
     for (const item of Array.isArray(bb.deadEndBlacklist) ? bb.deadEndBlacklist : []) {
       const exists = globalBlacklist.some(

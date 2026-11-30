@@ -217,6 +217,24 @@ function gcdBigInt(a, b) {
   return x === 0n ? 1n : x;
 }
 
+export function hasForbiddenEnvelopeFlag(obj) {
+  if (!isPlainObject(obj)) return false;
+  const isTruthyFlag = (v) =>
+    v === true || (typeof v === 'string' && ['true', '1', 'yes'].includes(v.trim().toLowerCase()));
+  return (
+    isTruthyFlag(obj.perSampleEnvelope) ||
+    isTruthyFlag(obj.per_sample_envelope) ||
+    isTruthyFlag(obj.postHocEnvelope) ||
+    isTruthyFlag(obj.post_hoc_envelope) ||
+    isTruthyFlag(obj.oracle_envelope) ||
+    isTruthyFlag(obj.oracleEnvelope) ||
+    isTruthyFlag(obj.per_sample_max) ||
+    isTruthyFlag(obj.perSampleMax) ||
+    String(obj.kind || '').trim().toLowerCase() === 'envelope' ||
+    String(obj.aggregation || '').trim().toLowerCase() === 'per_sample_max'
+  );
+}
+
 export function reduceRationalBigInt(num, den) {
   if (den <= 0n) {
     throw makeError('INVALID_COST_RATIONAL', `Rational denominator must be > 0 (got ${den.toString()}).`);
@@ -228,11 +246,23 @@ export function reduceRationalBigInt(num, den) {
   const g = gcdBigInt(num, den);
   const rNum = num / g;
   const rDen = den / g;
+  const direct = Number(rNum) / Number(rDen);
+  let floatVal;
+  if (Number.isFinite(direct)) {
+    floatVal = direct;
+  } else {
+    const SCALE = 1_000_000_000_000n;
+    const q = rNum / rDen;
+    const rem = rNum % rDen;
+    const qNum = Number(q);
+    const fracNum = Number((rem * SCALE) / rDen) / 1e12;
+    floatVal = Number.isFinite(qNum) ? qNum + fracNum : Number.MAX_VALUE;
+  }
   return {
     num: rNum,
     den: rDen,
     str: `${rNum.toString()}/${rDen.toString()}`,
-    floatVal: Number(rNum) / Number(rDen),
+    floatVal,
   };
 }
 
@@ -251,20 +281,23 @@ export function parseRationalBigInt(raw, defaultStr = '1/1') {
   }
   const s = String(raw).trim();
   if (!s) return parseRationalBigInt(defaultStr, '1/1');
+  if (s.length > 132) {
+    throw makeError('INVALID_COST_RATIONAL', `Rational cost/budget string exceeds maximum 64-digit component cap (length=${s.length}).`);
+  }
 
   if (s.includes('/')) {
     const parts = s.split('/');
-    if (parts.length !== 2 || !/^\d+$/.test(parts[0].trim()) || !/^\d+$/.test(parts[1].trim())) {
-      throw makeError('INVALID_COST_RATIONAL', `Invalid rational "${raw}" (expected non-negative "num/den" or decimal).`);
+    if (parts.length !== 2 || !/^\d{1,64}$/.test(parts[0].trim()) || !/^\d{1,64}$/.test(parts[1].trim())) {
+      throw makeError('INVALID_COST_RATIONAL', `Invalid rational "${raw}" (expected non-negative 1..64 digit "num/den" or decimal).`);
     }
     const num = BigInt(parts[0].trim());
     const den = BigInt(parts[1].trim());
     return reduceRationalBigInt(num, den);
   }
 
-  const decMatch = /^(\d+)(?:\.(\d+))?$/.exec(s);
+  const decMatch = /^(\d{1,64})(?:\.(\d{1,64}))?$/.exec(s);
   if (!decMatch) {
-    throw makeError('INVALID_COST_RATIONAL', `Invalid cost/budget "${raw}" (expected non-negative "num/den" or decimal).`);
+    throw makeError('INVALID_COST_RATIONAL', `Invalid cost/budget "${raw}" (expected non-negative <=64-digit "num/den" or decimal).`);
   }
   const intPart = decMatch[1];
   const fracPart = (decMatch[2] || '').slice(0, 9);
@@ -437,13 +470,110 @@ function assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, targetAbs, errCode 
   walkCheck(targetAbs);
 }
 
+function normalizeProtectedRelPattern(rawEntry) {
+  const s = String(rawEntry ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/(?:\/\*\*|\/\*)+$/g, '')
+    .replace(/^(?:\.\/)+/g, '')
+    .replace(/^\/+|\/+$/g, '')
+    .toLowerCase();
+  return s === '.' || s === '**' || s === '*' ? '' : s;
+}
+
+function pathsOverlapProtected(targetRelPosix, rawProtectedEntry) {
+  const target = normalizeProtectedRelPattern(targetRelPosix);
+  const prot = normalizeProtectedRelPattern(rawProtectedEntry);
+  if (!prot) return true;
+  if (!target) return true;
+  return target === prot || target.startsWith(`${prot}/`) || prot.startsWith(`${target}/`);
+}
+
+function expandSealedPatterns(project) {
+  const rawList = Array.isArray(project?.sealedPaths) ? project.sealedPaths : [];
+  const out = [];
+  for (const raw of rawList) {
+    const norm = normalizeProtectedRelPattern(raw);
+    out.push(norm);
+    const rm = /^work\/topics\/([^/]+)\/methods\/(r\d{2,})$/i.exec(norm);
+    if (rm) out.push(`work/experiments/${rm[1]}/${rm[2]}`.toLowerCase());
+    const tm = /^work\/topics\/([^/]+)$/i.exec(norm);
+    if (tm) out.push(`work/experiments/${tm[1]}`.toLowerCase());
+  }
+  return out;
+}
+
 function isRoundSealedInProject(project, topicId, roundId) {
-  const sealed = Array.isArray(project?.sealedPaths) ? project.sealedPaths : [];
-  const normList = sealed.map((p) => String(p).replace(/\\/g, '/').replace(/\/+$/g, '').toLowerCase());
+  const expanded = expandSealedPatterns(project);
   const mPath = `work/topics/${topicId}/methods/${roundId}`.toLowerCase();
-  const tPath = `work/topics/${topicId}`.toLowerCase();
   const ePath = `work/experiments/${topicId}/${roundId}`.toLowerCase();
-  return normList.includes(mPath) || normList.includes(tPath) || normList.includes(ePath);
+  return expanded.some((prot) => pathsOverlapProtected(mPath, prot) || pathsOverlapProtected(ePath, prot));
+}
+
+function assertTopicNotConcluded(resolvedCwd, slug, topicId) {
+  const bbFile = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId, 'blackboard.json');
+  const st = safeLstat(bbFile);
+  if (!st || st.isSymbolicLink() || !st.isFile()) return;
+  let bb;
+  try {
+    bb = JSON.parse(fs.readFileSync(bbFile, 'utf8'));
+  } catch {
+    return;
+  }
+  if (isPlainObject(bb) && ['SUCCEEDED', 'PIVOTED_AFTER_10', 'PIVOTED_EARLY'].includes(String(bb.status || '').toUpperCase())) {
+    throw makeError(
+      'TOPIC_ALREADY_CONCLUDED',
+      `Topic "${topicId}" is already concluded with status "${bb.status}" and sealed read-only.`
+    );
+  }
+}
+
+function assertWritableExportDir(resolvedCwd, realBase, slug, outDir) {
+  const rawOut = String(outDir || '').trim();
+  if (!rawOut || rawOut.includes('\0') || hasWindowsAdsStream(rawOut)) {
+    throw makeError('OUTSIDE_WORKSPACE_PATH', `Invalid --out-dir "${outDir}".`);
+  }
+  const absOut = resolveDeepestRealPath(path.resolve(realBase, rawOut));
+  const relOut = path.relative(realBase, absOut).replace(/\\/g, '/').replace(/\/+$/g, '');
+  if (!relOut || relOut === '.' || relOut === '..' || relOut.startsWith('../') || path.isAbsolute(relOut) || /^[a-zA-Z]:/.test(relOut)) {
+    throw makeError('OUTSIDE_WORKSPACE_PATH', `--out-dir "${outDir}" escapes workspace "${resolvedCwd}".`);
+  }
+  assertNoSymlinksAlongOrInside(resolvedCwd, realBase, absOut, 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
+
+  const lowerRel = relOut.toLowerCase();
+  if (
+    lowerRel.startsWith('.') ||
+    ['work/data', 'work/reviews', 'work/repro-reports'].some((p) => pathsOverlapProtected(lowerRel, p)) ||
+    /^work\/experiments\/[^/]+\/[^/]+\/raw(?:\/|$)/i.test(lowerRel)
+  ) {
+    throw makeError('PROTECTED_EXPORT_OUT_DIR', `--out-dir "${relOut}" targets a protected control, data, review, or raw evidence zone.`);
+  }
+
+  const projState = readProjectConfig(resolvedCwd, slug);
+  if (projState.exists && projState.corrupt) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  const project = projState.project;
+  if (project) {
+    if (
+      project.baselineLocked === true &&
+      ['work/baselines', 'work/framework/evaluator', 'work/framework/loader'].some((p) => pathsOverlapProtected(lowerRel, p))
+    ) {
+      throw makeError('PROTECTED_EXPORT_OUT_DIR', `--out-dir "${relOut}" overlaps R0 baseline-locked directory.`);
+    }
+    const mounted = Array.isArray(project.mountedReadOnlyPaths) ? project.mountedReadOnlyPaths : [];
+    for (const m of mounted) {
+      if (pathsOverlapProtected(lowerRel, m)) {
+        throw makeError('NEVER_TOUCH_MOUNTED_READONLY', `--out-dir "${relOut}" overlaps mounted read-only path "${m}".`);
+      }
+    }
+    for (const prot of expandSealedPatterns(project)) {
+      if (pathsOverlapProtected(lowerRel, prot)) {
+        throw makeError('ROUND_ALREADY_SEALED', `--out-dir "${relOut}" overlaps permanently sealed path "${prot}".`);
+      }
+    }
+  }
+  return { absOut, relOut };
 }
 
 function isBinaryContentBuffer(buf) {
@@ -485,6 +615,7 @@ export function evolutionPropose({
   const { roundNum, roundId } = normalizePositiveRound(round, maxRounds);
   const branchId = validateBranchId(branch);
 
+  assertTopicNotConcluded(resolvedCwd, slug, topicId);
   if (isRoundSealedInProject(project, topicId, roundId)) {
     throw makeError('ROUND_ALREADY_SEALED', `Round "${topicId}/${roundId}" is already Round-Seal locked.`);
   }
@@ -625,6 +756,11 @@ export function evolutionFreezeMatrix({
   const maxRounds = Number(project?.roundsPerTopic || 99);
   const { roundNum, roundId } = normalizePositiveRound(round, maxRounds);
   const normMode = normalizeRoundMode(mode, 'search');
+
+  assertTopicNotConcluded(resolvedCwd, slug, topicId);
+  if (isRoundSealedInProject(project, topicId, roundId)) {
+    throw makeError('ROUND_ALREADY_SEALED', `Round "${topicId}/${roundId}" is already Round-Seal locked.`);
+  }
 
   const expectedMaxWaves = normMode === 'search' ? 1 : 0;
   const critiqueWaves =
@@ -947,6 +1083,7 @@ export function pruneRoundCore({
   const maxRounds = Number(project?.roundsPerTopic || 99);
   const { roundNum, roundId } = normalizePositiveRound(round, maxRounds);
 
+  assertTopicNotConcluded(resolvedCwd, slug, topicId);
   if (isRoundSealedInProject(project, topicId, roundId)) {
     throw makeError(
       'ROUND_ALREADY_SEALED',
@@ -954,15 +1091,12 @@ export function pruneRoundCore({
     );
   }
 
-  // Guard mounted read-only paths, work/data/**, and work/deliverables/**
+  // Guard mounted read-only paths with bidirectional segment-boundary overlap
   const mountedList = Array.isArray(project?.mountedReadOnlyPaths) ? project.mountedReadOnlyPaths : [];
+  const targetMethodRel = `work/topics/${topicId}/methods/${roundId}`;
+  const targetExpRel = `work/experiments/${topicId}/${roundId}`;
   for (const m of mountedList) {
-    const normM = String(m).replace(/\\/g, '/').replace(/\/+$/g, '').toLowerCase();
-    if (
-      normM === 'work' ||
-      normM.startsWith(`work/topics/${topicId.toLowerCase()}`) ||
-      normM.startsWith(`work/experiments/${topicId.toLowerCase()}`)
-    ) {
+    if (pathsOverlapProtected(targetMethodRel, m) || pathsOverlapProtected(targetExpRel, m)) {
       throw makeError('NEVER_TOUCH_MOUNTED_READONLY', `Mounted read-only path "${m}" overlaps target round.`);
     }
   }
@@ -979,17 +1113,19 @@ export function pruneRoundCore({
   assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, donorsDir, 'SYMLINK_FORBIDDEN_IN_GC');
 
   const rawWinnerStr = String(winner ?? '').trim().toLowerCase();
-  let effectiveWinner = 'none';
-  if (rawWinnerStr && rawWinnerStr !== 'none') {
+  let effectiveWinner = '';
+  if (rawWinnerStr === 'none') {
+    effectiveWinner = 'none';
+  } else if (rawWinnerStr) {
     effectiveWinner = validateBranchId(rawWinnerStr);
-  } else if (!rawWinnerStr) {
+  } else {
     const topManifest = path.join(methodsRoundDir, 'manifest.json');
     const tmSt = safeLstat(topManifest);
     if (tmSt && tmSt.isFile()) {
       try {
         const tm = JSON.parse(fs.readFileSync(topManifest, 'utf8'));
-        if (typeof tm?.selectedBranch === 'string' && /^b[1-9]\d*$/i.test(tm.selectedBranch)) {
-          effectiveWinner = tm.selectedBranch.toLowerCase();
+        if (typeof tm?.selectedBranch === 'string' && /^b[1-9]\d*$/i.test(tm.selectedBranch.trim())) {
+          effectiveWinner = tm.selectedBranch.trim().toLowerCase();
         }
       } catch {
         /* ignore */
@@ -1005,6 +1141,29 @@ export function pruneRoundCore({
       `At most ${MAX_COMPLEMENTARY_PER_ROUND} complementary branches may be archived per round (got ${uniqueCompIds.length}).`
     );
   }
+
+  const preHarvest = harvestRoundBranchesSnapshot({
+    resolvedCwd,
+    topicId,
+    roundNum,
+    roundId,
+    winner: effectiveWinner || 'none',
+    complementary: uniqueCompIds,
+  });
+
+  if (!effectiveWinner) {
+    if (preHarvest.sortedBranches.length === 1 && !uniqueCompIds.includes(preHarvest.sortedBranches[0])) {
+      effectiveWinner = preHarvest.sortedBranches[0];
+    } else if (preHarvest.sortedBranches.length >= 2) {
+      throw makeError(
+        'MISSING_WINNER_BRANCH',
+        `Multiple branches (${preHarvest.sortedBranches.join(', ')}) exist in "${topicId}/${roundId}"; pass --winner <b1..bk|none> explicitly before pruning.`
+      );
+    } else {
+      effectiveWinner = 'none';
+    }
+  }
+
   if (effectiveWinner !== 'none' && uniqueCompIds.includes(effectiveWinner)) {
     throw makeError(
       'WINNER_IN_COMPLEMENTARY',
@@ -1012,14 +1171,17 @@ export function pruneRoundCore({
     );
   }
 
-  const { sortedBranches, branchRecords } = harvestRoundBranchesSnapshot({
-    resolvedCwd,
-    topicId,
-    roundNum,
-    roundId,
-    winner: effectiveWinner,
-    complementary: uniqueCompIds,
-  });
+  const { sortedBranches, branchRecords } =
+    effectiveWinner !== 'none' && preHarvest.branchRecords.every((b) => b.disposition !== 'WINNER')
+      ? harvestRoundBranchesSnapshot({
+          resolvedCwd,
+          topicId,
+          roundNum,
+          roundId,
+          winner: effectiveWinner,
+          complementary: uniqueCompIds,
+        })
+      : preHarvest;
 
   if (effectiveWinner !== 'none' && !sortedBranches.includes(effectiveWinner)) {
     throw makeError(
@@ -1030,6 +1192,24 @@ export function pruneRoundCore({
   for (const cId of uniqueCompIds) {
     if (!sortedBranches.includes(cId)) {
       throw makeError('UNKNOWN_COMPLEMENTARY_BRANCH', `Complementary branch "${cId}" was not found in ${topicId}/${roundId}.`);
+    }
+  }
+
+  // Block post-hoc per-sample oracle envelope across branch & top-level raw metrics before any promotion
+  for (const bRec of branchRecords) {
+    if (hasForbiddenEnvelopeFlag(bRec.metrics)) {
+      throw makeError('POST_HOC_ENVELOPE_FORBIDDEN', `Branch "${bRec.branchId}" metrics contain forbidden post-hoc per-sample envelope.`);
+    }
+  }
+  const existingTopMetricsAbs = path.join(rawRoundDir, 'metrics.json');
+  if (fs.existsSync(existingTopMetricsAbs)) {
+    try {
+      const topParsed = JSON.parse(fs.readFileSync(existingTopMetricsAbs, 'utf8'));
+      if (hasForbiddenEnvelopeFlag(topParsed)) {
+        throw makeError('POST_HOC_ENVELOPE_FORBIDDEN', `On-disk "${topicId}/${roundId}/raw/metrics.json" contains forbidden post-hoc per-sample envelope.`);
+      }
+    } catch (err) {
+      if (err && err.code === 'POST_HOC_ENVELOPE_FORBIDDEN') throw err;
     }
   }
 
@@ -1107,12 +1287,13 @@ export function pruneRoundCore({
         if (HEAVY_OR_BINARY_EXT_RE.test(f.name) || f.size > MAX_RAW_OR_METHOD_FILE_BYTES) continue;
         const buf = fs.readFileSync(f.full);
         if (isBinaryContentBuffer(buf)) continue;
-        const dstAbs = path.join(methodsRoundDir, f.rel);
+        const flatRel = f.rel.includes('/') ? f.rel.replace(/\//g, '__') : f.rel;
+        const dstAbs = path.join(methodsRoundDir, flatRel);
         if (!dryRun) {
-          fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
+          fs.mkdirSync(methodsRoundDir, { recursive: true });
           fs.writeFileSync(dstAbs, buf);
         }
-        promotedFiles.push(`work/topics/${topicId}/methods/${roundId}/${f.rel}`);
+        promotedFiles.push(`work/topics/${topicId}/methods/${roundId}/${flatRel}`);
       }
     }
     const topManAbs = path.join(methodsRoundDir, 'manifest.json');
@@ -1211,14 +1392,14 @@ export function pruneRoundCore({
     }
   }
 
-  // Step 3: Physically delete ALL `methods/rXX/b*/` and `experiments/<T>/rXX/raw/b*/` temporary branch directories
+  // Step 3: Physically delete ALL subdirectories (`b1..bk`, `b0`, `b_leftover`, `b_failed`, `branch*`, etc.) under `methods/rXX/` and `raw/`
   for (const [parentAbs, relBase] of [
     [methodsRoundDir, `work/topics/${topicId}/methods/${roundId}`],
     [rawRoundDir, `work/experiments/${topicId}/${roundId}/raw`],
   ]) {
     if (!fs.existsSync(parentAbs)) continue;
     for (const entry of fs.readdirSync(parentAbs, { withFileTypes: true })) {
-      if (/^b[1-9]\d*$/i.test(entry.name)) {
+      if (entry.isDirectory()) {
         const target = path.join(parentAbs, entry.name);
         reclaimedBytes += treeTotalBytesNoSymlink(target);
         if (!dryRun) {
@@ -1655,7 +1836,7 @@ export function memoryReplay({
   const roundsPath = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId, 'rounds.jsonl');
   const rawRounds = readJsonLinesSafe(roundsPath, 'CORRUPT_ROUNDS_JSONL');
 
-  // Validate 100% real empirical provenance on all events (zero hallucination / simulated scores)
+  // Validate 100% real empirical provenance on all events (zero hallucination / simulated scores, confined inside workspace)
   for (const ev of rawEvents) {
     if (ev.source !== 'real' || ev.status !== 'completed' || typeof ev.score !== 'number' || !Number.isFinite(ev.score)) {
       throw makeError(
@@ -1665,8 +1846,18 @@ export function memoryReplay({
     }
     if (Array.isArray(ev.evidenceRefs) && ev.evidenceRefs.length > 0) {
       for (const ref of ev.evidenceRefs) {
-        const absRef = resolveDeepestRealPath(path.resolve(realBase, String(ref)));
-        if (!fs.existsSync(absRef)) {
+        const rawRef = String(ref ?? '').trim();
+        if (!rawRef || rawRef.includes('\0') || hasWindowsAdsStream(rawRef)) {
+          throw makeError('OUTSIDE_WORKSPACE_PATH', `Replay evidenceRef "${ref}" is invalid or uses NTFS ADS.`);
+        }
+        const absRef = resolveDeepestRealPath(path.resolve(realBase, rawRef));
+        const relRef = path.relative(realBase, absRef);
+        if (!relRef || relRef === '..' || relRef.startsWith(`..${path.sep}`) || relRef.startsWith('../') || path.isAbsolute(relRef) || /^[a-zA-Z]:/.test(relRef)) {
+          throw makeError('OUTSIDE_WORKSPACE_PATH', `Replay evidenceRef "${ref}" escapes workspace "${resolvedCwd}".`);
+        }
+        assertNoSymlinksAlongOrInside(resolvedCwd, realBase, absRef, 'UNVERIFIED_REPLAY_OBSERVATION');
+        const st = safeLstat(absRef);
+        if (!st || st.isSymbolicLink() || (!st.isFile() && !st.isDirectory())) {
           throw makeError(
             'UNVERIFIED_REPLAY_OBSERVATION',
             `Replay event "${ev.eventId || ev.roundId}" references missing on-disk evidence "${ref}".`
@@ -1686,6 +1877,8 @@ export function memoryReplay({
       topicId,
       round: Number(r.round),
       roundId: r.roundId,
+      roundMode: r.roundMode || 'search',
+      groupId: r.groupId || 'g1',
       branchId: r.selectedBranch || 'b1',
       source: 'real',
       status: 'completed',
@@ -1725,9 +1918,10 @@ export function memoryReplay({
   const parsedBudget =
     budget !== undefined && budget !== null && budget !== '' ? parseRationalBigInt(budget) : null;
 
-  // Strict chronological prefix split: max(devRounds) < min(valRounds)
+  // Strict chronological prefix split: max(devRounds) < min(valRounds); holdout `valRounds` NEVER used to fit buckets/policy!
   const devRounds = distinctRounds.slice(0, -1);
   const valRounds = distinctRounds.slice(-1);
+  const devRoundSet = new Set(devRounds);
 
   const obsByRound = new Map();
   for (const rNum of distinctRounds) {
@@ -1737,15 +1931,17 @@ export function memoryReplay({
     );
   }
 
-  // Evaluate meta-policies chronologically without peeking at current or future round scores
+  // Evaluate meta-policies chronologically on `devRounds` ONLY (holdout `valRounds` evaluated separately)
   const policyComparison = {};
+  const validationHoldout = {};
   for (const policy of ['balanced_complement', 'best_parent', 'cost_ascending', 'listed']) {
     const knownParentScores = new Map([['R0', baseScore]]);
     let totalSpent = reduceRationalBigInt(0n, 1n);
     let bestAchieved = null;
+    let activeGroup = 'g1';
     let selectedCount = 0;
 
-    for (const rNum of distinctRounds) {
+    for (const rNum of devRounds) {
       const roundObs = obsByRound.get(rNum) || [];
       // Strip `score` & `beatSota` before invoking blind selector to enforce zero future/current leakage!
       const maskedActions = roundObs.map((o) => ({
@@ -1771,9 +1967,15 @@ export function memoryReplay({
       totalSpent = addRationalBigInt(totalSpent, spent);
       selectedCount += selected.length;
 
-      // Reveal true recorded outcomes AFTER blind selection
+      // Reveal true recorded outcomes AFTER blind selection; reset comparable best when protocol `groupId` shifts (`correction`)
       const selectedIds = new Set(selected.map((s) => s.eventId));
       let roundBest = null;
+      const roundGroup = String(roundObs[0]?.groupId || activeGroup);
+      const isCorrectionRound = roundObs.some((o) => String(o.roundMode || '') === 'correction');
+      if (roundGroup !== activeGroup) {
+        activeGroup = roundGroup;
+        bestAchieved = null;
+      }
       for (const realObs of roundObs) {
         if (!selectedIds.has(realObs.eventId)) continue;
         if (
@@ -1783,8 +1985,9 @@ export function memoryReplay({
           roundBest = realObs.score;
         }
         if (
-          bestAchieved === null ||
-          (higherIsBetter ? realObs.score > bestAchieved : realObs.score < bestAchieved)
+          !isCorrectionRound &&
+          (bestAchieved === null ||
+            (higherIsBetter ? realObs.score > bestAchieved : realObs.score < bestAchieved))
         ) {
           bestAchieved = realObs.score;
         }
@@ -1794,22 +1997,88 @@ export function memoryReplay({
       }
     }
 
+    let valSpent = reduceRationalBigInt(0n, 1n);
+    let valBest = null;
+    let valSelected = 0;
+    for (const rNum of valRounds) {
+      const roundObs = obsByRound.get(rNum) || [];
+      const maskedActions = roundObs.map((o) => ({
+        eventId: o.eventId,
+        round: o.round,
+        roundId: o.roundId,
+        branchId: o.branchId,
+        axis: o.axis || 'algorithm',
+        operator: o.operator || 'local_mutation',
+        parent: o.parent || 'R0',
+        parentType: o.parentType || 'champion',
+        costNum: o.costNum || '1',
+        costDen: o.costDen || '1',
+      }));
+      const { selected, spent } = chooseBlindSubset(policy, maskedActions, knownParentScores, higherIsBetter, parsedBudget);
+      valSpent = addRationalBigInt(valSpent, spent);
+      valSelected += selected.length;
+      const selectedIds = new Set(selected.map((s) => s.eventId));
+      for (const realObs of roundObs) {
+        if (!selectedIds.has(realObs.eventId)) continue;
+        if (valBest === null || (higherIsBetter ? realObs.score > valBest : realObs.score < valBest)) {
+          valBest = realObs.score;
+        }
+      }
+    }
+
     policyComparison[policy] = {
       selectedActions: selectedCount,
       totalCostRational: totalSpent.str,
       totalCostFloat: Number(totalSpent.floatVal.toFixed(6)),
       bestScore: bestAchieved,
     };
+    validationHoldout[policy] = {
+      selectedActions: valSelected,
+      totalCostRational: valSpent.str,
+      bestScore: valBest,
+    };
   }
 
-  // Aggregate structured action feature buckets: `(axis, operator, parentType, costTier)`
-  const scoreByRoundId = new Map([['R0', baseScore]]);
+  // Aggregate structured action feature buckets on `devRounds` ONLY, skipping cross-protocol `correction` calibration jumps!
+  const roundMetaById = new Map([['R0', { score: baseScore, groupId: 'g1', roundMode: 'baseline' }]]);
+  const groupAnchorByGroup = new Map([['g1', baseScore]]);
   for (const r of rawRounds) {
-    if (typeof r.primaryMetric === 'number') scoreByRoundId.set(r.roundId, r.primaryMetric);
+    if (!devRoundSet.has(Number(r.round)) || typeof r.primaryMetric !== 'number') continue;
+    const gId = String(r.groupId || 'g1');
+    roundMetaById.set(r.roundId, { score: r.primaryMetric, groupId: gId, roundMode: r.roundMode || 'search' });
+    if (r.roundMode === 'correction' || !groupAnchorByGroup.has(gId)) {
+      groupAnchorByGroup.set(gId, r.primaryMetric);
+    }
+  }
+  for (const rNum of devRounds) {
+    const rId = `r${String(rNum).padStart(2, '0')}`;
+    if (roundMetaById.has(rId)) continue;
+    const rObs = obsByRound.get(rNum) || [];
+    if (rObs.length === 0) continue;
+    const bestScore = rObs.reduce((acc, o) => (acc === null || (higherIsBetter ? o.score > acc : o.score < acc) ? o.score : acc), null);
+    const gId = String(rObs[0]?.groupId || 'g1');
+    const rMode = String(rObs[0]?.roundMode || 'search');
+    roundMetaById.set(rId, { score: bestScore, groupId: gId, roundMode: rMode });
+    if (rMode === 'correction' || !groupAnchorByGroup.has(gId)) {
+      groupAnchorByGroup.set(gId, bestScore);
+    }
   }
 
   const bucketMap = new Map();
   for (const obs of allObservations) {
+    if (!devRoundSet.has(Number(obs.round))) continue;
+    const obsMode = String(obs.roundMode || roundMetaById.get(obs.roundId)?.roundMode || 'search');
+    if (obsMode === 'correction') continue;
+    const obsGroup = String(obs.groupId || roundMetaById.get(obs.roundId)?.groupId || 'g1');
+    const parentMeta = roundMetaById.get(obs.parent);
+    let refScore = null;
+    if (parentMeta && parentMeta.groupId === obsGroup && typeof parentMeta.score === 'number') {
+      refScore = parentMeta.score;
+    } else if (groupAnchorByGroup.has(obsGroup)) {
+      refScore = groupAnchorByGroup.get(obsGroup);
+    }
+    if (refScore === null || !Number.isFinite(refScore)) continue;
+
     const axis = obs.axis || (obs.modality === 'data-pipeline' ? 'data' : 'algorithm');
     const operator = obs.operator || 'local_mutation';
     const parentType = obs.parentType || ((obs.parent || 'R0') === 'R0' ? 'baseline' : 'champion');
@@ -1817,7 +2086,6 @@ export function memoryReplay({
     const costTier = obs.costTier || deriveCostTier(costRat);
     const bucketKey = `${axis}|${operator}|${parentType}|${costTier}`;
 
-    const refScore = scoreByRoundId.has(obs.parent) ? scoreByRoundId.get(obs.parent) : baseScore;
     const rawDelta = higherIsBetter ? obs.score - refScore : refScore - obs.score;
     const posGain = Math.max(0, rawDelta);
 
@@ -1882,6 +2150,7 @@ export function memoryReplay({
     },
     budgetRational: parsedBudget ? parsedBudget.str : null,
     policyComparison,
+    validationHoldout,
     rankedBuckets,
     recommendedAllocation: {
       recommendedPolicy: bestPolicyEntry ? bestPolicyEntry[0] : 'balanced_complement',
@@ -1895,9 +2164,18 @@ export function memoryReplay({
 }
 
 function escapeCsvCell(val) {
-  const s = String(val ?? '').replace(/\r?\n+/g, ' ').trim();
-  if (/[",]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
-  return s;
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  const rawStr = String(val);
+  const s = rawStr.replace(/\r?\n+/g, ' ').trim();
+  if (!s) return '';
+  const isPureFiniteNumber = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(s);
+  const hasFormulaPrefix = /^[=+\-@]/.test(s) || /^[\t\r]/.test(rawStr);
+  const safeStr = !isPureFiniteNumber && hasFormulaPrefix ? `'${s}` : s;
+  if (/[",']/.test(safeStr) || safeStr !== s) {
+    return `"${safeStr.replace(/"/g, '""')}"`;
+  }
+  return safeStr;
 }
 
 function escapeMdCell(val) {
@@ -1917,16 +2195,12 @@ export function memoryExportLineage({
   const realBase = resolveDeepestRealPath(resolvedCwd);
   const topicId = validateTopicIdStrict(topic);
 
-  const rawOut = String(outDir || 'work/deliverables/paper-kit/results').trim();
-  if (!rawOut || rawOut.includes('\0') || hasWindowsAdsStream(rawOut)) {
-    throw makeError('OUTSIDE_WORKSPACE_PATH', `Invalid --out-dir "${outDir}".`);
-  }
-  const absOut = resolveDeepestRealPath(path.resolve(realBase, rawOut));
-  const relOut = path.relative(realBase, absOut).replace(/\\/g, '/');
-  if (!relOut || relOut === '..' || relOut.startsWith('../') || path.isAbsolute(relOut)) {
-    throw makeError('OUTSIDE_WORKSPACE_PATH', `--out-dir "${outDir}" escapes workspace "${resolvedCwd}".`);
-  }
-  assertNoSymlinksAlongOrInside(resolvedCwd, realBase, absOut, 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
+  const { absOut, relOut } = assertWritableExportDir(
+    resolvedCwd,
+    realBase,
+    slug,
+    outDir || 'work/deliverables/paper-kit/results'
+  );
 
   const tMemDir = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId);
   const bb = fs.existsSync(path.join(tMemDir, 'blackboard.json'))
@@ -2142,6 +2416,19 @@ export function checkRoundCleanroomViolations(resolvedCwd) {
                   sizeBytes: sz,
                   detail: `"${rel}" (${sz} bytes) violates plain-text raw retention rule (binary weights/caches and >512KB dumps are forbidden in raw/).`,
                 });
+              } else if (item.name.toLowerCase().endsWith('.json')) {
+                try {
+                  const parsedRaw = JSON.parse(fs.readFileSync(full, 'utf8'));
+                  if (hasForbiddenEnvelopeFlag(parsedRaw)) {
+                    violations.push({
+                      rule: 'POST_HOC_ENVELOPE_FORBIDDEN',
+                      path: rel,
+                      detail: `"${rel}" contains forbidden post-hoc per-sample oracle envelope marker.`,
+                    });
+                  }
+                } catch {
+                  /* JSON syntax checked in checkWorkspaceLayout */
+                }
               }
             }
           }
@@ -2152,7 +2439,7 @@ export function checkRoundCleanroomViolations(resolvedCwd) {
   }
 
   // 2. For every recorded & sealed round in `.eureka-research-swarm/memory/topics/<T>/rounds.jsonl`:
-  //    enforce zero residual `methods/rXX/b*/` (`UNPRUNED_BRANCH_DIR`) and empty `artifacts/` (`UNPRUNED_HEAVY_ARTIFACT`)
+  //    enforce zero residual subdirectories (`UNPRUNED_BRANCH_DIR`) and empty `artifacts/` (`UNPRUNED_HEAVY_ARTIFACT`)
   const memTopicsDir = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics');
   const memStat = safeLstat(memTopicsDir);
   if (memStat && !memStat.isSymbolicLink() && memStat.isDirectory()) {
@@ -2176,12 +2463,12 @@ export function checkRoundCleanroomViolations(resolvedCwd) {
         const mStat = safeLstat(mDir);
         if (mStat && !mStat.isSymbolicLink() && mStat.isDirectory()) {
           for (const e of fs.readdirSync(mDir, { withFileTypes: true })) {
-            if (/^b[1-9]\d*$/i.test(e.name) && (e.isDirectory() || e.isSymbolicLink())) {
+            if (e.isDirectory() || e.isSymbolicLink()) {
               const rel = `work/topics/${topicId}/methods/${roundId}/${e.name}`;
               violations.push({
                 rule: 'UNPRUNED_BRANCH_DIR',
                 path: rel,
-                detail: `Sealed round "${topicId}/${roundId}" retains unpruned temporary branch directory "${rel}". Run prune-round before sealing.`,
+                detail: `Sealed round "${topicId}/${roundId}" retains unpruned branch/subdirectory "${rel}". Run prune-round before sealing.`,
               });
             }
           }
@@ -2191,12 +2478,12 @@ export function checkRoundCleanroomViolations(resolvedCwd) {
         const rawSubStat = safeLstat(rawSubDir);
         if (rawSubStat && !rawSubStat.isSymbolicLink() && rawSubStat.isDirectory()) {
           for (const e of fs.readdirSync(rawSubDir, { withFileTypes: true })) {
-            if (/^b[1-9]\d*$/i.test(e.name) && (e.isDirectory() || e.isSymbolicLink())) {
+            if (e.isDirectory() || e.isSymbolicLink()) {
               const rel = `work/experiments/${topicId}/${roundId}/raw/${e.name}`;
               violations.push({
                 rule: 'UNPRUNED_BRANCH_DIR',
                 path: rel,
-                detail: `Sealed round "${topicId}/${roundId}" retains unpruned raw branch directory "${rel}".`,
+                detail: `Sealed round "${topicId}/${roundId}" retains unpruned raw branch/subdirectory "${rel}".`,
               });
             }
           }

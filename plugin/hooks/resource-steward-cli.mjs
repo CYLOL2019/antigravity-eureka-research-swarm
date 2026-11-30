@@ -62,6 +62,7 @@ export const VALID_WORKLOAD_TYPES = new Set([
   'standard',
   'heavy-train',
   'light-train',
+  'light-eval',
   'fast-eval',
   'latency-bench',
   'multi-seed',
