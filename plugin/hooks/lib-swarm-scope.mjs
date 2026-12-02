@@ -320,6 +320,20 @@ export function validateProjectManifestObject(parsed, filePath, slug = pluginSlu
   return { ok: true };
 }
 
+function sanitizePlainManifest(obj) {
+  const clean = {};
+  if (!isPlainObject(obj)) return clean;
+  for (const [k, v] of Object.entries(obj)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(k)) continue;
+    clean[k] = isPlainObject(v)
+      ? sanitizePlainManifest(v)
+      : Array.isArray(v)
+        ? v.map((x) => (isPlainObject(x) ? sanitizePlainManifest(x) : x))
+        : v;
+  }
+  return clean;
+}
+
 export function readProjectConfig(baseDir, slug = pluginSlug()) {
   const p = path.join(baseDir, `.${slug}`, 'project.json');
   let lst;
@@ -368,7 +382,7 @@ export function readProjectConfig(baseDir, slug = pluginSlug()) {
       reason: check.reason,
     };
   }
-  return { exists: true, corrupt: false, project: parsed, path: p };
+  return { exists: true, corrupt: false, project: sanitizePlainManifest(parsed), path: p };
 }
 
 export function sanitizeId(id) {
@@ -427,7 +441,7 @@ export function globToRegExp(globPattern, baseDir = process.cwd()) {
     .replace(/\?/g, '[^/]')
     .replace(/___GLOBSTAR_SLASH___/g, '/(?:.+/)?')
     .replace(/___GLOBSTAR___/g, '.*');
-  return new RegExp(`^${escaped}$`);
+  return new RegExp(`^${escaped}$`, 'i');
 }
 
 function readTranscriptHead(transcriptPath, maxBytes = 24576) {
@@ -651,16 +665,17 @@ function matchesProtectedEntry(rawEntry, normFile, baseDir) {
 
 function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slug, toolName, appendMode, role, baseRole }) {
   // Protect `.eureka-research-swarm/project.json` from tampering by non-lead/non-evolver workers,
-  // and prevent any worker from self-approving `project.json` via write_file/edit_file before user kickoff approval!
+  // and prevent ANY write_file/edit_file session (even role === null subagents/coordinators) from
+  // self-approving `project.json` without running `research-ledger-cli.mjs kickoff approve`!
   const normProjPath = normalizePosix(path.join(baseDir, `.${slug}`, 'project.json'), baseDir);
+  if (normFile === normProjPath && project.kickoffRequired === true && project.kickoffApproved !== true) {
+    return {
+      allowed: false,
+      code: 'KICKOFF_APPROVAL_REQUIRED',
+      reason: `[${slug}-lock] KICKOFF_APPROVAL_REQUIRED: Direct modification of "${filePath}" via write_file/edit_file is forbidden while awaiting user kickoff approval; present work/PORTFOLIO.md and run "research-ledger-cli.mjs kickoff approve".`,
+    };
+  }
   if (role && normFile === normProjPath) {
-    if (project.kickoffRequired === true && project.kickoffApproved !== true) {
-      return {
-        allowed: false,
-        code: 'KICKOFF_APPROVAL_REQUIRED',
-        reason: `[${slug}-lock] KICKOFF_APPROVAL_REQUIRED: Worker "@${role}" cannot directly modify "${filePath}" while awaiting user kickoff approval ("kickoff approve").`,
-      };
-    }
     if (baseRole !== 'res-lead' && baseRole !== 'res-evolver') {
       return {
         allowed: false,
@@ -669,16 +684,34 @@ function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slu
     }
   }
 
+  // Unconditionally block direct write_file/edit_file tampering with `memory/topics/*/challenges.jsonl`
+  const dynCtrlRoot = normalizePosix(path.join(baseDir, `.${slug}`), baseDir).replace(/\/+$/g, '');
+  if (normFile.startsWith(dynCtrlRoot + '/')) {
+    const dynCtrlSub = normFile.slice(dynCtrlRoot.length + 1);
+    if (/^memory\/topics\/[^/]+\/challenges\.jsonl$/i.test(dynCtrlSub)) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Zero-Trust Challenge Audit Guard: Direct write_file/edit_file access to "${filePath}" is forbidden; use "research-ledger-cli.mjs evolution challenge | audit-challenge".`,
+      };
+    }
+  }
+
   // (0) Phase 0 Kickoff Hard Gate (`kickoffRequired === true && kickoffApproved !== true`):
-  //     Block heavy code/experiment/framework/baseline/deliverable writes while allowing Phase 0
-  //     scouting & brainstorming writes (`work/PORTFOLIO.md`, `work/literature/**`, `work/plan/**`, `work/topics/*/TOPIC.md`).
+  //     Block heavy code/experiment/framework/baseline/data/round/deliverable/extension/review writes while allowing
+  //     Phase 0 scouting & brainstorming writes (`work/PORTFOLIO.md`, `work/literature/**`, `work/plan/**`, `work/topics/*/TOPIC.md`).
   if (project.kickoffRequired === true && project.kickoffApproved !== true) {
     const kickoffBlockedGlobs = [
       'work/topics/*/methods/**',
+      'work/topics/*/rounds/**',
       'work/experiments/**',
       'work/baselines/**',
       'work/framework/**',
       'work/deliverables/**',
+      'work/data/**',
+      'work/drafts/**',
+      'work/extensions/**',
+      'work/repro-reports/**',
+      'work/reviews/**',
     ];
     const hitKickoffBlock = kickoffBlockedGlobs.some(
       (g) => globToRegExp(g, baseDir).test(normFile) || globToRegExp(g.replace(/\/\*\*$/, ''), baseDir).test(normFile)
@@ -876,6 +909,12 @@ function enforceHardKernelInvariants({ role, baseRole, normFile, filePath, baseD
   const ctrlRoot = normalizePosix(path.join(baseDir, `.${slug}`), baseDir).replace(/\/+$/g, '');
   if (normFile === ctrlRoot || normFile.startsWith(ctrlRoot + '/')) {
     const ctrlSub = (normFile === ctrlRoot ? '' : normFile.slice(ctrlRoot.length + 1)).toLowerCase();
+    if (/^memory\/topics\/[^/]+\/challenges\.jsonl$/i.test(ctrlSub)) {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Zero-Trust Challenge Audit Guard: Direct write_file/edit_file access to "${filePath}" is forbidden for worker "@${role}"; use "research-ledger-cli.mjs evolution challenge | audit-challenge".`,
+      };
+    }
     const isLeadOrPlanner =
       baseRole === 'res-lead' ||
       baseRole === 'lead-planner' ||

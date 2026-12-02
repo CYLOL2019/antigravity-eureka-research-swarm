@@ -442,6 +442,7 @@ export function consumeBudget({
   apiUsd = 0,
   tokens = 0,
 } = {}) {
+  assertKickoffApproved(path.resolve(cwd), pluginSlug());
   const deltaRounds = requireNonNegativeFinite(rounds ?? 0, 'rounds');
   const deltaGpu = requireNonNegativeFinite(gpuHours ?? 0, 'gpuHours');
   const deltaWall = requireNonNegativeFinite(wallMinutes ?? 0, 'wallMinutes');
@@ -475,6 +476,7 @@ export function recordSmokeGate({
   artifact = '',
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
   const numRound = requireNonNegativeFinite(round, 'round');
   const normRoute = String(route || 'main').trim();
   if (!normRoute || FORBIDDEN_OBJECT_KEYS.has(normRoute)) {
@@ -482,9 +484,9 @@ export function recordSmokeGate({
   }
   const budget = readBudgetOrThrow(resolvedCwd);
   const boolPassed =
-    typeof passed === 'boolean'
-      ? passed
-      : ['true', '1', 'yes', 'passed'].includes(String(passed).trim().toLowerCase());
+    typeof passed === 'string' && passed.trim().toLowerCase() === 'passed'
+      ? true
+      : parseStrictBoolean(passed, 'passed', false);
 
   const rawArtifact = String(artifact || '').trim();
   let safeArtifactRel = '';
@@ -563,6 +565,7 @@ export function recordCacheSuccess({
   round = 1,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
   const fp = String(fingerprint || '').trim();
   if (!fp) throw makeError('MISSING_FINGERPRINT', 'fingerprint is required for cache record-success.');
   if (FORBIDDEN_OBJECT_KEYS.has(fp)) {
@@ -602,6 +605,7 @@ export function recordCacheFailure({
   maxRetries = 2,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
   const fp = String(fingerprint || '').trim();
   if (!fp) throw makeError('MISSING_FINGERPRINT', 'fingerprint is required for cache record-failure.');
   if (FORBIDDEN_OBJECT_KEYS.has(fp)) {
@@ -1058,6 +1062,9 @@ export function appendLedgerEntry({
   externalBlocker = false,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
+  externalBlocker = parseStrictBoolean(externalBlocker, 'external-blocker', false);
+  smokePassed = parseStrictBoolean(smokePassed, 'smoke-passed', true);
   const id = String(entryId || '').trim();
   if (!id) throw makeError('MISSING_ENTRY_ID', 'entryId (--id) is required when appending to ledger.jsonl.');
   if (FORBIDDEN_OBJECT_KEYS.has(id)) {
@@ -2787,8 +2794,15 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
     }
   });
 
-  // 6. v1.3 Sealed-Round Cleanroom Checks (`UNPRUNED_BRANCH_DIR`, `UNPRUNED_HEAVY_ARTIFACT`, `OVERSIZED_OR_BINARY_RAW_FILE`)
-  violations.push(...checkRoundCleanroomViolations(resolvedCwd));
+  // 6. v1.3/v1.4 Sealed-Round Cleanroom & Unfair-Gain Checks (`UNPRUNED_BRANCH_DIR`, `UNPRUNED_HEAVY_ARTIFACT`, `OVERSIZED_OR_BINARY_RAW_FILE`, `UNFAIR_GAIN_REJECTED`)
+  const seenViolationKeys = new Set(violations.map((v) => `${v.rule}::${v.path || v.file || ''}`));
+  for (const cv of checkRoundCleanroomViolations(resolvedCwd)) {
+    const vk = `${cv.rule}::${cv.path || cv.file || ''}`;
+    if (!seenViolationKeys.has(vk)) {
+      seenViolationKeys.add(vk);
+      violations.push(cv);
+    }
+  }
 
   return {
     ok: violations.length === 0,
@@ -3519,6 +3533,12 @@ export function memoryRecordRound({
     } catch {
       diskMetricsParseFailed = true;
     }
+    if (diskMetricsParseFailed) {
+      throw makeError(
+        'CORRUPT_RAW_METRICS',
+        `On-disk raw metrics "${rawMetricsAbs}" contains invalid JSON or non-object root.`
+      );
+    }
   }
 
   if (hasForbiddenEnvelopeFlag(diskMetrics)) {
@@ -3536,42 +3556,21 @@ export function memoryRecordRound({
   }
 
   // v1.4 Objective Skepticism on Positive Claims: reject unfair SOTA gain (`fairnessAuditFailed` / `uncontrolledComputeInflation`)
-  let rawBranchesSummaryUnfair = false;
-  const rawBranchesSumAbs = path.join(resolvedCwd, 'work', 'experiments', topicId, roundId, 'raw', 'branches-summary.json');
-  const rawBranchesSumSt = safeLstat(rawBranchesSumAbs);
-  if (rawBranchesSumSt && !rawBranchesSumSt.isSymbolicLink() && rawBranchesSumSt.isFile()) {
-    try {
-      const bsObj = JSON.parse(fs.readFileSync(rawBranchesSumAbs, 'utf8'));
-      if (isPlainObject(bsObj)) {
-        if (hasUnfairGainFlag(bsObj)) rawBranchesSummaryUnfair = true;
-        if (Array.isArray(bsObj.branches)) {
-          const effWin = normWinner && normWinner !== 'none' ? normWinner : String(bsObj.winner || '').trim().toLowerCase();
-          for (const bItem of bsObj.branches) {
-            if (!isPlainObject(bItem)) continue;
-            const bId = String(bItem.branchId ?? bItem.branch ?? '').trim().toLowerCase();
-            if (
-              (effWin && effWin !== 'none' ? bId === effWin : bsObj.branches.length === 1) &&
-              (hasUnfairGainFlag(bItem) || hasUnfairGainFlag(bItem.metrics))
-            ) {
-              rawBranchesSummaryUnfair = true;
-            }
-          }
-        }
-      }
-    } catch {
-      /* syntax already checked in harvestRoundBranchesSnapshot */
-    }
-  }
+  // and reject claiming `--beat-sota true` when `--winner none` is passed.
   const unfairGainDetected =
     hasUnfairGainFlag(parsedMetrics) ||
     hasUnfairGainFlag(diskMetrics) ||
+    Boolean(harvested.priorTopUnfairGain) ||
+    Boolean(winRecord?.unfairGain) ||
     hasUnfairGainFlag(winRecord) ||
     hasUnfairGainFlag(winRecord?.metrics) ||
-    rawBranchesSummaryUnfair;
-  if (boolBeatSota && unfairGainDetected) {
+    (normWinner === 'none' && branchDiskMetrics.some((bm) => hasUnfairGainFlag(bm)));
+  if (boolBeatSota && (unfairGainDetected || normWinner === 'none')) {
     throw makeError(
       'UNFAIR_GAIN_REJECTED',
-      `Round ${topicId}/${roundId} claims --beat-sota true, but metrics report fairnessAuditFailed or uncontrolledComputeInflation; unfair SOTA gains cannot be crowned champion.`
+      normWinner === 'none' && !unfairGainDetected
+        ? `Round ${topicId}/${roundId} cannot claim --beat-sota true when --winner is "none".`
+        : `Round ${topicId}/${roundId} claims --beat-sota true, but metrics report fairnessAuditFailed or uncontrolledComputeInflation; unfair SOTA gains cannot be crowned champion.`
     );
   }
 
@@ -4294,6 +4293,7 @@ export function memoryConcludeTopic({
   earlyReason = 'NONE',
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
   const { project, portfolio, projPath, portPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
   const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
   const bbPath = blackboardFilePath(resolvedCwd, topicId);
@@ -5371,6 +5371,50 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'reopen-kickoff',
 ]);
 
+const KNOWN_POSITIONAL_CMDS = new Set([
+  'init',
+  'project-init',
+  'kickoff',
+  'layout-check',
+  'evolution',
+  'memory',
+  'novelty-check',
+  'doc',
+  'budget',
+  'smoke-gate',
+  'schedule-approve',
+  'slot-release',
+  'queue-status',
+  'ledger',
+  'cache',
+]);
+
+const KNOWN_POSITIONAL_SUBS = new Set([
+  'status',
+  'approve',
+  'propose',
+  'freeze-matrix',
+  'challenge',
+  'audit-challenge',
+  'init',
+  'add-topic',
+  'lock-baselines',
+  'record-round',
+  'conclude-topic',
+  'query',
+  'replay',
+  'export-lineage',
+  'check-novelty',
+  'check',
+  'consume',
+  'append',
+  'summary',
+  'fingerprint',
+  'lookup',
+  'record-success',
+  'record-failure',
+]);
+
 function parseCliPositionalsAndFlags(argv) {
   const positionals = [];
   const flagTokens = [];
@@ -5385,10 +5429,18 @@ function parseCliPositionalsAndFlags(argv) {
       const key = tok.slice(2);
       const next = argv[i + 1];
       flagTokens.push(tok);
+      const isUpcomingPositional =
+        next !== undefined &&
+        ((positionals.length === 0 && KNOWN_POSITIONAL_CMDS.has(next)) ||
+          (positionals.length === 1 && KNOWN_POSITIONAL_SUBS.has(next)) ||
+          (positionals.length === 2 &&
+            positionals[0] === 'memory' &&
+            positionals[1] === 'query' &&
+            VALID_MEMORY_QUERIES.has(next.toLowerCase())));
       if (
         next !== undefined &&
         !next.startsWith('--') &&
-        (!KNOWN_CLI_BOOLEAN_FLAGS.has(key) || next === 'true' || next === 'false')
+        (!KNOWN_CLI_BOOLEAN_FLAGS.has(key) || /^(?:true|false|1|0|yes|no)$/i.test(next) || !isUpcomingPositional)
       ) {
         flagTokens.push(next);
         i++;
@@ -5404,10 +5456,11 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve
 if (isMain) {
   const { positionals, flags } = parseCliPositionalsAndFlags(process.argv.slice(2));
   const [cmd, sub, arg3] = positionals;
-  const asJson = Boolean(flags.json);
+  let asJson = flags.json === true || /^(?:true|1|yes)$/i.test(String(flags.json ?? ''));
   const cwd = flags.cwd ? String(flags.cwd) : process.cwd();
 
   try {
+    asJson = parseStrictBoolean(flags.json, 'json', false);
     if (cmd === 'init') {
       const res = initResearchWorkspace({
         cwd,
@@ -5421,7 +5474,7 @@ if (isMain) {
         maxActiveSlots: flags['max-active-slots'] ?? 2,
         minSignificantDelta: flags['min-delta'] ?? 0.005,
         diminishingReturnsLimit: flags['diminishing-limit'] ?? 3,
-        overwrite: Boolean(flags.force),
+        overwrite: parseStrictBoolean(flags.force, 'force', false),
       });
       console.log(asJson ? JSON.stringify(res, null, 2) : `LEDGER_INIT: ${res.budgetPath}`);
     } else if (cmd === 'project-init') {
@@ -5449,7 +5502,7 @@ if (isMain) {
         requireKickoff: flags['require-kickoff'],
         kickoffGate: flags['kickoff-gate'] || '',
         autoApproveKickoff: flags['auto-approve-kickoff'],
-        force: Boolean(flags.force),
+        force: parseStrictBoolean(flags.force, 'force', false),
       });
       console.log(
         asJson
@@ -5474,7 +5527,7 @@ if (isMain) {
           : `KICKOFF_APPROVED: brief=${res.briefPath} tacticsLocked=${res.tacticsLocked} ledger=${res.ledgerEntryId}`
       );
     } else if (cmd === 'layout-check') {
-      const res = checkWorkspaceLayout({ cwd, strict: Boolean(flags.strict) });
+      const res = checkWorkspaceLayout({ cwd, strict: parseStrictBoolean(flags.strict, 'strict', false) });
       if (asJson) {
         console.log(JSON.stringify(res, null, 2));
       } else if (res.ok) {
@@ -5600,7 +5653,7 @@ if (isMain) {
         metrics: flags.metrics || '{}',
         summary: flags.summary || '',
         deadEnd: flags['dead-end'] || '',
-        strict: Boolean(flags.strict),
+        strict: parseStrictBoolean(flags.strict, 'strict', false),
         roundMode: flags['round-mode'] || flags.mode,
         contributionType: flags['contribution-type'],
         winner: flags.winner ?? flags['selected-branch'],
@@ -5642,7 +5695,7 @@ if (isMain) {
         mode: qMode,
         type: flags.type || '',
         topic: flags.topic || '',
-        allTopics: Boolean(flags['all-topics']),
+        allTopics: parseStrictBoolean(flags['all-topics'], 'all-topics', false),
         contributionType: flags['contribution-type'] || '',
       });
       if (asJson) {
@@ -5710,13 +5763,17 @@ if (isMain) {
           : `DOC_INIT: created=${res.createdFiles.length} existing=${res.existingFiles.length}`
       );
     } else if (cmd === 'doc' && sub === 'check') {
+      const boolPaperKit = parseStrictBoolean(flags['paper-kit'], 'paper-kit', false);
+      const boolDataProfile = parseStrictBoolean(flags['data-profile'], 'data-profile', false);
+      const explicitDeliverables =
+        flags.deliverables !== undefined ? parseStrictBoolean(flags.deliverables, 'deliverables', true) : undefined;
       const res = checkHumanDocs({
         cwd,
         topic: flags.topic || '',
-        requireTopicDoc: !flags['paper-kit'] && !flags.deliverables && !flags['data-profile'],
-        checkDeliverables: flags.deliverables !== false,
-        requirePaperKit: Boolean(flags['paper-kit']),
-        requireDataProfile: Boolean(flags['data-profile']),
+        requireTopicDoc: !boolPaperKit && !Boolean(explicitDeliverables) && !boolDataProfile,
+        checkDeliverables: explicitDeliverables !== false,
+        requirePaperKit: boolPaperKit,
+        requireDataProfile: boolDataProfile,
       });
       if (asJson) {
         console.log(JSON.stringify(res, null, 2));
@@ -5775,7 +5832,7 @@ if (isMain) {
         cwd,
         round: flags.round ?? 1,
         route: flags.route || 'main',
-        promoteNext: Boolean(flags['promote-next']),
+        promoteNext: parseStrictBoolean(flags['promote-next'], 'promote-next', false),
       });
       console.log(
         asJson
@@ -5816,7 +5873,7 @@ if (isMain) {
         evolveDecision: flags.decision || 'KEEP',
         debugDepth: flags['debug-depth'],
         evidencePaths: flags.evidence || '',
-        externalBlocker: Boolean(flags['external-blocker']),
+        externalBlocker: parseStrictBoolean(flags['external-blocker'], 'external-blocker', false),
       });
       console.log(asJson ? JSON.stringify(res, null, 2) : `LEDGER_APPENDED: ${res.entry.entryId} (${res.entry.evolveDecision})`);
     } else if (cmd === 'ledger' && sub === 'summary') {

@@ -1366,6 +1366,8 @@ export function runGarbageCollection({
   mockHardware,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
+  dryRun = parseOptionalBoolean(dryRun, 'dry-run', false);
   const numMaxTier = Math.floor(requireFiniteNonNegative(maxTier, 'maxTier'));
   if (numMaxTier < 1 || numMaxTier > 3) {
     throw makeError('INVALID_MAX_TIER', `--max-tier must be 1, 2, or 3 (got "${maxTier}").`);
@@ -2072,6 +2074,7 @@ export function registerManagedPid({
   ports = [],
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
   const numPid = Math.floor(requireFiniteNonNegative(pid, 'pid'));
   if (numPid <= 1) {
     throw makeError('INVALID_PID', `Invalid PID "${pid}".`);
@@ -2471,6 +2474,10 @@ export function runCleanupSweep({
   mockHardware,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
+  allSessions = parseOptionalBoolean(allSessions, 'all-sessions', false);
+  keepTopicChampion = parseOptionalBoolean(keepTopicChampion, 'keep-topic-champion', false);
+  dryRun = parseOptionalBoolean(dryRun, 'dry-run', false);
   const normScope = String(scope || '').trim().toLowerCase();
   if (!VALID_CLEANUP_SCOPES.has(normScope)) {
     throw makeError('INVALID_CLEANUP_SCOPE', `--scope must be "topic" or "final" (got "${scope}").`);
@@ -2918,6 +2925,18 @@ export async function runManagedProcess({
   };
 }
 
+const KNOWN_STEWARD_CMDS = new Set([
+  'probe',
+  'recommend-branches',
+  'allocate',
+  'run-managed',
+  'register-pid',
+  'release',
+  'gc',
+  'prune-round',
+  'cleanup-sweep',
+]);
+
 const KNOWN_BOOL_FLAGS = new Set([
   'json',
   'dry-run',
@@ -2948,10 +2967,11 @@ function parseCliArgs(argv) {
       const key = tok.slice(2);
       const next = headArgv[i + 1];
       flagTokens.push(tok);
+      const isUpcomingCmd = positionals.length === 0 && next !== undefined && KNOWN_STEWARD_CMDS.has(next);
       if (
         next !== undefined &&
         !next.startsWith('--') &&
-        (!KNOWN_BOOL_FLAGS.has(key) || next === 'true' || next === 'false')
+        (!KNOWN_BOOL_FLAGS.has(key) || /^(?:true|false|1|0|yes|no)$/i.test(next) || !isUpcomingCmd)
       ) {
         flagTokens.push(next);
         i++;
@@ -2967,11 +2987,12 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve
 if (isMain) {
   const { positionals, flags, tailCommand } = parseCliArgs(process.argv.slice(2));
   const [cmd] = positionals;
-  const asJson = Boolean(flags.json);
+  let asJson = flags.json === true || /^(?:true|1|yes)$/i.test(String(flags.json ?? ''));
   const cwd = flags.cwd ? String(flags.cwd) : process.cwd();
 
   (async () => {
     try {
+      asJson = parseOptionalBoolean(flags.json, 'json', false);
       if (cmd === 'probe') {
         const res = probeHardware({
           cwd,
@@ -3047,7 +3068,7 @@ if (isMain) {
           round: flags.round ?? 1,
           winner: flags.winner ?? flags['selected-branch'] ?? '',
           complementary: flags.complementary ?? '',
-          dryRun: Boolean(flags['dry-run']),
+          dryRun: parseOptionalBoolean(flags['dry-run'], 'dry-run', false),
         });
         if (asJson) {
           console.log(JSON.stringify(res, null, 2));
@@ -3109,7 +3130,7 @@ if (isMain) {
           targetFreeGb: flags['target-free-gb'],
           maxTier: flags['max-tier'] ?? 3,
           topic: flags.topic || '',
-          dryRun: Boolean(flags['dry-run']),
+          dryRun: parseOptionalBoolean(flags['dry-run'], 'dry-run', false),
         });
         console.log(
           asJson
@@ -3122,9 +3143,9 @@ if (isMain) {
           scope: flags.scope || 'final',
           topic: flags.topic || '',
           session: flags.session || '',
-          allSessions: Boolean(flags['all-sessions']),
-          keepTopicChampion: Boolean(flags['keep-topic-champion']),
-          dryRun: Boolean(flags['dry-run']),
+          allSessions: parseOptionalBoolean(flags['all-sessions'], 'all-sessions', false),
+          keepTopicChampion: parseOptionalBoolean(flags['keep-topic-champion'], 'keep-topic-champion', false),
+          dryRun: parseOptionalBoolean(flags['dry-run'], 'dry-run', false),
         });
         console.log(
           asJson

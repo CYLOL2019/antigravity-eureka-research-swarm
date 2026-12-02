@@ -283,7 +283,7 @@ function gcdBigInt(a, b) {
 export function hasUnfairGainFlag(obj) {
   if (!isPlainObject(obj)) return false;
   const isTruthyFlag = (v) =>
-    v === true || (typeof v === 'string' && ['true', '1', 'yes'].includes(v.trim().toLowerCase()));
+    v === true || v === 1 || (typeof v === 'string' && ['true', '1', 'yes'].includes(v.trim().toLowerCase()));
   if (
     isTruthyFlag(obj.fairnessAuditFailed) ||
     isTruthyFlag(obj.fairness_audit_failed) ||
@@ -296,6 +296,13 @@ export function hasUnfairGainFlag(obj) {
     return true;
   }
   return false;
+}
+
+export function hasExplicitBeatSotaClaim(obj) {
+  if (!isPlainObject(obj)) return false;
+  const isTruthyFlag = (v) =>
+    v === true || v === 1 || (typeof v === 'string' && ['true', '1', 'yes'].includes(v.trim().toLowerCase()));
+  return isTruthyFlag(obj.beatSota) || isTruthyFlag(obj.beat_sota);
 }
 
 export function isKickoffApprovalPending(project) {
@@ -1083,6 +1090,7 @@ export function harvestRoundBranchesSnapshot({
   const priorByBranch = new Map();
   let priorWinner = '';
   let priorComplementary = [];
+  let priorTopUnfairGain = false;
   const priorStat = safeLstat(priorSummaryAbs);
   if (priorStat) {
     if (priorStat.isSymbolicLink() || !priorStat.isFile()) {
@@ -1106,6 +1114,7 @@ export function harvestRoundBranchesSnapshot({
         `"${priorSummaryAbs}" contains forbidden post-hoc per-sample oracle envelope marker.`
       );
     }
+    priorTopUnfairGain = hasUnfairGainFlag(parsedSummary);
     if (typeof parsedSummary.winner === 'string') {
       const pw = parsedSummary.winner.trim().toLowerCase();
       if (pw === 'none' || /^b[1-9]\d*$/i.test(pw)) priorWinner = pw;
@@ -1159,16 +1168,30 @@ export function harvestRoundBranchesSnapshot({
       }
     }
 
+    const priorHadUnfair = Boolean(prior && (prior.unfairGain === true || hasUnfairGainFlag(prior) || hasUnfairGainFlag(prior.metrics)));
     let metrics = isPlainObject(prior?.metrics) ? sanitizeObj(prior.metrics) : null;
+    if (priorHadUnfair && metrics && !hasUnfairGainFlag(metrics)) {
+      metrics = { ...metrics, fairnessAuditFailed: true };
+    }
     const metAbs = path.join(rawRoundDir, bId, 'metrics.json');
     const metSt = safeLstat(metAbs);
-    if (metSt && !metSt.isSymbolicLink() && metSt.isFile()) {
-      try {
-        const mt = JSON.parse(fs.readFileSync(metAbs, 'utf8'));
-        if (isPlainObject(mt)) metrics = sanitizeObj(mt);
-      } catch {
-        /* ignore */
+    if (metSt) {
+      if (metSt.isSymbolicLink() || !metSt.isFile()) {
+        throw makeError('CORRUPT_RAW_METRICS', `Branch raw metrics "${metAbs}" cannot be a symbolic link or non-file.`);
       }
+      let mt;
+      try {
+        mt = JSON.parse(fs.readFileSync(metAbs, 'utf8'));
+      } catch (err) {
+        throw makeError(
+          'CORRUPT_RAW_METRICS',
+          `Invalid JSON in branch raw metrics "${metAbs}": ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+      if (!isPlainObject(mt)) {
+        throw makeError('CORRUPT_RAW_METRICS', `Branch raw metrics "${metAbs}" root must be a JSON object.`);
+      }
+      metrics = sanitizeObj(mt);
     }
 
     const primaryScore =
@@ -1211,12 +1234,13 @@ export function harvestRoundBranchesSnapshot({
       counterfactual: String(proposal?.counterfactual || '').slice(0, 600),
       primaryMetric: primaryScore,
       metrics: metrics || null,
+      unfairGain: Boolean(priorTopUnfairGain || priorHadUnfair || hasUnfairGainFlag(metrics)),
       disposition,
       reason: dispositionReason,
     });
   }
 
-  return { sortedBranches, branchRecords, priorWinner, priorComplementary };
+  return { sortedBranches, branchRecords, priorWinner, priorComplementary, priorTopUnfairGain };
 }
 
 export function pruneRoundCore({
@@ -1230,6 +1254,7 @@ export function pruneRoundCore({
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
+  dryRun = parseStrictBoolFlag(dryRun, 'dry-run', false);
 
   const projState = assertKickoffApproved(resolvedCwd, slug);
   const project = projState.project;
@@ -1366,14 +1391,25 @@ export function pruneRoundCore({
     }
   }
   const existingTopMetricsAbs = path.join(rawRoundDir, 'metrics.json');
-  if (fs.existsSync(existingTopMetricsAbs)) {
+  const topMetSt = safeLstat(existingTopMetricsAbs);
+  if (topMetSt) {
+    if (topMetSt.isSymbolicLink() || !topMetSt.isFile()) {
+      throw makeError('CORRUPT_RAW_METRICS', `On-disk "${existingTopMetricsAbs}" cannot be a symbolic link or non-file.`);
+    }
+    let topParsed;
     try {
-      const topParsed = JSON.parse(fs.readFileSync(existingTopMetricsAbs, 'utf8'));
-      if (hasForbiddenEnvelopeFlag(topParsed)) {
-        throw makeError('POST_HOC_ENVELOPE_FORBIDDEN', `On-disk "${topicId}/${roundId}/raw/metrics.json" contains forbidden post-hoc per-sample envelope.`);
-      }
+      topParsed = JSON.parse(fs.readFileSync(existingTopMetricsAbs, 'utf8'));
     } catch (err) {
-      if (err && err.code === 'POST_HOC_ENVELOPE_FORBIDDEN') throw err;
+      throw makeError(
+        'CORRUPT_RAW_METRICS',
+        `Invalid JSON in "${existingTopMetricsAbs}": ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    if (!isPlainObject(topParsed)) {
+      throw makeError('CORRUPT_RAW_METRICS', `On-disk "${existingTopMetricsAbs}" root must be a JSON object.`);
+    }
+    if (hasForbiddenEnvelopeFlag(topParsed)) {
+      throw makeError('POST_HOC_ENVELOPE_FORBIDDEN', `On-disk "${topicId}/${roundId}/raw/metrics.json" contains forbidden post-hoc per-sample envelope.`);
     }
   }
 
@@ -1412,7 +1448,7 @@ export function pruneRoundCore({
                 ...(b.primaryMetric !== null ? { primary: b.primaryMetric } : {}),
                 ...(b.metrics?.n_test !== undefined ? { n_test: b.metrics.n_test } : {}),
                 ...(b.metrics?.test_ids_sha256 !== undefined ? { test_ids_sha256: b.metrics.test_ids_sha256 } : {}),
-                ...(hasUnfairGainFlag(b.metrics) ? { fairnessAuditFailed: true } : {}),
+                ...(b.unfairGain === true || hasUnfairGainFlag(b) || hasUnfairGainFlag(b.metrics) ? { fairnessAuditFailed: true } : {}),
               }
             : null,
       })),
@@ -2591,15 +2627,59 @@ export function checkRoundCleanroomViolations(resolvedCwd) {
   const slug = pluginSlug();
   const violations = [];
 
-  // 1. Check all `work/experiments/<T>/<rXX>/raw/**` for binary weights or >512KB files (applies to both active & sealed rounds)
+  // Preload SOTA-claiming / champion rounds per topic so `layout-check` & `stop-gate` catch post-record unfair raw metrics
+  const sotaRoundsByTopic = new Map();
+  const memTopicsDirPre = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics');
+  const memPreStat = safeLstat(memTopicsDirPre);
+  if (memPreStat && !memPreStat.isSymbolicLink() && memPreStat.isDirectory()) {
+    for (const tDir of fs.readdirSync(memTopicsDirPre, { withFileTypes: true })) {
+      if (tDir.isSymbolicLink() || !tDir.isDirectory()) continue;
+      const tId = tDir.name;
+      const rMap = new Map();
+      const rJsonl = path.join(memTopicsDirPre, tId, 'rounds.jsonl');
+      if (fs.existsSync(rJsonl)) {
+        try {
+          for (const rRec of readJsonLinesSafe(rJsonl, 'CORRUPT_ROUNDS_JSONL')) {
+            if (rRec.beatSota === true && typeof rRec.roundId === 'string') {
+              rMap.set(rRec.roundId.toLowerCase(), String(rRec.selectedBranch || '').trim().toLowerCase());
+            }
+          }
+        } catch {
+          /* handled in round loop below */
+        }
+      }
+      const bbAbs = path.join(memTopicsDirPre, tId, 'blackboard.json');
+      if (fs.existsSync(bbAbs)) {
+        try {
+          const bbObj = JSON.parse(fs.readFileSync(bbAbs, 'utf8'));
+          const champ = bbObj?.champion;
+          if (isPlainObject(champ) && typeof champ.roundId === 'string' && champ.roundId) {
+            const key = champ.roundId.toLowerCase();
+            if (!rMap.has(key)) {
+              rMap.set(key, String(champ.selectedBranch || '').trim().toLowerCase());
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      if (rMap.size > 0) sotaRoundsByTopic.set(tId, rMap);
+    }
+  }
+
+  // 1. Check all `work/experiments/<T>/<rXX>/raw/**` for binary weights, >512KB files, envelope flags, and unfair SOTA gains
   const expRoot = path.join(resolvedCwd, 'work', 'experiments');
   const expStat = safeLstat(expRoot);
   if (expStat && !expStat.isSymbolicLink() && expStat.isDirectory()) {
     for (const tEntry of fs.readdirSync(expRoot, { withFileTypes: true })) {
       if (tEntry.isSymbolicLink() || !tEntry.isDirectory() || tEntry.name === 'baselines') continue;
       const tExpDir = path.join(expRoot, tEntry.name);
+      const topicSotaMap = sotaRoundsByTopic.get(tEntry.name) || null;
       for (const rEntry of fs.readdirSync(tExpDir, { withFileTypes: true })) {
         if (rEntry.isSymbolicLink() || !rEntry.isDirectory() || !/^r\d{2,}$/i.test(rEntry.name)) continue;
+        const roundKeyLower = rEntry.name.toLowerCase();
+        const isSotaRound = Boolean(topicSotaMap && topicSotaMap.has(roundKeyLower));
+        const recordedWinBranch = isSotaRound ? topicSotaMap.get(roundKeyLower) || '' : '';
         const rawDir = path.join(tExpDir, rEntry.name, 'raw');
         const rawStat = safeLstat(rawDir);
         if (!rawStat || rawStat.isSymbolicLink() || !rawStat.isDirectory()) continue;
@@ -2628,6 +2708,46 @@ export function checkRoundCleanroomViolations(resolvedCwd) {
                       path: rel,
                       detail: `"${rel}" contains forbidden post-hoc per-sample oracle envelope marker.`,
                     });
+                  }
+                  if (item.name === 'branches-summary.json' && isPlainObject(parsedRaw)) {
+                    const effWin = recordedWinBranch || String(parsedRaw.winner || '').trim().toLowerCase();
+                    let bsUnfair = (isSotaRound || hasExplicitBeatSotaClaim(parsedRaw)) && hasUnfairGainFlag(parsedRaw);
+                    if (!bsUnfair && Array.isArray(parsedRaw.branches)) {
+                      for (const b of parsedRaw.branches) {
+                        if (!isPlainObject(b)) continue;
+                        const bId = String(b.branchId ?? b.branch ?? '').trim().toLowerCase();
+                        const bUnfair = b.unfairGain === true || hasUnfairGainFlag(b) || hasUnfairGainFlag(b.metrics);
+                        if (!bUnfair) continue;
+                        const bClaimsSota =
+                          hasExplicitBeatSotaClaim(b) ||
+                          hasExplicitBeatSotaClaim(b.metrics) ||
+                          (isSotaRound && (effWin && effWin !== 'none' ? bId === effWin : parsedRaw.branches.length === 1));
+                        if (bClaimsSota) {
+                          bsUnfair = true;
+                          break;
+                        }
+                      }
+                    }
+                    if (bsUnfair) {
+                      violations.push({
+                        rule: 'UNFAIR_GAIN_REJECTED',
+                        path: rel,
+                        detail: `"${rel}" claims SOTA/champion status while carrying fairnessAuditFailed or uncontrolledComputeInflation.`,
+                      });
+                    }
+                  } else if (isPlainObject(parsedRaw) && hasUnfairGainFlag(parsedRaw)) {
+                    const relSub = rel.slice(`work/experiments/${tEntry.name}/${rEntry.name}/raw/`.length);
+                    const isTopMetrics = relSub.toLowerCase() === 'metrics.json';
+                    const isWinBranchMetrics =
+                      Boolean(recordedWinBranch && recordedWinBranch !== 'none') &&
+                      relSub.toLowerCase() === `${recordedWinBranch}/metrics.json`;
+                    if (hasExplicitBeatSotaClaim(parsedRaw) || (isSotaRound && (isTopMetrics || isWinBranchMetrics))) {
+                      violations.push({
+                        rule: 'UNFAIR_GAIN_REJECTED',
+                        path: rel,
+                        detail: `"${rel}" claims beatSota/champion status while reporting fairnessAuditFailed or uncontrolledComputeInflation.`,
+                      });
+                    }
                   }
                 } catch {
                   /* JSON syntax checked in checkWorkspaceLayout */
@@ -2927,11 +3047,77 @@ function verifyWorkspaceSubdirRegularFile(resolvedCwd, realCwd, rawRef, required
     throw makeError(missingErrCode, `Required evidence/review file "${lexRelPosix}" does not exist or is empty.`);
   }
   const buf = fs.readFileSync(lexAbs);
-  if (buf.length === 0 || (!isBinaryContentBuffer(buf) && buf.toString('utf8').trim().length === 0)) {
-    throw makeError(missingErrCode, `Required evidence/review file "${lexRelPosix}" cannot be empty or whitespace-only.`);
+  if (buf.length === 0 || isBinaryContentBuffer(buf) || buf.toString('utf8').trim().length === 0) {
+    throw makeError(missingErrCode, `Required evidence/review file "${lexRelPosix}" cannot be empty, whitespace-only, or binary.`);
   }
 
   return lexRelPosix;
+}
+
+function escapeLiteralRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function verifyEarlyStopReviewReport(resolvedCwd, realCwd, rawRef, topicId, errCode) {
+  const relPosix = verifyWorkspaceSubdirRegularFile(resolvedCwd, realCwd, rawRef, 'work/reviews', errCode);
+  const absPath = path.resolve(resolvedCwd, relPosix);
+  const buf = fs.readFileSync(absPath);
+  if (isBinaryContentBuffer(buf)) {
+    throw makeError(errCode, `Reviewer report "${relPosix}" must be a plain-text UTF-8 Markdown review file, not binary.`);
+  }
+  const text = buf.toString('utf8');
+  if (
+    /\b(?:RES_REVIEW_)?VERDICT:\s*(?:REVISE|REWORK_IMPL|NEEDS_MORE_EVIDENCE|DOWNGRADE_CLAIM)\b/i.test(text) ||
+    /\bSLOPPY_IMPL_REJECT\b/i.test(text)
+  ) {
+    throw makeError(
+      errCode,
+      `Reviewer report "${relPosix}" contains a rejection verdict (REVISE/REWORK_IMPL/SLOPPY_IMPL_REJECT) and cannot authorize early stop.`
+    );
+  }
+  if (!/\b(?:RES_REVIEW_)?VERDICT:\s*PASS\b/i.test(text) && !/\bVERIFIED_DEAD_END\b/i.test(text)) {
+    throw makeError(
+      errCode,
+      `Reviewer report "${relPosix}" must contain an explicit positive confirmation ("VERDICT: PASS" or "VERIFIED_DEAD_END").`
+    );
+  }
+
+  // Anti-cross-topic spoofing: reject review reports explicitly scoped to a different topic (e.g. T1 report used for T2)
+  const normTopic = String(topicId || '').trim().toLowerCase();
+  if (normTopic) {
+    const baseName = path.posix.basename(relPosix);
+    const fileTopicTokens = [...baseName.matchAll(/(?:^|[_-])(t[1-9]\d*)(?=$|[._-])/gi)].map((m) => m[1].toLowerCase());
+    if (fileTopicTokens.length > 0 && !fileTopicTokens.includes(normTopic)) {
+      throw makeError(
+        errCode,
+        `Reviewer report "${relPosix}" is scoped to topic "${fileTopicTokens[0].toUpperCase()}", which does not match target topic "${topicId}".`
+      );
+    }
+
+    const explicitHeaderMatches = [
+      ...text.matchAll(/(?:^|\n)\s*(?:[-*#>]+\s*)?(?:\*\*|__)?(?:topic|topicId|课题|子课题)(?:\*\*|__)?\s*[:：=]\s*`?([A-Za-z0-9][A-Za-z0-9_-]{0,31})`?/gi),
+    ].map((m) => m[1].toLowerCase());
+    if (explicitHeaderMatches.length > 0 && !explicitHeaderMatches.includes(normTopic)) {
+      throw makeError(
+        errCode,
+        `Reviewer report "${relPosix}" declares Topic "${explicitHeaderMatches[0]}", which does not match target topic "${topicId}".`
+      );
+    }
+
+    const strippedEpistemicRules = text.replace(/\b(?:E[1-3]|R[1-3]|Q[1-2])\s*(?:\/|\.\.|~|-)\s*(?:[A-Z]\d+\s*(?:\/|\.\.|~|-)\s*)*T[12]\b/gi, ' ');
+    const bodyNumericTopics = [...new Set([...strippedEpistemicRules.matchAll(/\b(t[1-9]\d*)\b/gi)].map((m) => m[1].toLowerCase()))];
+    const mentionsCurrentTopic = new RegExp(`(?:^|[^A-Za-z0-9_-])${escapeLiteralRegExp(topicId)}(?=$|[^A-Za-z0-9_-])`, 'i').test(
+      strippedEpistemicRules
+    );
+    if (bodyNumericTopics.length > 0 && !mentionsCurrentTopic) {
+      throw makeError(
+        errCode,
+        `Reviewer report "${relPosix}" references topic "${bodyNumericTopics[0].toUpperCase()}" without confirming target topic "${topicId}".`
+      );
+    }
+  }
+
+  return relPosix;
 }
 
 export function kickoffStatus({ cwd = process.cwd() } = {}) {
@@ -3129,10 +3315,7 @@ export function evolutionChallenge({
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
-  const projState = readProjectConfig(resolvedCwd, slug);
-  if (projState.exists && projState.corrupt) {
-    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
-  }
+  const projState = assertKickoffApproved(resolvedCwd, slug);
   const project = projState.project;
   const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
 
@@ -3155,6 +3338,7 @@ export function evolutionChallenge({
   if (!isPlainObject(bb)) {
     throw makeError('CORRUPT_BLACKBOARD_JSON', `blackboard.json ("${bbPath}") must be a JSON object.`);
   }
+  bb = sanitizeObj(bb);
 
   const maxRounds = Number(bb.roundsPerTopic || project?.roundsPerTopic || 99);
   const roundInfo = normalizeChallengeRound(round, maxRounds, bb.completedRounds);
@@ -3189,10 +3373,8 @@ export function evolutionChallenge({
     throw makeError('MISSING_PROPOSED_ACTION', 'A non-empty --proposed-action is required for evolution challenge.');
   }
 
-  const isSanityTrue =
-    sanityChecked === true ||
-    (typeof sanityChecked === 'string' && sanityChecked.trim().toLowerCase() === 'true');
-  if (!isSanityTrue) {
+  const boolSanity = parseStrictBoolFlag(sanityChecked, 'sanity-checked', false);
+  if (!boolSanity) {
     throw makeError(
       'SANITY_CHECK_REQUIRED',
       '--sanity-checked must be explicitly true (confirming low-level implementation bugs, normalization, learning rate, and toy-sample checks have been ruled out before challenging direction).'
@@ -3293,10 +3475,7 @@ export function evolutionAuditChallenge({
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
-  const projState = readProjectConfig(resolvedCwd, slug);
-  if (projState.exists && projState.corrupt) {
-    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
-  }
+  const projState = assertKickoffApproved(resolvedCwd, slug);
   const topicId = validateTopicIdStrict(topic || projState.project?.activeTopic || 'T1');
 
   assertTopicNotConcluded(resolvedCwd, slug, topicId);
@@ -3352,11 +3531,11 @@ export function evolutionAuditChallenge({
         'EARLY_STOP_SWITCH_TOPIC requires --q1-impl-clean true, --q2-fairness-checked true, and --q3-sunk-cost-checked true.'
       );
     }
-    verifiedReviewerRel = verifyWorkspaceSubdirRegularFile(
+    verifiedReviewerRel = verifyEarlyStopReviewReport(
       resolvedCwd,
       realCwd,
       reviewerRef,
-      'work/reviews',
+      topicId,
       'REVIEWER_CONFIRMATION_REQUIRED'
     );
     nextChallengeStatus = 'APPROVED_EARLY_STOP';
@@ -3493,20 +3672,31 @@ export function evolutionAuditChallenge({
 }
 
 export function assertVerifiedEarlyStop(resolvedCwd, topicId, bb) {
-  const realCwd = resolveDeepestRealPath(path.resolve(resolvedCwd));
-  const authorizedInBb =
+  const absCwd = path.resolve(resolvedCwd);
+  const realCwd = resolveDeepestRealPath(absCwd);
+  const expectedChallengeId =
     isPlainObject(bb) &&
-    (bb.earlyStopAuthorized === true || (isPlainObject(bb.earlyStopAuthorized) && bb.earlyStopAuthorized.authorized === true));
-  if (!authorizedInBb) {
+    bb.earlyStopAuthorized === true &&
+    isPlainObject(bb.earlyStopAudit) &&
+    typeof bb.earlyStopAudit.challengeId === 'string' &&
+    bb.earlyStopAudit.challengeId.trim().length > 0
+      ? bb.earlyStopAudit.challengeId.trim().toUpperCase()
+      : '';
+  if (!expectedChallengeId) {
     throw makeError(
       'UNAUDITED_EARLY_STOP',
       `Cannot conclude topic "${topicId}" early with VERIFIED_DEAD_END: no approved "evolution audit-challenge --verdict EARLY_STOP_SWITCH_TOPIC" authorization exists.`
     );
   }
-  const challenges = readTopicChallenges(resolvedCwd, topicId);
+  const challenges = readTopicChallenges(absCwd, topicId);
   const matchingAudit = challenges.find(
     (c) =>
+      String(c.topicId || '') === topicId &&
+      String(c.challengeId || '').trim().toUpperCase() === expectedChallengeId &&
       String(c.status || '').toUpperCase() === 'APPROVED_EARLY_STOP' &&
+      c.sanityChecked === true &&
+      Array.isArray(c.evidenceRefs) &&
+      c.evidenceRefs.length > 0 &&
       isPlainObject(c.audit) &&
       c.audit.verdict === 'EARLY_STOP_SWITCH_TOPIC' &&
       c.audit.q1ImplClean === true &&
@@ -3518,15 +3708,12 @@ export function assertVerifiedEarlyStop(resolvedCwd, topicId, bb) {
   if (!matchingAudit) {
     throw makeError(
       'UNAUDITED_EARLY_STOP',
-      `Cannot conclude topic "${topicId}" early with VERIFIED_DEAD_END: missing verified EARLY_STOP_SWITCH_TOPIC challenge record in challenges.jsonl.`
+      `Cannot conclude topic "${topicId}" early with VERIFIED_DEAD_END: missing verified EARLY_STOP_SWITCH_TOPIC challenge record ("${expectedChallengeId}") in challenges.jsonl.`
     );
   }
-  verifyWorkspaceSubdirRegularFile(
-    path.resolve(resolvedCwd),
-    realCwd,
-    matchingAudit.audit.reviewerRef,
-    'work/reviews',
-    'UNAUDITED_EARLY_STOP'
-  );
+  for (const evRef of matchingAudit.evidenceRefs) {
+    verifyWorkspaceSubdirRegularFile(absCwd, realCwd, evRef, 'work', 'UNAUDITED_EARLY_STOP');
+  }
+  verifyEarlyStopReviewReport(absCwd, realCwd, matchingAudit.audit.reviewerRef, topicId, 'UNAUDITED_EARLY_STOP');
   return matchingAudit;
 }

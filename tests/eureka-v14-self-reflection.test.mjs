@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { atomicWriteJson, checkSwarmOwnership } from '../plugin/hooks/lib-swarm-scope.mjs';
+import { atomicWriteJson, checkSwarmOwnership, readProjectConfig } from '../plugin/hooks/lib-swarm-scope.mjs';
 import {
   BANNED_DOC_JARGON_PATTERNS,
   challengesFilePath,
@@ -36,6 +36,7 @@ const SLUG = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'u
 const PRE_TOOL_HOOK = path.join(PLUGIN_DIR, 'hooks', 'pre-tool-write.mjs');
 const LEDGER_CLI = path.join(PLUGIN_DIR, 'hooks', 'research-ledger-cli.mjs');
 const STEWARD_CLI = path.join(PLUGIN_DIR, 'hooks', 'resource-steward-cli.mjs');
+const FORGE_CLI = path.join(PLUGIN_DIR, 'hooks', 'forge-agent-cli.mjs');
 
 const MOCK_GPU_ENV = {
   EUREKA_MOCK_HARDWARE_JSON: JSON.stringify({
@@ -1395,6 +1396,535 @@ test('T103. End-to-end v1.4.0 lifecycle: Phase 0 kickoff -> R0 lock -> R01 slopp
     assert.equal(layoutRes.ok, true, JSON.stringify(layoutRes.violations));
     const docRes = checkHumanDocs({ cwd: tmp, requireTopicDoc: true });
     assert.equal(docRes.ok, true, JSON.stringify(docRes.violations));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T104. [Security · ISSUE-V14-01 & CSO-V14-01] CLI boolean tokenizer & strict parser handle FALSE/0/no without inverting to true and reject malformed boolean strings', () => {
+  const tmp1 = makeTmpDir('eureka-t104-1-');
+  const tmp2 = makeTmpDir('eureka-t104-2-');
+  const tmp3 = makeTmpDir('eureka-t104-3-');
+  try {
+    // 1. `--auto-approve-kickoff FALSE / 0 / no` MUST stay false (never fall into positionals as true!)
+    for (const [dir, falsyTok] of [
+      [tmp1, 'FALSE'],
+      [tmp2, '0'],
+      [tmp3, 'no'],
+    ]) {
+      const r = runCli(LEDGER_CLI, [
+        'project-init',
+        '--cwd',
+        dir,
+        '--require-kickoff',
+        '--auto-approve-kickoff',
+        falsyTok,
+        '--json',
+      ]);
+      assert.equal(r.status, 0, r.stderr);
+      const parsed = JSON.parse(r.stdout);
+      assert.equal(parsed.project.kickoffRequired, true);
+      assert.equal(parsed.project.kickoffApproved, false, `Expected kickoffApproved=false for --auto-approve-kickoff ${falsyTok}`);
+    }
+
+    // Approve tmp1 so we can test challenge & audit-challenge boolean flags
+    writeCleanKickoffBrief(tmp1);
+    kickoffApprove({ cwd: tmp1, note: 'Approved for boolean flag tests' });
+    fs.writeFileSync(path.join(tmp1, 'work', 'plan', 'e.md'), 'evidence\n', 'utf8');
+
+    // 2. `--sanity-checked FALSE / 0 / no` MUST fail with exit=2 SANITY_CHECK_REQUIRED
+    for (const falsyTok of ['FALSE', '0', 'no']) {
+      const chFalse = runCli(LEDGER_CLI, [
+        'evolution',
+        'challenge',
+        '--cwd',
+        tmp1,
+        '--topic',
+        'T1',
+        '--role',
+        'res-specialist',
+        '--kind',
+        'EVAL_FLAW',
+        '--claim',
+        'Claim text',
+        '--evidence-refs',
+        'work/plan/e.md',
+        '--sanity-checked',
+        falsyTok,
+        '--proposed-action',
+        'Action text',
+        '--json',
+      ]);
+      assert.equal(chFalse.status, 2);
+      assert.equal(JSON.parse(chFalse.stdout).code, 'SANITY_CHECK_REQUIRED');
+    }
+
+    // Valid challenge CH-001 -> test `--q1-impl-clean FALSE --q3-sunk-cost-checked 0` & `--q1 0 --q3 FALSE`
+    const chOk = evolutionChallenge({
+      cwd: tmp1,
+      topic: 'T1',
+      role: 'res-specialist',
+      kind: 'EVAL_FLAW',
+      claim: 'Valid challenge',
+      evidenceRefs: ['work/plan/e.md'],
+      sanityChecked: true,
+      proposedAction: 'Fix metric',
+    });
+    for (const flagPair of [
+      ['--q1-impl-clean', 'FALSE', '--q3-sunk-cost-checked', '0'],
+      ['--q1', '0', '--q3', 'FALSE'],
+    ]) {
+      const audFalse = runCli(LEDGER_CLI, [
+        'evolution',
+        'audit-challenge',
+        '--cwd',
+        tmp1,
+        '--topic',
+        'T1',
+        '--challenge-id',
+        chOk.challengeId,
+        '--verdict',
+        'APPROVE_TACTICAL_PIVOT',
+        ...flagPair,
+        '--rationale',
+        '1234567890 valid rationale',
+        '--json',
+      ]);
+      assert.equal(audFalse.status, 2);
+      assert.equal(JSON.parse(audFalse.stdout).code, 'UNVERIFIED_CHALLENGE_ACCEPTANCE');
+    }
+
+    // 3. Malformed boolean literals (`bogus`) fail closed with exit=2 INVALID_BOOLEAN_PARAM across all 3 CLIs
+    for (const [cli, args] of [
+      [LEDGER_CLI, ['project-init', '--cwd', tmp1, '--auto-approve-kickoff', 'bogus', '--json']],
+      [LEDGER_CLI, ['evolution', 'challenge', '--cwd', tmp1, '--topic', 'T1', '--role', 'res-specialist', '--kind', 'EVAL_FLAW', '--claim', 'c', '--evidence-refs', 'work/plan/e.md', '--sanity-checked', 'bogus', '--proposed-action', 'a', '--json']],
+      [LEDGER_CLI, ['evolution', 'audit-challenge', '--cwd', tmp1, '--topic', 'T1', '--challenge-id', 'CH-001', '--verdict', 'REJECT_SLOPPY_TRY', '--q1', 'bogus', '--rationale', '1234567890', '--json']],
+      [STEWARD_CLI, ['gc', '--cwd', tmp1, '--dry-run', 'bogus', '--json']],
+      [FORGE_CLI, ['check-reuse', '--capability', 'literature survey', '--unique-toolchain', 'bogus', '--json']],
+    ]) {
+      const bad = runCli(cli, args, MOCK_GPU_ENV);
+      assert.equal(bad.status, 2, `Expected exit=2 for ${args.join(' ')}`);
+      assert.equal(JSON.parse(bad.stdout).code, 'INVALID_BOOLEAN_PARAM');
+    }
+
+    // 4. `forge-agent-cli check-reuse --unique-toolchain false` & `resource-steward-cli gc --dry-run false` do NOT coerce "false" to true
+    const reuseRes = runCli(FORGE_CLI, [
+      'check-reuse',
+      '--capability',
+      'literature survey',
+      '--unique-toolchain',
+      'false',
+      '--distinct-artifact',
+      'FALSE',
+      '--json',
+    ]);
+    assert.equal(reuseRes.status, 3);
+    assert.equal(JSON.parse(reuseRes.stdout).decision, 'REUSE_EXISTING');
+
+    const gcRes = runCli(STEWARD_CLI, ['gc', '--cwd', tmp1, '--dry-run', 'false', '--json'], MOCK_GPU_ENV);
+    assert.equal(gcRes.status, 0, gcRes.stderr);
+    assert.equal(JSON.parse(gcRes.stdout).dryRun, false);
+  } finally {
+    fs.rmSync(tmp1, { recursive: true, force: true });
+    fs.rmSync(tmp2, { recursive: true, force: true });
+    fs.rmSync(tmp3, { recursive: true, force: true });
+  }
+});
+
+test('T105. [Security · ISSUE-V14-02 & CSO-V14-02 Part A] Pre-kickoff write lock blocks role===null project.json self-approval, locks data/rounds/drafts/extensions/repro/reviews, and blocks @res-lead READY/CONCLUDE in Stop Gate', () => {
+  const tmp = makeTmpDir('eureka-t105-');
+  const prevData = process.env.PLUGIN_DATA;
+  process.env.PLUGIN_DATA = path.join(tmp, 'plugin-state');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topics: 'T1,T2', requireKickoff: true });
+
+    // 1. Subagent / unroled transcript (`role === null`) cannot directly overwrite `.eureka-research-swarm/project.json`
+    const subTx = path.join(tmp, 'subagent.jsonl');
+    fs.writeFileSync(subTx, JSON.stringify({ type: 'USER_INPUT', content: `subagent [swarm:${SLUG}]` }) + '\n', 'utf8');
+    const subProjHook = runHook(PRE_TOOL_HOOK, {
+      conversationId: 't105-sub',
+      transcriptPath: subTx,
+      cwd: tmp,
+      toolCall: { name: 'write_file', args: { Path: path.join(tmp, `.${SLUG}`, 'project.json') } },
+    });
+    assert.equal(subProjHook.decision, 'deny');
+    assert.match(subProjHook.reason, /KICKOFF_APPROVAL_REQUIRED/);
+
+    // 2. Pre-kickoff write lock covers data, rounds, drafts, extensions, repro-reports, reviews (including case variants)
+    const specTx = writeWorkerTranscript(tmp, 'spec105.jsonl', 'res-specialist');
+    for (const relBlocked of [
+      'work/data/run.py',
+      'WORK/DATA/splits/train.csv',
+      'work/topics/T1/rounds/round-01.md',
+      'work/drafts/draft.md',
+      'work/extensions/ext-sneak/exp.py',
+      'work/repro-reports/r01.md',
+      'work/reviews/r01.md',
+    ]) {
+      const dec = runHook(PRE_TOOL_HOOK, {
+        conversationId: 't105-spec',
+        transcriptPath: specTx,
+        cwd: tmp,
+        toolCall: { name: 'write_file', args: { Path: path.join(tmp, relBlocked) } },
+      });
+      assert.equal(dec.decision, 'deny', `Expected deny before kickoff approval for "${relBlocked}"`);
+      assert.match(dec.reason, /KICKOFF_APPROVAL_REQUIRED/);
+    }
+
+    // 3. Stop Gate blocks `@res-lead` from bypassing Phase 0 brief via `LEAD_STATUS: READY` or `CONCLUDE`
+    fs.writeFileSync(path.join(tmp, 'work', 'plan', 'problem-sheet.md'), '# Problem Sheet\n', 'utf8');
+    const leadSkillPath = path.join(PLUGIN_DIR, 'skills', `${SLUG}-lead`, 'SKILL.md');
+    for (const statusTok of ['READY', 'CONCLUDE']) {
+      const tx = writeWorkerTranscript(tmp, `lead-${statusTok}.jsonl`, 'res-lead', [
+        { type: 'MODEL_TOOL_CALL', tool_calls: [{ name: 'read_file', args: { Path: leadSkillPath } }] },
+        { type: 'PLANNER_RESPONSE', content: `Skipping kickoff brief.\nLEAD_STATUS: ${statusTok}` },
+      ]);
+      const stopRes = evaluateStopContract({
+        conversationId: `t105-${statusTok}`,
+        transcriptPath: tx,
+        cwd: tmp,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+      });
+      assert.equal(stopRes.decision, 'continue');
+      assert.match(stopRes.reason, /KICKOFF_APPROVAL_REQUIRED/);
+    }
+  } finally {
+    if (prevData === undefined) delete process.env.PLUGIN_DATA;
+    else process.env.PLUGIN_DATA = prevData;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T106. [Security · ISSUE-V14-02 & CSO-V14-02 Part B] All Phase 1-3 mutating CLI commands enforce KICKOFF_APPROVAL_REQUIRED before kickoff approve', () => {
+  const tmp = makeTmpDir('eureka-t106-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topics: 'T1,T2', requireKickoff: true });
+    fs.writeFileSync(path.join(tmp, 'work', 'plan', 'ev.md'), 'evidence\n', 'utf8');
+
+    for (const [cli, args] of [
+      [LEDGER_CLI, ['memory', 'conclude-topic', '--cwd', tmp, '--topic', 'T1', '--early-reason', 'ORACLE_NO_HEADROOM', '--json']],
+      [LEDGER_CLI, ['evolution', 'challenge', '--cwd', tmp, '--topic', 'T1', '--role', 'res-specialist', '--kind', 'EVAL_FLAW', '--claim', 'c', '--evidence-refs', 'work/plan/ev.md', '--sanity-checked', 'true', '--proposed-action', 'p', '--json']],
+      [LEDGER_CLI, ['evolution', 'audit-challenge', '--cwd', tmp, '--topic', 'T1', '--challenge-id', 'CH-001', '--verdict', 'REJECT_SLOPPY_TRY', '--rationale', '1234567890', '--json']],
+      [LEDGER_CLI, ['smoke-gate', '--cwd', tmp, '--round', '1', '--route', 'b1', '--passed', 'true', '--artifact', 'work/plan/ev.md', '--json']],
+      [LEDGER_CLI, ['ledger', 'append', '--cwd', tmp, '--id', 'e1', '--round', '1', '--json']],
+      [LEDGER_CLI, ['cache', 'record-success', '--cwd', tmp, '--fingerprint', 'sha256:1234', '--artifact-dir', 'work/plan', '--json']],
+      [LEDGER_CLI, ['cache', 'record-failure', '--cwd', tmp, '--fingerprint', 'sha256:1234', '--failure-kind', 'TRANSIENT', '--json']],
+      [LEDGER_CLI, ['budget', 'consume', '--cwd', tmp, '--rounds', '1', '--json']],
+      [FORGE_CLI, ['forge', '--cwd', tmp, '--name', 'ext-sneak', '--json']],
+      [STEWARD_CLI, ['gc', '--cwd', tmp, '--json']],
+      [STEWARD_CLI, ['register-pid', '--cwd', tmp, '--pid', String(process.pid), '--topic', 'T1', '--round', '1', '--json']],
+      [STEWARD_CLI, ['cleanup-sweep', '--cwd', tmp, '--scope', 'topic', '--topic', 'T1', '--json']],
+    ]) {
+      const res = runCli(cli, args, MOCK_GPU_ENV);
+      assert.equal(res.status, 2, `Expected exit=2 KICKOFF_APPROVAL_REQUIRED for ${args.join(' ')}, got ${res.status}: ${res.stdout}`);
+      assert.equal(JSON.parse(res.stdout).code, 'KICKOFF_APPROVAL_REQUIRED');
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T107. [Security · ISSUE-V14-03 & CSO-V14-03] Early-stop review verifier blocks REVISE/REWORK_IMPL, binary files, cross-topic spoofing, and worker direct writes to challenges.jsonl', () => {
+  const tmp = makeTmpDir('eureka-t107-');
+  const prevData = process.env.PLUGIN_DATA;
+  process.env.PLUGIN_DATA = path.join(tmp, 'plugin-state');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topics: 'T1,T2' });
+
+    // 1. Direct write_file/edit_file to `memory/topics/*/challenges.jsonl` is blocked for ALL roles (including @res-lead, @res-evolver, and role===null), while `experience-board.md` stays open for @res-evolver
+    const leadTx = writeWorkerTranscript(tmp, 'lead107.jsonl', 'res-lead');
+    const evoTx = writeWorkerTranscript(tmp, 'evo107.jsonl', 'res-evolver');
+    const subTx = path.join(tmp, 'sub107.jsonl');
+    fs.writeFileSync(subTx, JSON.stringify({ type: 'USER_INPUT', content: `subagent [swarm:${SLUG}]` }) + '\n', 'utf8');
+
+    for (const [cid, tx] of [
+      ['t107-lead', leadTx],
+      ['t107-evo', evoTx],
+      ['t107-sub', subTx],
+    ]) {
+      const dec = checkSwarmOwnership({
+        conversationId: cid,
+        transcriptPath: tx,
+        filePath: challengesFilePath(tmp, 'T1'),
+        cwd: tmp,
+      });
+      assert.equal(dec.allowed, false, `Expected challenges.jsonl write to be blocked for ${cid}`);
+      assert.match(dec.reason, /Challenge Audit Guard/);
+    }
+    assert.equal(
+      checkSwarmOwnership({
+        conversationId: 't107-evo',
+        transcriptPath: evoTx,
+        filePath: path.join(tmp, `.${SLUG}`, 'memory', 'topics', 'T1', 'experience-board.md'),
+        cwd: tmp,
+      }).allowed,
+      true
+    );
+
+    // 2. Reject REVISE / REWORK_IMPL / SLOPPY_IMPL_REJECT / binary / missing-PASS review files on T1
+    const evRel = 'work/data/ev.json';
+    fs.writeFileSync(path.join(tmp, evRel), '{"ceiling":0.8}\n', 'utf8');
+    const ch1 = evolutionChallenge({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      role: 'res-specialist',
+      kind: 'CEILING_LOCKED',
+      claim: 'T1 ceiling reached',
+      evidenceRefs: [evRel],
+      sanityChecked: true,
+      proposedAction: 'Switch to T2',
+    });
+
+    const revDir = path.join(tmp, 'work', 'reviews');
+    fs.mkdirSync(revDir, { recursive: true });
+    fs.writeFileSync(path.join(revDir, 'revise.md'), '# Review\nVERDICT: REVISE\n', 'utf8');
+    fs.writeFileSync(path.join(revDir, 'rework.md'), '# Review\nSLOPPY_IMPL_REJECT\nVERDICT: REWORK_IMPL\n', 'utf8');
+    fs.writeFileSync(path.join(revDir, 'nopass.md'), '# Review\nLooks interesting but undecided.\n', 'utf8');
+    fs.writeFileSync(path.join(revDir, 'binary.md'), Buffer.from([0x00, 0x01, 0x02, 0x56, 0x45]));
+
+    for (const badRev of ['work/reviews/revise.md', 'work/reviews/rework.md', 'work/reviews/nopass.md', 'work/reviews/binary.md']) {
+      assert.throws(
+        () =>
+          evolutionAuditChallenge({
+            cwd: tmp,
+            topic: 'T1',
+            challengeId: ch1.challengeId,
+            verdict: 'EARLY_STOP_SWITCH_TOPIC',
+            q1: true,
+            q2: true,
+            q3: true,
+            reviewerRef: badRev,
+            rationale: '1234567890 valid rationale',
+          }),
+        (err) => err.code === 'REVIEWER_CONFIRMATION_REQUIRED',
+        `Expected ${badRev} to be rejected`
+      );
+    }
+
+    // Valid T1 early stop -> switch to T2
+    fs.writeFileSync(path.join(revDir, 'T1-r01-pass.md'), '# Topic: T1 Audit\nVerified dead end.\nVERDICT: PASS\n', 'utf8');
+    evolutionAuditChallenge({
+      cwd: tmp,
+      topic: 'T1',
+      challengeId: ch1.challengeId,
+      verdict: 'EARLY_STOP_SWITCH_TOPIC',
+      q1: true,
+      q2: true,
+      q3: true,
+      reviewerRef: 'work/reviews/T1-r01-pass.md',
+      rationale: 'Independent reviewer verified T1 ceiling.',
+    });
+    assert.equal(memoryConcludeTopic({ cwd: tmp, topic: 'T1', earlyReason: 'VERIFIED_DEAD_END' }).nextActiveTopic, 'T2');
+
+    // 3. Cross-topic spoofing on T2: reusing `T1-r01-pass.md` or body `Topic: T1` report is rejected!
+    const chT2 = evolutionChallenge({
+      cwd: tmp,
+      topic: 'T2',
+      round: 1,
+      role: 'res-specialist',
+      kind: 'CEILING_LOCKED',
+      claim: 'T2 ceiling check',
+      evidenceRefs: [evRel],
+      sanityChecked: true,
+      proposedAction: 'Stop T2',
+    });
+    fs.writeFileSync(path.join(revDir, 'spoof-body.md'), '# Audit\nTopic: T1\nT1 hit bound.\nVERDICT: PASS\n', 'utf8');
+    for (const crossRef of ['work/reviews/T1-r01-pass.md', 'work/reviews/spoof-body.md']) {
+      assert.throws(
+        () =>
+          evolutionAuditChallenge({
+            cwd: tmp,
+            topic: 'T2',
+            challengeId: chT2.challengeId,
+            verdict: 'EARLY_STOP_SWITCH_TOPIC',
+            q1: true,
+            q2: true,
+            q3: true,
+            reviewerRef: crossRef,
+            rationale: 'Attempt cross-topic review reuse.',
+          }),
+        (err) => err.code === 'REVIEWER_CONFIRMATION_REQUIRED',
+        `Expected cross-topic report ${crossRef} to be rejected on T2`
+      );
+    }
+
+    // Valid T2 report including standard epistemic notation `E3/R1/T1` passes cleanly, and post-audit tampering of review verdict blocks conclude-topic
+    const t2Rev = 'work/reviews/T2-r01-audit.md';
+    fs.writeFileSync(
+      path.join(tmp, t2Rev),
+      '# Topic: T2 Audit\n- Fairness (E1, A1-A3, E3/R1/T1): PASS\n- Dead-End: VERIFIED_DEAD_END\nVERDICT: PASS\n',
+      'utf8'
+    );
+    evolutionAuditChallenge({
+      cwd: tmp,
+      topic: 'T2',
+      challengeId: chT2.challengeId,
+      verdict: 'EARLY_STOP_SWITCH_TOPIC',
+      q1: true,
+      q2: true,
+      q3: true,
+      reviewerRef: t2Rev,
+      rationale: 'Verified T2 dead end with E3/R1/T1 controls.',
+    });
+
+    // Tampering with review report to REVISE after audit blocks conclude-topic with UNAUDITED_EARLY_STOP
+    fs.writeFileSync(path.join(tmp, t2Rev), '# Topic: T2 Audit\nVERDICT: REVISE\n', 'utf8');
+    assert.throws(
+      () => memoryConcludeTopic({ cwd: tmp, topic: 'T2', earlyReason: 'VERIFIED_DEAD_END' }),
+      (err) => err.code === 'UNAUDITED_EARLY_STOP'
+    );
+  } finally {
+    if (prevData === undefined) delete process.env.PLUGIN_DATA;
+    else process.env.PLUGIN_DATA = prevData;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T108. [Security · ISSUE-V14-04 & CSO-V14-04] UNFAIR_GAIN_REJECTED catches numeric 1, --winner none, corrupt raw/metrics.json, and post-record raw tampering in layout-check', () => {
+  const tmp = makeTmpDir('eureka-t108-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1' });
+
+    // 1. Numeric `1` (`fairnessAuditFailed: 1` / `uncontrolledComputeInflation: 1`) & `--winner none --beat-sota true` rejected
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmp,
+          topic: 'T1',
+          round: 1,
+          site: 'head',
+          beatSota: true,
+          metrics: { acc: 0.91, fairnessAuditFailed: 1 },
+        }),
+      (err) => err.code === 'UNFAIR_GAIN_REJECTED'
+    );
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmp,
+          topic: 'T1',
+          round: 1,
+          winner: 'none',
+          site: 'head',
+          beatSota: true,
+          metrics: { acc: 0.91 },
+        }),
+      (err) => err.code === 'UNFAIR_GAIN_REJECTED'
+    );
+
+    // 2. Corrupt JSON in `raw/metrics.json` or `raw/b1/metrics.json` fails closed with CORRUPT_RAW_METRICS even without canonicalTestCount
+    const r01Raw = path.join(tmp, 'work', 'experiments', 'T1', 'r01', 'raw');
+    fs.mkdirSync(path.join(r01Raw, 'b1'), { recursive: true });
+    fs.writeFileSync(path.join(r01Raw, 'b1', 'metrics.json'), '{not-valid-json\n', 'utf8');
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmp,
+          topic: 'T1',
+          round: 1,
+          winner: 'b1',
+          site: 'head',
+          beatSota: true,
+          metrics: { acc: 0.91 },
+        }),
+      (err) => err.code === 'CORRUPT_RAW_METRICS'
+    );
+    fs.rmSync(path.join(r01Raw, 'b1'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(r01Raw, 'metrics.json'), '{corrupt-top-json\n', 'utf8');
+    assert.throws(
+      () =>
+        memoryRecordRound({
+          cwd: tmp,
+          topic: 'T1',
+          round: 1,
+          site: 'head',
+          beatSota: false,
+          metrics: { acc: 0.80 },
+        }),
+      (err) => err.code === 'CORRUPT_RAW_METRICS'
+    );
+    fs.unlinkSync(path.join(r01Raw, 'metrics.json'));
+
+    // 3. Honest negative round (`--beat-sota false`, no `beatSota: true` in raw/metrics.json) stays clean in `layout-check`
+    atomicWriteJson(path.join(r01Raw, 'metrics.json'), { acc: 0.82, fairnessAuditFailed: true });
+    memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 1,
+      site: 'head',
+      beatSota: false,
+      metrics: { acc: 0.82, fairnessAuditFailed: true },
+      summary: 'Transparently logged failed fairness check.',
+    });
+    assert.equal(checkWorkspaceLayout({ cwd: tmp, strict: true }).ok, true);
+
+    // 4. Recording R02 with `--beat-sota true` and then dropping an unfair `raw/metrics.json` on disk is caught by `layout-check` (`exit=2 UNFAIR_GAIN_REJECTED`)
+    memoryRecordRound({
+      cwd: tmp,
+      topic: 'T1',
+      round: 2,
+      parent: 'r01',
+      site: 'norm',
+      beatSota: true,
+      metrics: { acc: 0.91 },
+      summary: 'Claimed SOTA win.',
+    });
+    const r02Raw = path.join(tmp, 'work', 'experiments', 'T1', 'r02', 'raw');
+    fs.mkdirSync(r02Raw, { recursive: true });
+    atomicWriteJson(path.join(r02Raw, 'metrics.json'), { acc: 0.91, fairnessAuditFailed: true });
+    const lcCli = runCli(LEDGER_CLI, ['layout-check', '--cwd', tmp, '--strict', '--json']);
+    assert.equal(lcCli.status, 2);
+    const lcJson = JSON.parse(lcCli.stdout);
+    assert.equal(lcJson.ok, false);
+    assert.equal(lcJson.violations.some((v) => v.rule === 'UNFAIR_GAIN_REJECTED'), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('T109. [Maintainability · CSO-V14-05] Deserialization sanitizes __proto__ / constructor / prototype keys across readProjectConfig, kickoffApprove, and evolutionChallenge', () => {
+  const tmp = makeTmpDir('eureka-t109-');
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', topic: 'T1', requireKickoff: true });
+    writeCleanKickoffBrief(tmp);
+
+    const projPath = path.join(tmp, `.${SLUG}`, 'project.json');
+    const rawProj = fs.readFileSync(projPath, 'utf8').trimEnd().replace(/\}$/, ',"__proto__":{"pollutedProj":true},"constructor":{"bad":1}}\n');
+    fs.writeFileSync(projPath, rawProj, 'utf8');
+
+    const cfg = readProjectConfig(tmp, SLUG);
+    assert.equal(cfg.corrupt, false);
+    assert.equal(Object.hasOwn(cfg.project, '__proto__'), false);
+    assert.equal(Object.hasOwn(cfg.project, 'constructor'), false);
+    assert.equal(({}).pollutedProj, undefined);
+
+    kickoffApprove({ cwd: tmp, note: 'Sanitized kickoff approval' });
+    const savedProjRaw = fs.readFileSync(projPath, 'utf8');
+    assert.equal(savedProjRaw.includes('"__proto__"'), false);
+    assert.equal(savedProjRaw.includes('"constructor"'), false);
+
+    const bbPath = path.join(tmp, `.${SLUG}`, 'memory', 'topics', 'T1', 'blackboard.json');
+    const rawBb = fs.readFileSync(bbPath, 'utf8').trimEnd().replace(/\}$/, ',"__proto__":{"pollutedBb":true}}\n');
+    fs.writeFileSync(bbPath, rawBb, 'utf8');
+    const evRel = 'work/plan/probe.txt';
+    fs.writeFileSync(path.join(tmp, evRel), 'clean probe\n', 'utf8');
+
+    evolutionChallenge({
+      cwd: tmp,
+      topic: 'T1',
+      round: 0,
+      role: 'res-specialist',
+      kind: 'SERENDIPITY',
+      claim: 'Clean finding',
+      evidenceRefs: [evRel],
+      sanityChecked: true,
+      proposedAction: 'Explore finding',
+    });
+    const savedBbRaw = fs.readFileSync(bbPath, 'utf8');
+    assert.equal(savedBbRaw.includes('"__proto__"'), false);
+    assert.equal(({}).pollutedBb, undefined);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

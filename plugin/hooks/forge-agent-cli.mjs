@@ -25,6 +25,7 @@ import {
   resolveDeepestRealPath,
   safeOwnGet,
 } from './lib-swarm-scope.mjs';
+import { assertKickoffApproved } from './lib-evolution-core.mjs';
 
 const COLLISION_PREFIX_RE = /^(pm-|qa-|reviewer|coordinator|all|narrator|monitor|res-|fw-|role-foundry)/i;
 const EXT_COLLISION_RE = /^ext-(?:pm|qa|reviewer|coordinator)(?:$|-)/i;
@@ -98,10 +99,21 @@ export function validateExtRoleName(rawName) {
   };
 }
 
+function parseStrictForgeBoolean(val, name, defaultVal = false) {
+  if (val === undefined || val === null || val === '') return defaultVal;
+  if (typeof val === 'boolean') return val;
+  const s = String(val).trim().toLowerCase();
+  if (['true', '1', 'yes'].includes(s)) return true;
+  if (['false', '0', 'no'].includes(s)) return false;
+  throw makeError('INVALID_BOOLEAN_PARAM', `Invalid boolean value "${val}" for "${name}" (expected true or false).`);
+}
+
 export function checkRoleReuse({ capability = '', hasUniqueToolchain = false, hasDistinctArtifact = false } = {}) {
   const cap = singleLine(capability, 'general CS research task');
   const matchedSpecialty = SPECIALIZED_CAPABILITY_RE.exec(cap);
-  if (Boolean(hasUniqueToolchain) || Boolean(hasDistinctArtifact) || Boolean(matchedSpecialty)) {
+  const boolUnique = parseStrictForgeBoolean(hasUniqueToolchain, 'unique-toolchain', false);
+  const boolDistinct = parseStrictForgeBoolean(hasDistinctArtifact, 'distinct-artifact', false);
+  if (boolUnique || boolDistinct || Boolean(matchedSpecialty)) {
     return {
       decision: 'FORGE_ELIGIBLE',
       matchedKeyword: matchedSpecialty ? matchedSpecialty[0] : null,
@@ -293,6 +305,7 @@ function renderExtensionSkillMd({
 export function forgeAgent(options = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(options.cwd || process.cwd());
+  assertKickoffApproved(resolvedCwd, slug);
   const rawName = options.name || options.roleName || '';
   const nameCheck = validateExtRoleName(rawName);
   if (!nameCheck.ok) {
@@ -318,7 +331,7 @@ export function forgeAgent(options = {}) {
   const tools = parseList(options.tools);
   const inputs = parseList(options.inputs);
   const outputDir = normalizeSandboxOutputDir(options.outputDir, roleName, slug, resolvedCwd);
-  const needsReproducer = Boolean(options.needsReproducer);
+  const needsReproducer = parseStrictForgeBoolean(options.needsReproducer, 'needs-reproducer', false);
   const title = singleLine(options.title, `${roleName} Specialist`);
   const goal = singleLine(options.goal, `Deliver specialized artifacts under ${outputDir}/`);
   const rubric = singleLine(
@@ -572,18 +585,52 @@ export function validateForgedAgent({ roleName, cwd = process.cwd() } = {}) {
   return { ok: errors.length === 0, errors, lineCount };
 }
 
+const KNOWN_FORGE_CMDS = new Set(['check-reuse', 'forge', 'list', 'validate']);
+const KNOWN_FORGE_BOOL_FLAGS = new Set(['json', 'unique-toolchain', 'distinct-artifact', 'needs-reproducer']);
+
+function parseForgeCliArgs(argv) {
+  const positionals = [];
+  const flagTokens = [];
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (typeof tok === 'string' && tok.startsWith('--')) {
+      const eqIdx = tok.indexOf('=');
+      if (eqIdx > 2) {
+        flagTokens.push(tok.slice(0, eqIdx), tok.slice(eqIdx + 1));
+        continue;
+      }
+      const key = tok.slice(2);
+      const next = argv[i + 1];
+      flagTokens.push(tok);
+      const isUpcomingCmd = positionals.length === 0 && next !== undefined && KNOWN_FORGE_CMDS.has(next);
+      if (
+        next !== undefined &&
+        !next.startsWith('--') &&
+        (!KNOWN_FORGE_BOOL_FLAGS.has(key) || /^(?:true|false|1|0|yes|no)$/i.test(next) || !isUpcomingCmd)
+      ) {
+        flagTokens.push(next);
+        i++;
+      }
+    } else if (typeof tok === 'string') {
+      positionals.push(tok);
+    }
+  }
+  return { positionals, flags: parseSafeFlags(flagTokens) };
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 if (isMain) {
-  const [cmd, ...rest] = process.argv.slice(2);
-  const flags = parseSafeFlags(rest);
-  const asJson = Boolean(flags.json);
+  const { positionals, flags } = parseForgeCliArgs(process.argv.slice(2));
+  const [cmd] = positionals;
+  let asJson = flags.json === true || /^(?:true|1|yes)$/i.test(String(flags.json ?? ''));
 
   try {
+    asJson = parseStrictForgeBoolean(flags.json, 'json', false);
     if (cmd === 'check-reuse') {
       const res = checkRoleReuse({
         capability: flags.capability || '',
-        hasUniqueToolchain: Boolean(flags['unique-toolchain']),
-        hasDistinctArtifact: Boolean(flags['distinct-artifact']),
+        hasUniqueToolchain: parseStrictForgeBoolean(flags['unique-toolchain'], 'unique-toolchain', false),
+        hasDistinctArtifact: parseStrictForgeBoolean(flags['distinct-artifact'], 'distinct-artifact', false),
       });
       if (asJson) {
         console.log(JSON.stringify(res, null, 2));
@@ -603,7 +650,7 @@ if (isMain) {
         mcps: flags.mcps,
         tools: flags.tools,
         rubric: flags.rubric,
-        needsReproducer: Boolean(flags['needs-reproducer']),
+        needsReproducer: parseStrictForgeBoolean(flags['needs-reproducer'], 'needs-reproducer', false),
         target: flags.target || 'workspace',
         cwd: flags.cwd || process.cwd(),
       });

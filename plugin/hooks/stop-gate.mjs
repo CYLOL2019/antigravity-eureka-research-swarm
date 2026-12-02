@@ -225,6 +225,21 @@ export const ROLE_CONTRACTS = {
           }
           return { ok: true };
         }
+        const projState = readProjectConfig(ctx.cwd, ctx.slug);
+        if (projState.exists && projState.corrupt) {
+          return { ok: false, detail: projState.reason };
+        }
+        if (
+          (status === 'READY' || status === 'CONCLUDE') &&
+          projState.exists &&
+          projState.project?.kickoffRequired === true &&
+          projState.project?.kickoffApproved !== true
+        ) {
+          return {
+            ok: false,
+            detail: `KICKOFF_APPROVAL_REQUIRED: Phase 0 kickoff brief ("work/PORTFOLIO.md") has not been approved yet — "@res-lead" cannot report LEAD_STATUS: ${status} before writing clean work/PORTFOLIO.md and reporting "LEAD_STATUS: KICKOFF_READY" (or NEEDS_INPUT)`,
+          };
+        }
         if (status === 'READY') {
           const ownPath = ownershipFilePath(ctx.cwd);
           if (!fs.existsSync(ownPath)) {
