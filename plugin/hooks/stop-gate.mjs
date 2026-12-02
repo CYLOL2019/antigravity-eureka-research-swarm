@@ -36,8 +36,10 @@ import {
   stateRoot,
   transcriptMatchesThisPlugin,
 } from './lib-swarm-scope.mjs';
-import { checkRoundCleanroomViolations } from './lib-evolution-core.mjs';
+import { BANNED_DOC_JARGON_PATTERNS, checkRoundCleanroomViolations } from './lib-evolution-core.mjs';
 import { checkHumanDocs } from './research-ledger-cli.mjs';
+
+export { BANNED_DOC_JARGON_PATTERNS };
 
 function hasNonEmptyFile(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return false;
@@ -194,13 +196,35 @@ export const ROLE_CONTRACTS = {
   // --- 13 Built-in CS Research Roles ---
   lead: {
     check: (text, ctx) => {
-      const m = /(?:LEAD_STATUS|PLAN_STATUS):\s*(READY|CONCLUDE|NEEDS_INPUT)/i.exec(text);
+      const m = /(?:LEAD_STATUS|PLAN_STATUS):\s*(KICKOFF_READY|READY|CONCLUDE|NEEDS_INPUT)/i.exec(text);
       if (!m) {
-        return { ok: false, detail: 'missing "LEAD_STATUS: READY" (or CONCLUDE / NEEDS_INPUT)' };
+        return { ok: false, detail: 'missing "LEAD_STATUS: KICKOFF_READY" or "LEAD_STATUS: READY" (or CONCLUDE / NEEDS_INPUT)' };
       }
       const status = m[1].toUpperCase();
       if (status === 'NEEDS_INPUT') return { ok: true };
       if (ctx.hasExplicitCwd) {
+        if (status === 'KICKOFF_READY') {
+          const briefPath = path.join(ctx.cwd, 'work', 'PORTFOLIO.md');
+          if (!hasNonEmptyFile(briefPath) || fs.readFileSync(briefPath, 'utf8').trim().length === 0) {
+            return {
+              ok: false,
+              detail: 'claimed LEAD_STATUS: KICKOFF_READY, but non-empty "work/PORTFOLIO.md" was not found on disk — write the <=80-line kickoff brief before finishing',
+            };
+          }
+          const projState = readProjectConfig(ctx.cwd, ctx.slug);
+          if (projState.exists && projState.corrupt) {
+            return { ok: false, detail: projState.reason };
+          }
+          const docRes = checkHumanDocs({ cwd: ctx.cwd, requireTopicDoc: false, checkDeliverables: false });
+          if (!docRes.ok) {
+            const first = docRes.violations[0];
+            return {
+              ok: false,
+              detail: `human report purity check failed (${first.rule}): ${first.detail}`,
+            };
+          }
+          return { ok: true };
+        }
         if (status === 'READY') {
           const ownPath = ownershipFilePath(ctx.cwd);
           if (!fs.existsSync(ownPath)) {
@@ -231,7 +255,7 @@ export const ROLE_CONTRACTS = {
       return { ok: true };
     },
     missingReason: (skillName, detail) =>
-      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write work/plan/ artifacts and ownership.json, and include "LEAD_STATUS: READY" (or CONCLUDE/NEEDS_INPUT).'}`,
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, write work/PORTFOLIO.md (for KICKOFF_READY) or work/plan/ artifacts and ownership.json (for READY), and include "LEAD_STATUS: KICKOFF_READY|READY|CONCLUDE|NEEDS_INPUT".'}`,
   },
 
   librarian: {

@@ -36,7 +36,7 @@ import {
   safeOwnGet,
   stateRoot,
 } from './lib-swarm-scope.mjs';
-import { pruneRoundCore, recommendBranchesCore } from './lib-evolution-core.mjs';
+import { assertKickoffApproved, pruneRoundCore, recommendBranchesCore } from './lib-evolution-core.mjs';
 import {
   approveSchedule,
   blackboardFilePath,
@@ -1685,10 +1685,7 @@ export function allocateResources({
   const effectiveMinRamGb = requireFiniteNonNegative(minRamGb ?? reqRamGb ?? 4, 'minRamGb');
   const effectiveMaxGpuUtil = requireFiniteNonNegative(maxGpuUtilPct ?? 85, 'maxGpuUtilPct');
 
-  const projState = readProjectConfig(resolvedCwd, pluginSlug());
-  if (projState.exists && projState.corrupt) {
-    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
-  }
+  const projState = assertKickoffApproved(resolvedCwd, pluginSlug());
   const topicId = validateTopicToken(topic || projState.project?.activeTopic || 'T1');
 
   // Determine VRAM requirement per shard / GPU
@@ -2836,6 +2833,7 @@ export async function runManagedProcess({
   args = [],
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
   const cmdStr = String(command || '').trim();
   if (!cmdStr) {
     throw makeError('MISSING_MANAGED_COMMAND', 'Missing command after "--" for run-managed.');

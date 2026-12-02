@@ -26,42 +26,72 @@ import {
   validateProjectManifestObject,
 } from './lib-swarm-scope.mjs';
 import {
+  BANNED_DOC_JARGON_PATTERNS,
+  CONCLUDED_TOPIC_STATUSES,
   MAX_COMPLEMENTARY_POOL_SIZE,
   VALID_EVOLUTION_OPERATORS,
   VALID_V13_MODALITIES,
+  assertKickoffApproved,
+  assertVerifiedEarlyStop,
   candidatesFilePath,
+  challengesFilePath,
   checkRoundCleanroomViolations,
   deriveCostTier,
   donorsRootDirPath,
   evaluateAdaptiveChecklist,
   eventsFilePath,
+  evolutionAuditChallenge,
+  evolutionChallenge,
   evolutionFreezeMatrix,
   evolutionPropose,
   experienceBoardFilePath,
   harvestRoundBranchesSnapshot,
   hasForbiddenEnvelopeFlag,
+  hasUnfairGainFlag,
+  inspectSingleHumanMarkdown,
+  kickoffApprove as kickoffApproveCore,
+  kickoffStatus,
   memoryExportLineage,
   memoryReplay,
   normalizeContributionType,
   normalizeRoundMode,
+  parseCommonMarkFenceLine,
   parseCsvList,
   parseRationalBigInt,
   pruneRoundCore,
   publishExperienceBoard,
+  readOpenChallenges,
+  readTopicChallenges,
   validateBranchId,
   validateExperienceItemsPreWrite,
 } from './lib-evolution-core.mjs';
 
+export function kickoffApprove({ cwd = process.cwd(), note = '' } = {}) {
+  return kickoffApproveCore({
+    cwd,
+    note,
+    extraDocCheck: (resolvedDir) =>
+      checkHumanDocs({ cwd: resolvedDir, requireTopicDoc: false, checkDeliverables: false }),
+  });
+}
+
 export {
+  BANNED_DOC_JARGON_PATTERNS,
   candidatesFilePath,
+  challengesFilePath,
   donorsRootDirPath,
   eventsFilePath,
+  evolutionAuditChallenge,
+  evolutionChallenge,
   evolutionFreezeMatrix,
   evolutionPropose,
   experienceBoardFilePath,
+  kickoffStatus,
   memoryExportLineage,
   memoryReplay,
   projectFilePath,
+  readOpenChallenges,
+  readTopicChallenges,
 };
 
 export const VALID_OUTCOME_TYPES = new Set([
@@ -790,6 +820,7 @@ export function approveSchedule({
   slotCost = 1,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
   const numRound = requireNonNegativeFinite(round, 'round');
   const numPriority = requireFiniteNumber(priority ?? 0, 'priority');
   const numSlotCost = requireNonNegativeFinite(slotCost ?? 1, 'slotCost');
@@ -1178,13 +1209,14 @@ export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
   }
 
   // Criterion 2: Diminishing returns across consecutive PASS evolution steps across ALL active routes
-  const parentRefs = new Set(entries.map((e) => e.parentId).filter(Boolean));
-  const unexploredBranches = entries.filter(
+  const nonGovEntries = entries.filter((e) => e.governanceEvent !== true && e.routeId !== 'kickoff');
+  const parentRefs = new Set(nonGovEntries.map((e) => e.parentId).filter(Boolean));
+  const unexploredBranches = nonGovEntries.filter(
     (e) => (e.evolveDecision === 'BRANCH' || e.evolveDecision === 'DRAFT') && !parentRefs.has(e.entryId)
   );
 
   const byRoute = new Map();
-  entries.forEach((e, globalIdx) => {
+  nonGovEntries.forEach((e, globalIdx) => {
     const r = e.routeId || 'main';
     if (!byRoute.has(r)) byRoute.set(r, []);
     byRoute.get(r).push({ ...e, _globalIdx: globalIdx });
@@ -1315,6 +1347,7 @@ export const VALID_EARLY_REASONS = new Set([
   'ORACLE_NO_HEADROOM',
   'ALL_MECHANISMS_COLLIDED',
   'MISSING_REQUIRED_HARDWARE',
+  'VERIFIED_DEAD_END',
 ]);
 export const VALID_NOVELTY_STAGES = new Set(['init', 'method', 'final']);
 export const VALID_NOVELTY_STATUSES = new Set(['CLEAR', 'OVERLAP_ADDED_BASELINE', 'COLLISION_SWITCH']);
@@ -1332,33 +1365,6 @@ const JUNK_FILENAME_RE = /(?:_v\d+|_final|_backup|_old|_copy|_fixed|^tmp_|\scopy
 const FORBIDDEN_TOPIC_WEIGHT_EXT_RE = /\.(?:pt|pth|ckpt|bin|safetensors|onnx|gguf)$/i;
 const MAX_TOPIC_FILE_BYTES = 5 * 1024 * 1024;
 const CODE_OR_CONFIG_EXT_RE = /\.(?:py|mjs|js|ts|sh|ps1|rs|cpp|cc|c|h|hpp|go|java|rb|lua|r|jl|sql|yaml|yml|json|toml)$/i;
-
-const BANNED_DOC_JARGON_PATTERNS = [
-  { label: 'passedGuardrails', re: /\bpassedGuardrails\b/ },
-  { label: 'configFingerprint', re: /\bconfigFingerprint\b/ },
-  { label: 'STAGE:*', re: /\bSTAGE:\s*[A-Z_]+\b/ },
-  { label: 'Gate N*', re: /\bGate\s+N\d+\b/i },
-  { label: 'HARD_COLLISION', re: /\bHARD_COLLISION\b/ },
-  { label: 'PARTIAL_OVERLAP', re: /\bPARTIAL_OVERLAP\b/ },
-  { label: 'NOVELTY_CLEAR', re: /\bNOVELTY_CLEAR\b/ },
-  { label: 'Tier-1..4', re: /\bTier-[1-4]\b/i },
-  { label: 'mechanismId', re: /\bmechanismId\b/ },
-  { label: 'att1..9', re: /\batt[1-9]\b/ },
-  { label: 'DIMINISHING_RETURNS', re: /\bDIMINISHING_RETURNS\b/ },
-  { label: 'FINISHER_EXTENSION', re: /\bFINISHER_EXTENSION\b/ },
-  { label: 'SUB_SOTA_ATTACK', re: /\bSUB_SOTA_ATTACK\b/ },
-  { label: 'POST_SOTA_EVIDENCE', re: /\bPOST_SOTA_EVIDENCE\b/ },
-  { label: 'Skeleton(I,O,L,B)', re: /Skeleton\s*\(\s*I\s*,/i },
-  { label: 'effectiveRounds', re: /\beffectiveRounds\b/ },
-  { label: 'debugDepth', re: /\bdebugDepth\b/ },
-  { label: 'donorRefs', re: /\bdonorRefs\b/ },
-  { label: 'complementaryArchive', re: /\bcomplementaryArchive\b/ },
-  { label: 'experienceRevision', re: /\bexperienceRevision\b/ },
-  { label: 'epistemicFocus', re: /\bepistemicFocus\b/ },
-  { label: 'protocolRevision', re: /\bprotocolRevision\b/ },
-  { label: 'predictedMetrics', re: /\bpredictedMetrics\b/ },
-  { label: 'costTier', re: /\bcostTier\b/ },
-];
 
 export function memoryDirPath(cwd) {
   return path.join(controlDir(cwd), 'memory');
@@ -1846,6 +1852,10 @@ function createInitialTopicMemoryFiles({ resolvedCwd, topicId, title, roundsPerT
       stagnationCounter: 0,
       experienceRevision: 0,
       experienceSha256: null,
+      livingHypothesisRevision: 0,
+      activeTacticalPivot: null,
+      earlyStopAuthorized: false,
+      openChallenges: [],
       contributionType: null,
       siteTracker: {},
       deadEndBlacklist: [],
@@ -1907,11 +1917,35 @@ export function initProjectWorkspace({
   maxActiveSlots = 2,
   minSignificantDelta = 0.005,
   diminishingReturnsLimit = 0,
+  requireKickoff = false,
+  kickoffGate = '',
+  autoApproveKickoff = false,
   force = false,
 } = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   fs.mkdirSync(resolvedCwd, { recursive: true });
+
+  const normKickoffGate = String(kickoffGate || '').trim().toLowerCase();
+  if (normKickoffGate && !['require', 'auto', 'skip'].includes(normKickoffGate)) {
+    throw makeError('INVALID_KICKOFF_GATE', `--kickoff-gate must be require, auto, or skip (got "${kickoffGate}").`);
+  }
+  const boolRequireKickoff =
+    requireKickoff !== undefined && requireKickoff !== null && requireKickoff !== ''
+      ? parseStrictBoolean(requireKickoff, 'require-kickoff', false)
+      : false;
+  const boolAutoApproveKickoff =
+    autoApproveKickoff !== undefined && autoApproveKickoff !== null && autoApproveKickoff !== ''
+      ? parseStrictBoolean(autoApproveKickoff, 'auto-approve-kickoff', false)
+      : false;
+  const kickoffRequired =
+    normKickoffGate === 'skip'
+      ? false
+      : Boolean(boolRequireKickoff || normKickoffGate === 'require');
+  const kickoffApproved =
+    normKickoffGate === 'skip' || normKickoffGate === 'auto' || boolAutoApproveKickoff
+      ? true
+      : !kickoffRequired;
 
   const normMode = String(mode || 'auto').trim().toLowerCase();
   if (!VALID_PROJECT_MODES.has(normMode)) {
@@ -2074,6 +2108,10 @@ export function initProjectWorkspace({
     preset: normPreset,
     roundsPerTopic: numRoundsPerTopic,
     activeTopic: primaryTopic,
+    kickoffRequired,
+    kickoffApproved,
+    livingHypothesisOnly: true,
+    tacticsLocked: false,
     baselineLocked: false,
     lockedBaselines: [],
     mountedReadOnlyPaths,
@@ -2132,7 +2170,7 @@ export function initProjectWorkspace({
     }
   }
 
-  if (topicIds.length > 1) {
+  if (topicIds.length > 1 && !(kickoffRequired && !kickoffApproved)) {
     const portMdPath = path.join(resolvedCwd, 'work', 'PORTFOLIO.md');
     if (force || !fs.existsSync(portMdPath)) {
       const portLines = [
@@ -2902,6 +2940,7 @@ export function memoryLockBaselines({
   canonicalTestIdsSha256,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
   const { project, portfolio, projPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
   const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
 
@@ -2948,7 +2987,7 @@ export function memoryLockBaselines({
 
   const bbPath = blackboardFilePath(resolvedCwd, topicId);
   const bb = readJsonPlainOrThrow(bbPath, 'BLACKBOARD_JSON', 'blackboard.json');
-  if (['SUCCEEDED', 'PIVOTED_AFTER_10', 'PIVOTED_EARLY'].includes(String(bb.status || '').toUpperCase())) {
+  if (CONCLUDED_TOPIC_STATUSES.has(String(bb.status || '').toUpperCase())) {
     throw makeError(
       'TOPIC_ALREADY_CONCLUDED',
       `Topic "${topicId}" is already concluded with status "${bb.status}" and sealed read-only.`
@@ -3275,6 +3314,7 @@ export function memoryRecordRound({
   strict = false,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  assertKickoffApproved(resolvedCwd, pluginSlug());
   const { project, portfolio, projPath, portPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
   const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
 
@@ -3283,7 +3323,7 @@ export function memoryRecordRound({
     throw makeError('UNKNOWN_TOPIC', `Topic "${topicId}" is not initialized in memory. Run "memory add-topic" or "project-init".`);
   }
   const bb = readJsonPlainOrThrow(bbPath, 'BLACKBOARD_JSON', 'blackboard.json');
-  if (['SUCCEEDED', 'PIVOTED_AFTER_10', 'PIVOTED_EARLY'].includes(String(bb.status || '').toUpperCase())) {
+  if (CONCLUDED_TOPIC_STATUSES.has(String(bb.status || '').toUpperCase())) {
     throw makeError(
       'TOPIC_ALREADY_CONCLUDED',
       `Topic "${topicId}" is already concluded with status "${bb.status}" and sealed read-only.`
@@ -3491,6 +3531,46 @@ export function memoryRecordRound({
     throw makeError(
       'BATCH_STAT_LEAKAGE_DETECTED',
       `Round ${topicId}/${roundId} failed the 10ms single-sample transform_eval canary (test-batch statistic leakage detected).`
+    );
+  }
+
+  // v1.4 Objective Skepticism on Positive Claims: reject unfair SOTA gain (`fairnessAuditFailed` / `uncontrolledComputeInflation`)
+  let rawBranchesSummaryUnfair = false;
+  const rawBranchesSumAbs = path.join(resolvedCwd, 'work', 'experiments', topicId, roundId, 'raw', 'branches-summary.json');
+  const rawBranchesSumSt = safeLstat(rawBranchesSumAbs);
+  if (rawBranchesSumSt && !rawBranchesSumSt.isSymbolicLink() && rawBranchesSumSt.isFile()) {
+    try {
+      const bsObj = JSON.parse(fs.readFileSync(rawBranchesSumAbs, 'utf8'));
+      if (isPlainObject(bsObj)) {
+        if (hasUnfairGainFlag(bsObj)) rawBranchesSummaryUnfair = true;
+        if (Array.isArray(bsObj.branches)) {
+          const effWin = normWinner && normWinner !== 'none' ? normWinner : String(bsObj.winner || '').trim().toLowerCase();
+          for (const bItem of bsObj.branches) {
+            if (!isPlainObject(bItem)) continue;
+            const bId = String(bItem.branchId ?? bItem.branch ?? '').trim().toLowerCase();
+            if (
+              (effWin && effWin !== 'none' ? bId === effWin : bsObj.branches.length === 1) &&
+              (hasUnfairGainFlag(bItem) || hasUnfairGainFlag(bItem.metrics))
+            ) {
+              rawBranchesSummaryUnfair = true;
+            }
+          }
+        }
+      }
+    } catch {
+      /* syntax already checked in harvestRoundBranchesSnapshot */
+    }
+  }
+  const unfairGainDetected =
+    hasUnfairGainFlag(parsedMetrics) ||
+    hasUnfairGainFlag(diskMetrics) ||
+    hasUnfairGainFlag(winRecord) ||
+    hasUnfairGainFlag(winRecord?.metrics) ||
+    rawBranchesSummaryUnfair;
+  if (boolBeatSota && unfairGainDetected) {
+    throw makeError(
+      'UNFAIR_GAIN_REJECTED',
+      `Round ${topicId}/${roundId} claims --beat-sota true, but metrics report fairnessAuditFailed or uncontrolledComputeInflation; unfair SOTA gains cannot be crowned champion.`
     );
   }
 
@@ -3929,6 +4009,7 @@ export function memoryRecordRound({
   let nextChampion = isPlainObject(bb.champion) ? { ...bb.champion } : null;
   const canCompeteForChampion =
     !cleanDeadEnd &&
+    !unfairGainDetected &&
     normWinner !== 'none' &&
     (harvested.sortedBranches.length === 0 || Boolean(normWinner)) &&
     (['explore', 'lean-down', 'multiseed'].includes(normKind) || normRoundMode === 'correction');
@@ -4221,8 +4302,12 @@ export function memoryConcludeTopic({
   if (!VALID_EARLY_REASONS.has(normEarly)) {
     throw makeError(
       'INVALID_EARLY_REASON',
-      `--early-reason must be NONE, ORACLE_NO_HEADROOM, ALL_MECHANISMS_COLLIDED, or MISSING_REQUIRED_HARDWARE (got "${earlyReason}").`
+      `--early-reason must be NONE, ORACLE_NO_HEADROOM, ALL_MECHANISMS_COLLIDED, MISSING_REQUIRED_HARDWARE, or VERIFIED_DEAD_END (got "${earlyReason}").`
     );
+  }
+
+  if (normEarly === 'VERIFIED_DEAD_END') {
+    assertVerifiedEarlyStop(resolvedCwd, topicId, bb);
   }
 
   const roundsPerTopic = Number(bb.roundsPerTopic || portfolio.roundsPerTopic || project.roundsPerTopic || 10);
@@ -4267,7 +4352,13 @@ export function memoryConcludeTopic({
     }
   }
 
-  const verdict = isSucceeded ? 'SUCCEEDED' : normEarly === 'NONE' ? 'PIVOTED_AFTER_10' : 'PIVOTED_EARLY';
+  const verdict = isSucceeded
+    ? 'SUCCEEDED'
+    : normEarly === 'NONE'
+      ? 'PIVOTED_AFTER_10'
+      : normEarly === 'VERIFIED_DEAD_END'
+        ? 'PIVOTED_EARLY_VERIFIED'
+        : 'PIVOTED_EARLY';
   const now = new Date().toISOString();
 
   bb.reproPassed = boolRepro;
@@ -4398,6 +4489,24 @@ export function memoryConcludeTopic({
   };
 }
 
+function readJsonPlainOptional(filePath, code, label) {
+  const lst = safeLstat(filePath);
+  if (!lst) return null;
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw makeError(`CORRUPT_${code}`, `${label} ("${filePath}") cannot be a symbolic link or non-file.`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (err) {
+    throw makeError(`CORRUPT_${code}`, `Invalid JSON in ${label} ("${filePath}"): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw makeError(`CORRUPT_${code}`, `${label} ("${filePath}") must be a JSON object.`);
+  }
+  return parsed;
+}
+
 export function memoryQuery({
   cwd = process.cwd(),
   mode = 'brief',
@@ -4425,6 +4534,9 @@ export function memoryQuery({
     .map(([name, s]) => ({ site: name, tries: s.tries, nonSotaTries: s.nonSotaTries }));
 
   if (normMode === 'brief') {
+    const openChallenges = Array.isArray(bb.openChallenges)
+      ? bb.openChallenges
+      : readOpenChallenges(resolvedCwd, topicId);
     return {
       ok: true,
       query: 'brief',
@@ -4437,6 +4549,10 @@ export function memoryQuery({
       baselineLocked: bb.baselineLocked,
       bestOpenSota: bb.bestOpenSota,
       champion: bb.champion,
+      livingHypothesisRevision: Number(bb.livingHypothesisRevision || 0),
+      activeTacticalPivot: bb.activeTacticalPivot || null,
+      earlyStopAuthorized: Boolean(bb.earlyStopAuthorized === true),
+      openChallenges,
       exhaustedSites,
       siteTracker: bb.siteTracker,
       deadEndCount: Array.isArray(bb.deadEndBlacklist) ? bb.deadEndBlacklist.length : 0,
@@ -4467,10 +4583,7 @@ export function memoryQuery({
       for (const t of Array.isArray(portfolio.topics) ? portfolio.topics : []) {
         let tBb = t.topicId === topicId ? bb : null;
         if (!tBb) {
-          const tBbPath = blackboardFilePath(resolvedCwd, t.topicId);
-          if (safeLstat(tBbPath)) {
-            tBb = readJsonPlainOrThrow(tBbPath, 'BLACKBOARD_JSON', 'blackboard.json');
-          }
+          tBb = readJsonPlainOptional(blackboardFilePath(resolvedCwd, t.topicId), 'BLACKBOARD_JSON', 'blackboard.json');
         }
         if (tBb) {
           for (const item of Array.isArray(tBb.deadEndBlacklist) ? tBb.deadEndBlacklist : []) {
@@ -4481,9 +4594,8 @@ export function memoryQuery({
             }
           }
         }
-        const tBasePath = baselinesFilePath(resolvedCwd, t.topicId);
-        if (safeLstat(tBasePath)) {
-          const tBase = readJsonPlainOrThrow(tBasePath, 'BASELINES_JSON', 'baselines.json');
+        const tBase = readJsonPlainOptional(baselinesFilePath(resolvedCwd, t.topicId), 'BASELINES_JSON', 'baselines.json');
+        if (tBase) {
           for (const sk of Array.isArray(tBase.skippedBaselines) ? tBase.skippedBaselines : []) {
             combinedSkipped.push({ topicId: t.topicId, ...(isPlainObject(sk) ? sk : { entry: sk }) });
           }
@@ -4500,9 +4612,9 @@ export function memoryQuery({
       };
     }
 
-    const baseData = fs.existsSync(baselinesFilePath(resolvedCwd, topicId))
-      ? readJsonPlainOrThrow(baselinesFilePath(resolvedCwd, topicId), 'BASELINES_JSON', 'baselines.json')
-      : { skippedBaselines: [] };
+    const baseData = readJsonPlainOptional(baselinesFilePath(resolvedCwd, topicId), 'BASELINES_JSON', 'baselines.json') || {
+      skippedBaselines: [],
+    };
     return {
       ok: true,
       query: 'blacklist',
@@ -4515,9 +4627,10 @@ export function memoryQuery({
   }
 
   if (normMode === 'matrix') {
-    const baseData = fs.existsSync(baselinesFilePath(resolvedCwd, topicId))
-      ? readJsonPlainOrThrow(baselinesFilePath(resolvedCwd, topicId), 'BASELINES_JSON', 'baselines.json')
-      : { baselines: [], bestOpenSota: null };
+    const baseData = readJsonPlainOptional(baselinesFilePath(resolvedCwd, topicId), 'BASELINES_JSON', 'baselines.json') || {
+      baselines: [],
+      bestOpenSota: null,
+    };
     const rounds = readTopicRoundsJsonl(resolvedCwd, topicId);
     return {
       ok: true,
@@ -4728,102 +4841,6 @@ export function checkNoveltyAudit({
     file: safeFile.relPosix,
     noveltyStatus: bb.noveltyStatus,
   };
-}
-
-function parseCommonMarkFenceLine(lineText) {
-  const m = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(lineText);
-  if (!m) return null;
-  const marker = m[1];
-  const ch = marker[0];
-  const len = marker.length;
-  const rest = m[2] || '';
-  return {
-    ch,
-    len,
-    rest,
-    canOpen: ch === '~' || !rest.includes('`'),
-    canClose: /^\s*$/.test(rest),
-  };
-}
-
-function inspectSingleHumanMarkdown(absPath, relPosix, maxLines, maxCodeBlockLines = 8) {
-  const fileViolations = [];
-  const raw = fs.readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n');
-  const trimmedTrailing = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
-  const lines = trimmedTrailing.length === 0 ? [] : trimmedTrailing.split('\n');
-
-  if (lines.length > maxLines) {
-    fileViolations.push({
-      file: relPosix,
-      rule: 'MAX_LINES_EXCEEDED',
-      line: maxLines + 1,
-      actualLines: lines.length,
-      maxLines,
-      detail: `"${relPosix}" has ${lines.length} lines (exceeds hard limit of <= ${maxLines} lines).`,
-    });
-  }
-
-  let inFence = false;
-  let fenceMarker = '';
-  let openFenceLen = 0;
-  let fenceStartLine = 0;
-  let fenceBodyLines = 0;
-
-  for (let i = 0; i < lines.length; i++) {
-    const lineText = lines[i];
-    const lineNo = i + 1;
-
-    // CommonMark-compliant fenced code block tracking (honors openFenceLen & ignores inline ```x```)
-    const fenceInfo = parseCommonMarkFenceLine(lineText);
-    if (!inFence && fenceInfo && fenceInfo.canOpen) {
-      inFence = true;
-      fenceMarker = fenceInfo.ch;
-      openFenceLen = fenceInfo.len;
-      fenceStartLine = lineNo;
-      fenceBodyLines = 0;
-    } else if (inFence && fenceInfo && fenceInfo.ch === fenceMarker && fenceInfo.len >= openFenceLen && fenceInfo.canClose) {
-      if (fenceBodyLines > maxCodeBlockLines) {
-        fileViolations.push({
-          file: relPosix,
-          rule: 'CODE_BLOCK_TOO_LONG',
-          line: fenceStartLine,
-          blockLines: fenceBodyLines,
-          maxCodeBlockLines,
-          detail: `"${relPosix}:${fenceStartLine}" contains a ${fenceBodyLines}-line code block (limit <= ${maxCodeBlockLines} lines; link raw logs/code instead).`,
-        });
-      }
-      inFence = false;
-      fenceMarker = '';
-      openFenceLen = 0;
-    } else if (inFence) {
-      fenceBodyLines++;
-    }
-
-    // Zero machine jargon scan across every line
-    for (const pat of BANNED_DOC_JARGON_PATTERNS) {
-      const m = pat.re.exec(lineText);
-      if (m) {
-        fileViolations.push({
-          file: relPosix,
-          rule: 'MACHINE_JARGON_FORBIDDEN',
-          term: m[0],
-          line: lineNo,
-          detail: `"${relPosix}:${lineNo}" contains forbidden internal machine jargon "${m[0]}".`,
-        });
-      }
-    }
-  }
-
-  if (inFence) {
-    fileViolations.push({
-      file: relPosix,
-      rule: 'UNCLOSED_CODE_BLOCK',
-      line: fenceStartLine,
-      detail: `"${relPosix}:${fenceStartLine}" has an unclosed fenced code block.`,
-    });
-  }
-
-  return fileViolations;
 }
 
 function isForbiddenPaperKitHeadingTitle(rawTitle) {
@@ -5326,6 +5343,13 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'data-profile',
   'per-sample-envelope',
   'prune',
+  'require-kickoff',
+  'auto-approve-kickoff',
+  'sanity-checked',
+  'q1-impl-clean',
+  'q2-fairness-checked',
+  'q3-sunk-cost-checked',
+  'reopen-kickoff',
 ]);
 
 function parseCliPositionalsAndFlags(argv) {
@@ -5403,12 +5427,32 @@ if (isMain) {
         maxActiveSlots: flags['max-active-slots'] ?? 2,
         minSignificantDelta: flags['min-delta'] ?? 0.005,
         diminishingReturnsLimit: flags['diminishing-limit'] ?? 0,
+        requireKickoff: flags['require-kickoff'],
+        kickoffGate: flags['kickoff-gate'] || '',
+        autoApproveKickoff: flags['auto-approve-kickoff'],
         force: Boolean(flags.force),
       });
       console.log(
         asJson
           ? JSON.stringify(res, null, 2)
-          : `PROJECT_INIT: mode=${res.mode} domain=${res.csDomain} activeTopic=${res.activeTopic} (${res.projectPath})`
+          : `PROJECT_INIT: mode=${res.mode} domain=${res.csDomain} activeTopic=${res.activeTopic} kickoffApproved=${res.project.kickoffApproved} (${res.projectPath})`
+      );
+    } else if (cmd === 'kickoff' && (sub === 'status' || !sub)) {
+      const res = kickoffStatus({ cwd });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `KICKOFF_STATUS: ${res.status} (kickoffRequired=${res.kickoffRequired} kickoffApproved=${res.kickoffApproved} brief=${res.briefPath})`
+      );
+    } else if (cmd === 'kickoff' && sub === 'approve') {
+      const res = kickoffApprove({
+        cwd,
+        note: flags.note || '',
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `KICKOFF_APPROVED: brief=${res.briefPath} tacticsLocked=${res.tacticsLocked} ledger=${res.ledgerEntryId}`
       );
     } else if (cmd === 'layout-check') {
       const res = checkWorkspaceLayout({ cwd, strict: Boolean(flags.strict) });
@@ -5460,6 +5504,41 @@ if (isMain) {
         asJson
           ? JSON.stringify(res, null, 2)
           : `EVOLUTION_MATRIX_FROZEN: ${res.topicId}/${res.roundId} mode=${res.roundMode} branches=${res.branchCount} (${res.matrixPath})`
+      );
+    } else if (cmd === 'evolution' && sub === 'challenge') {
+      const res = evolutionChallenge({
+        cwd,
+        topic: flags.topic || 'T1',
+        round: flags.round,
+        role: flags.role || '',
+        kind: flags.kind || '',
+        claim: flags.claim || '',
+        evidenceRefs: flags['evidence-refs'] ?? flags.evidence ?? '',
+        sanityChecked: flags['sanity-checked'],
+        proposedAction: flags['proposed-action'] || '',
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `EVOLUTION_CHALLENGE_FILED: ${res.challengeId} (${res.topicId}/${res.roundId} kind=${res.kind} role=${res.role})`
+      );
+    } else if (cmd === 'evolution' && sub === 'audit-challenge') {
+      const res = evolutionAuditChallenge({
+        cwd,
+        topic: flags.topic || 'T1',
+        challengeId: flags['challenge-id'] || flags.id || '',
+        verdict: flags.verdict || '',
+        q1ImplClean: flags['q1-impl-clean'],
+        q2FairnessChecked: flags['q2-fairness-checked'],
+        q3SunkCostChecked: flags['q3-sunk-cost-checked'],
+        reviewerRef: flags['reviewer-ref'] || '',
+        reopenKickoff: flags['reopen-kickoff'],
+        rationale: flags.rationale || '',
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `EVOLUTION_CHALLENGE_AUDITED: ${res.challengeId} verdict=${res.verdict} status=${res.status}`
       );
     } else if (cmd === 'memory' && (sub === 'add-topic' || sub === 'init')) {
       const res = memoryAddTopic({
@@ -5757,7 +5836,7 @@ if (isMain) {
       console.log(asJson ? JSON.stringify(res, null, 2) : `CACHE_FAILURE_ACTION: ${res.action}`);
     } else {
       console.log(
-        'Commands: project-init | layout-check | evolution <propose|freeze-matrix> | memory <init|add-topic|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
+        'Commands: project-init | kickoff <status|approve> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
       );
       process.exit(cmd ? 2 : 0);
     }

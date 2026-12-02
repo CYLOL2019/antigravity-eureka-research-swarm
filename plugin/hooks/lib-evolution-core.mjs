@@ -17,6 +17,7 @@ import * as path from 'node:path';
 import {
   FORBIDDEN_OBJECT_KEYS,
   atomicWriteJson,
+  baseShardRole,
   hasWindowsAdsStream,
   isPlainObject,
   pluginSlug,
@@ -24,6 +25,57 @@ import {
   resolveDeepestRealPath,
   safeOwnGet,
 } from './lib-swarm-scope.mjs';
+
+export const CONCLUDED_TOPIC_STATUSES = new Set([
+  'SUCCEEDED',
+  'PIVOTED_AFTER_10',
+  'PIVOTED_EARLY',
+  'PIVOTED_EARLY_VERIFIED',
+]);
+export const VALID_CHALLENGE_ROLES = new Set(['res-specialist', 'fw-integrator', 'res-evolver', 'res-reviewer']);
+export const VALID_CHALLENGE_KINDS = new Set([
+  'BOTTLENECK_MISMATCH',
+  'CEILING_LOCKED',
+  'EVAL_FLAW',
+  'SERENDIPITY',
+]);
+export const VALID_AUDIT_VERDICTS = new Set([
+  'REJECT_SLOPPY_TRY',
+  'APPROVE_TACTICAL_PIVOT',
+  'EARLY_STOP_SWITCH_TOPIC',
+  'ESCALATE_STRATEGIC_REFRAME',
+]);
+export const BANNED_DOC_JARGON_PATTERNS = [
+  { label: 'passedGuardrails', re: /\bpassedGuardrails\b/ },
+  { label: 'configFingerprint', re: /\bconfigFingerprint\b/ },
+  { label: 'STAGE:*', re: /\bSTAGE:\s*[A-Z_]+\b/ },
+  { label: 'Gate N*', re: /\bGate\s+N\d+\b/i },
+  { label: 'HARD_COLLISION', re: /\bHARD_COLLISION\b/ },
+  { label: 'PARTIAL_OVERLAP', re: /\bPARTIAL_OVERLAP\b/ },
+  { label: 'NOVELTY_CLEAR', re: /\bNOVELTY_CLEAR\b/ },
+  { label: 'Tier-1..4', re: /\bTier-[1-4]\b/i },
+  { label: 'mechanismId', re: /\bmechanismId\b/ },
+  { label: 'att1..9', re: /\batt[1-9]\b/ },
+  { label: 'DIMINISHING_RETURNS', re: /\bDIMINISHING_RETURNS\b/ },
+  { label: 'FINISHER_EXTENSION', re: /\bFINISHER_EXTENSION\b/ },
+  { label: 'SUB_SOTA_ATTACK', re: /\bSUB_SOTA_ATTACK\b/ },
+  { label: 'POST_SOTA_EVIDENCE', re: /\bPOST_SOTA_EVIDENCE\b/ },
+  { label: 'Skeleton(I,O,L,B)', re: /Skeleton\s*\(\s*I\s*,/i },
+  { label: 'effectiveRounds', re: /\beffectiveRounds\b/ },
+  { label: 'debugDepth', re: /\bdebugDepth\b/ },
+  { label: 'donorRefs', re: /\bdonorRefs\b/ },
+  { label: 'complementaryArchive', re: /\bcomplementaryArchive\b/ },
+  { label: 'experienceRevision', re: /\bexperienceRevision\b/ },
+  { label: 'epistemicFocus', re: /\bepistemicFocus\b/ },
+  { label: 'protocolRevision', re: /\bprotocolRevision\b/ },
+  { label: 'predictedMetrics', re: /\bpredictedMetrics\b/ },
+  { label: 'costTier', re: /\bcostTier\b/ },
+  { label: 'kickoffApproved', re: /\bkickoffApproved\b/ },
+  { label: 'challengeId', re: /\bchallengeId\b/ },
+  { label: 'auditVerdict', re: /\bauditVerdict\b/ },
+  { label: 'sanityChecked', re: /\bsanityChecked\b/ },
+  { label: 'earlyStopAuthorized', re: /\bearlyStopAuthorized\b/ },
+];
 
 export const VALID_ROUND_MODES = new Set(['search', 'evidence', 'correction']);
 export const VALID_INNOVATION_LAYERS = new Set(['L1', 'L2', 'L3', 'L4']);
@@ -183,6 +235,17 @@ export function donorsRootDirPath(cwd, topicId) {
   return path.join(path.resolve(cwd), `.${pluginSlug()}`, 'memory', 'topics', validateTopicIdStrict(topicId), 'donors');
 }
 
+export function challengesFilePath(cwd, topicId) {
+  return path.join(
+    path.resolve(cwd),
+    `.${pluginSlug()}`,
+    'memory',
+    'topics',
+    validateTopicIdStrict(topicId),
+    'challenges.jsonl'
+  );
+}
+
 function readJsonLinesSafe(filePath, errCode) {
   if (!fs.existsSync(filePath)) return [];
   const raw = fs.readFileSync(filePath, 'utf8').trim();
@@ -215,6 +278,42 @@ function gcdBigInt(a, b) {
     y = t;
   }
   return x === 0n ? 1n : x;
+}
+
+export function hasUnfairGainFlag(obj) {
+  if (!isPlainObject(obj)) return false;
+  const isTruthyFlag = (v) =>
+    v === true || (typeof v === 'string' && ['true', '1', 'yes'].includes(v.trim().toLowerCase()));
+  if (
+    isTruthyFlag(obj.fairnessAuditFailed) ||
+    isTruthyFlag(obj.fairness_audit_failed) ||
+    isTruthyFlag(obj.uncontrolledComputeInflation) ||
+    isTruthyFlag(obj.uncontrolled_compute_inflation)
+  ) {
+    return true;
+  }
+  if (isPlainObject(obj.fairness) && hasUnfairGainFlag(obj.fairness)) {
+    return true;
+  }
+  return false;
+}
+
+export function isKickoffApprovalPending(project) {
+  return Boolean(isPlainObject(project) && project.kickoffRequired === true && project.kickoffApproved !== true);
+}
+
+export function assertKickoffApproved(resolvedCwd, slug = pluginSlug()) {
+  const projState = readProjectConfig(path.resolve(resolvedCwd), slug);
+  if (projState.exists && projState.corrupt) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  if (projState.exists && isKickoffApprovalPending(projState.project)) {
+    throw makeError(
+      'KICKOFF_APPROVAL_REQUIRED',
+      'Phase 0 kickoff brief ("work/PORTFOLIO.md") has not been approved yet. Present work/PORTFOLIO.md to the user and run "research-ledger-cli.mjs kickoff approve" before starting heavy compute, locking baselines, or recording rounds.'
+    );
+  }
+  return projState;
 }
 
 export function hasForbiddenEnvelopeFlag(obj) {
@@ -530,7 +629,7 @@ function assertTopicNotConcluded(resolvedCwd, slug, topicId) {
   } catch {
     return;
   }
-  if (isPlainObject(bb) && ['SUCCEEDED', 'PIVOTED_AFTER_10', 'PIVOTED_EARLY'].includes(String(bb.status || '').toUpperCase())) {
+  if (isPlainObject(bb) && CONCLUDED_TOPIC_STATUSES.has(String(bb.status || '').toUpperCase())) {
     throw makeError(
       'TOPIC_ALREADY_CONCLUDED',
       `Topic "${topicId}" is already concluded with status "${bb.status}" and sealed read-only.`
@@ -615,10 +714,7 @@ export function evolutionPropose({
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
-  const projState = readProjectConfig(resolvedCwd, slug);
-  if (projState.exists && projState.corrupt) {
-    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
-  }
+  const projState = assertKickoffApproved(resolvedCwd, slug);
   const project = projState.project;
   const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
   const maxRounds = Number(project?.roundsPerTopic || 99);
@@ -757,10 +853,7 @@ export function evolutionFreezeMatrix({
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
-  const projState = readProjectConfig(resolvedCwd, slug);
-  if (projState.exists && projState.corrupt) {
-    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
-  }
+  const projState = assertKickoffApproved(resolvedCwd, slug);
   const project = projState.project;
   const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
   const maxRounds = Number(project?.roundsPerTopic || 99);
@@ -1138,10 +1231,7 @@ export function pruneRoundCore({
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
 
-  const projState = readProjectConfig(resolvedCwd, slug);
-  if (projState.exists && projState.corrupt) {
-    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
-  }
+  const projState = assertKickoffApproved(resolvedCwd, slug);
   const project = projState.project;
   const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
   const maxRounds = Number(project?.roundsPerTopic || 99);
@@ -1322,6 +1412,7 @@ export function pruneRoundCore({
                 ...(b.primaryMetric !== null ? { primary: b.primaryMetric } : {}),
                 ...(b.metrics?.n_test !== undefined ? { n_test: b.metrics.n_test } : {}),
                 ...(b.metrics?.test_ids_sha256 !== undefined ? { test_ids_sha256: b.metrics.test_ids_sha256 } : {}),
+                ...(hasUnfairGainFlag(b.metrics) ? { fairnessAuditFailed: true } : {}),
               }
             : null,
       })),
@@ -2624,4 +2715,799 @@ export function checkRoundCleanroomViolations(resolvedCwd) {
   }
 
   return violations;
+}
+
+// ============================================================================
+// 8. v1.4.0 Phase 0 Kickoff Gate, Empirical Challenge Whistleblowing &
+//    4-Question Objective Audit Engine (`kickoff`, `challenge`, `audit-challenge`)
+// ============================================================================
+
+export function parseCommonMarkFenceLine(lineText) {
+  const m = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(lineText);
+  if (!m) return null;
+  const marker = m[1];
+  const ch = marker[0];
+  const len = marker.length;
+  const rest = m[2] || '';
+  return {
+    ch,
+    len,
+    rest,
+    canOpen: ch === '~' || !rest.includes('`'),
+    canClose: /^\s*$/.test(rest),
+  };
+}
+
+export function inspectSingleHumanMarkdown(absPath, relPosix, maxLines, maxCodeBlockLines = 8) {
+  const fileViolations = [];
+  const raw = fs.readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n');
+  const trimmedTrailing = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+  const lines = trimmedTrailing.length === 0 ? [] : trimmedTrailing.split('\n');
+
+  if (lines.length > maxLines) {
+    fileViolations.push({
+      file: relPosix,
+      rule: 'MAX_LINES_EXCEEDED',
+      line: maxLines + 1,
+      actualLines: lines.length,
+      maxLines,
+      detail: `"${relPosix}" has ${lines.length} lines (exceeds hard limit of <= ${maxLines} lines).`,
+    });
+  }
+
+  let inFence = false;
+  let fenceMarker = '';
+  let openFenceLen = 0;
+  let fenceStartLine = 0;
+  let fenceBodyLines = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineText = lines[i];
+    const lineNo = i + 1;
+
+    const fenceInfo = parseCommonMarkFenceLine(lineText);
+    if (!inFence && fenceInfo && fenceInfo.canOpen) {
+      inFence = true;
+      fenceMarker = fenceInfo.ch;
+      openFenceLen = fenceInfo.len;
+      fenceStartLine = lineNo;
+      fenceBodyLines = 0;
+    } else if (inFence && fenceInfo && fenceInfo.ch === fenceMarker && fenceInfo.len >= openFenceLen && fenceInfo.canClose) {
+      if (fenceBodyLines > maxCodeBlockLines) {
+        fileViolations.push({
+          file: relPosix,
+          rule: 'CODE_BLOCK_TOO_LONG',
+          line: fenceStartLine,
+          blockLines: fenceBodyLines,
+          maxCodeBlockLines,
+          detail: `"${relPosix}:${fenceStartLine}" contains a ${fenceBodyLines}-line code block (limit <= ${maxCodeBlockLines} lines; link raw logs/code instead).`,
+        });
+      }
+      inFence = false;
+      fenceMarker = '';
+      openFenceLen = 0;
+    } else if (inFence) {
+      fenceBodyLines++;
+    }
+
+    for (const pat of BANNED_DOC_JARGON_PATTERNS) {
+      const m = pat.re.exec(lineText);
+      if (m) {
+        fileViolations.push({
+          file: relPosix,
+          rule: 'MACHINE_JARGON_FORBIDDEN',
+          term: m[0],
+          line: lineNo,
+          detail: `"${relPosix}:${lineNo}" contains forbidden internal machine jargon "${m[0]}".`,
+        });
+      }
+    }
+  }
+
+  if (inFence) {
+    fileViolations.push({
+      file: relPosix,
+      rule: 'UNCLOSED_CODE_BLOCK',
+      line: fenceStartLine,
+      detail: `"${relPosix}:${fenceStartLine}" has an unclosed fenced code block.`,
+    });
+  }
+
+  return fileViolations;
+}
+
+function atomicWriteText(targetPath, text) {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  fs.writeFileSync(tmpPath, text, 'utf8');
+  try {
+    fs.renameSync(tmpPath, targetPath);
+  } catch {
+    fs.copyFileSync(tmpPath, targetPath);
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function parseStrictBoolFlag(val, name, defaultVal = false) {
+  if (val === undefined || val === null || val === '') return defaultVal;
+  if (typeof val === 'boolean') return val;
+  const s = String(val).trim().toLowerCase();
+  if (['true', '1', 'yes'].includes(s)) return true;
+  if (['false', '0', 'no'].includes(s)) return false;
+  throw makeError('INVALID_BOOLEAN_PARAM', `Invalid boolean value "${val}" for "${name}" (expected true or false).`);
+}
+
+function verifyWorkspaceSubdirRegularFile(resolvedCwd, realCwd, rawRef, requiredPrefixPosix, missingErrCode) {
+  const trimmed = String(rawRef ?? '').trim();
+  if (!trimmed) {
+    throw makeError(missingErrCode, `Missing required file path under "${requiredPrefixPosix}/".`);
+  }
+  if (trimmed.includes('\0') || /^(?:\\\\|\/\/)/.test(trimmed) || hasWindowsAdsStream(trimmed)) {
+    throw makeError('OUTSIDE_WORKSPACE_PATH', `Path "${rawRef}" is invalid or contains forbidden NTFS ADS stream.`);
+  }
+  const lexAbs = path.resolve(resolvedCwd, trimmed);
+  if (hasWindowsAdsStream(trimmed, lexAbs)) {
+    throw makeError('OUTSIDE_WORKSPACE_PATH', `Path "${rawRef}" contains forbidden NTFS ADS stream.`);
+  }
+  const lexRel = path.relative(resolvedCwd, lexAbs);
+  if (
+    !lexRel ||
+    lexRel === '.' ||
+    lexRel === '..' ||
+    lexRel.startsWith(`..${path.sep}`) ||
+    lexRel.startsWith('../') ||
+    path.isAbsolute(lexRel) ||
+    /^[a-zA-Z]:/.test(lexRel)
+  ) {
+    throw makeError('OUTSIDE_WORKSPACE_PATH', `Path "${rawRef}" escapes workspace "${resolvedCwd}".`);
+  }
+
+  // Walk every segment from workspace root via lstatSync to block symlinks & junctions
+  let cur = resolvedCwd;
+  for (const seg of lexRel.split(/[\\/]+/).filter(Boolean)) {
+    cur = path.join(cur, seg);
+    const segStat = safeLstat(cur);
+    if (!segStat) break;
+    if (segStat.isSymbolicLink()) {
+      const realDest = resolveDeepestRealPath(lexAbs);
+      const destRel = path.relative(realCwd, realDest);
+      if (
+        !destRel ||
+        destRel === '..' ||
+        destRel.startsWith(`..${path.sep}`) ||
+        destRel.startsWith('../') ||
+        path.isAbsolute(destRel) ||
+        /^[a-zA-Z]:/.test(destRel)
+      ) {
+        throw makeError('OUTSIDE_WORKSPACE_PATH', `Symbolic link "${rawRef}" escapes workspace "${resolvedCwd}".`);
+      }
+      throw makeError(missingErrCode, `Symbolic link or directory junction "${rawRef}" is forbidden.`);
+    }
+  }
+
+  const lexRelPosix = lexRel.replace(/\\/g, '/').replace(/\/+$/, '');
+  const lowerRel = lexRelPosix.toLowerCase();
+  const reqLower = requiredPrefixPosix.toLowerCase().replace(/\/+$/, '');
+  if (reqLower === 'work') {
+    if (lowerRel === 'work') {
+      throw makeError(missingErrCode, `"${rawRef}" is a directory, not a regular evidence file under work/.`);
+    }
+    if (!lowerRel.startsWith('work/')) {
+      throw makeError('OUTSIDE_WORKSPACE_PATH', `Evidence file "${rawRef}" must reside strictly under "<cwd>/work/".`);
+    }
+  } else if (!lowerRel.startsWith(`${reqLower}/`)) {
+    throw makeError(
+      missingErrCode,
+      `File "${rawRef}" ("${lexRelPosix}") must reside strictly under "${requiredPrefixPosix}/".`
+    );
+  }
+
+  const realTarget = resolveDeepestRealPath(lexAbs);
+  const realPrefixAbs = path.join(realCwd, ...requiredPrefixPosix.split('/'));
+  const relToPrefix = path.relative(realPrefixAbs, realTarget);
+  if (
+    !relToPrefix ||
+    relToPrefix === '.' ||
+    relToPrefix === '..' ||
+    relToPrefix.startsWith(`..${path.sep}`) ||
+    relToPrefix.startsWith('../') ||
+    path.isAbsolute(relToPrefix) ||
+    /^[a-zA-Z]:/.test(relToPrefix)
+  ) {
+    throw makeError(missingErrCode, `Resolved path "${rawRef}" is outside "${requiredPrefixPosix}/".`);
+  }
+
+  const st = safeLstat(lexAbs);
+  if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0) {
+    throw makeError(missingErrCode, `Required evidence/review file "${lexRelPosix}" does not exist or is empty.`);
+  }
+  const buf = fs.readFileSync(lexAbs);
+  if (buf.length === 0 || (!isBinaryContentBuffer(buf) && buf.toString('utf8').trim().length === 0)) {
+    throw makeError(missingErrCode, `Required evidence/review file "${lexRelPosix}" cannot be empty or whitespace-only.`);
+  }
+
+  return lexRelPosix;
+}
+
+export function kickoffStatus({ cwd = process.cwd() } = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  const projState = readProjectConfig(resolvedCwd, slug);
+  if (projState.exists && projState.corrupt) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  if (!projState.exists || !projState.project) {
+    throw makeError('PROJECT_MANIFEST', `project.json not found at "${projState.path}". Run "project-init" first.`);
+  }
+  const project = projState.project;
+  const kickoffRequired = Boolean(project.kickoffRequired === true);
+  const kickoffApproved = kickoffRequired ? project.kickoffApproved === true : project.kickoffApproved !== false;
+  const status = kickoffRequired && !kickoffApproved ? 'AWAITING_USER_APPROVAL' : 'APPROVED';
+  return {
+    ok: true,
+    kickoffRequired,
+    kickoffApproved,
+    livingHypothesisOnly: project.livingHypothesisOnly !== false,
+    tacticsLocked: false,
+    strategicReframePending: Boolean(project.strategicReframePending === true),
+    status,
+    briefPath: 'work/PORTFOLIO.md',
+    kickoffApprovedAt: project.kickoffApprovedAt || null,
+    kickoffNote: project.kickoffNote ?? null,
+  };
+}
+
+export function kickoffApprove({ cwd = process.cwd(), note = '', extraDocCheck = null } = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  const realCwd = resolveDeepestRealPath(resolvedCwd);
+  const projState = readProjectConfig(resolvedCwd, slug);
+  if (projState.exists && projState.corrupt) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  if (!projState.exists || !projState.project) {
+    throw makeError('PROJECT_MANIFEST', `project.json not found at "${projState.path}". Run "project-init" first.`);
+  }
+
+  const workDirAbs = path.join(resolvedCwd, 'work');
+  const workSt = safeLstat(workDirAbs);
+  if (!workSt || workSt.isSymbolicLink() || !workSt.isDirectory()) {
+    throw makeError('INVALID_KICKOFF_BRIEF', 'Kickoff brief check failed: "work/" directory is missing or a symbolic link.');
+  }
+
+  const briefRel = 'work/PORTFOLIO.md';
+  const briefAbs = path.join(workDirAbs, 'PORTFOLIO.md');
+  if (hasWindowsAdsStream(briefRel, briefAbs)) {
+    throw makeError('INVALID_KICKOFF_BRIEF', 'Kickoff brief path contains forbidden NTFS ADS stream.');
+  }
+  const briefSt = safeLstat(briefAbs);
+  if (!briefSt || briefSt.isSymbolicLink() || !briefSt.isFile() || briefSt.size === 0) {
+    throw makeError(
+      'INVALID_KICKOFF_BRIEF',
+      'Kickoff brief "work/PORTFOLIO.md" is missing, empty, or a symbolic link (write <=80-line plain-language kickoff brief first).'
+    );
+  }
+  const realBrief = resolveDeepestRealPath(briefAbs);
+  const relCheck = path.relative(realCwd, realBrief);
+  if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck) || /^[a-zA-Z]:/.test(relCheck)) {
+    throw makeError('INVALID_KICKOFF_BRIEF', 'Kickoff brief "work/PORTFOLIO.md" resolves outside workspace.');
+  }
+  const briefBuf = fs.readFileSync(briefAbs);
+  if (isBinaryContentBuffer(briefBuf) || briefBuf.toString('utf8').trim().length === 0) {
+    throw makeError('INVALID_KICKOFF_BRIEF', 'Kickoff brief "work/PORTFOLIO.md" must be a non-empty plain-text Markdown file.');
+  }
+
+  const briefViolations = inspectSingleHumanMarkdown(briefAbs, briefRel, 80, 8);
+  if (briefViolations.length > 0) {
+    const first = briefViolations[0];
+    throw makeError('INVALID_KICKOFF_BRIEF', `Kickoff brief purity check failed (${first.rule}): ${first.detail}`);
+  }
+
+  if (typeof extraDocCheck === 'function') {
+    const docRes = extraDocCheck(resolvedCwd);
+    if (docRes && docRes.ok === false && Array.isArray(docRes.violations) && docRes.violations.length > 0) {
+      const first = docRes.violations[0];
+      throw makeError('INVALID_KICKOFF_BRIEF', `Human doc purity check failed (${first.rule}): ${first.detail}`);
+    }
+  }
+
+  const now = new Date().toISOString();
+  const cleanNote = String(note ?? '').replace(/\r?\n+/g, ' ').trim();
+  const updatedProject = {
+    ...projState.project,
+    kickoffApproved: true,
+    livingHypothesisOnly: true,
+    tacticsLocked: false,
+    strategicReframePending: false,
+    kickoffApprovedAt: now,
+    kickoffNote: cleanNote,
+    updatedAt: now,
+  };
+  atomicWriteJson(projState.path, updatedProject);
+
+  // Append immutable kickoff approval audit record to ledger.jsonl
+  const ledgerPath = path.join(resolvedCwd, `.${slug}`, 'ledger.jsonl');
+  const ledgerSt = safeLstat(ledgerPath);
+  if (ledgerSt && ledgerSt.isSymbolicLink()) {
+    throw makeError('CORRUPT_LEDGER_JSONL', `ledger.jsonl ("${ledgerPath}") cannot be a symbolic link.`);
+  }
+  const existingEntries = readJsonLinesSafe(ledgerPath, 'CORRUPT_LEDGER_JSONL');
+  let seq = 1;
+  while (existingEntries.some((e) => e.entryId === `kickoff-approve-${seq}`)) {
+    seq += 1;
+  }
+  const ledgerEntry = {
+    entryId: `kickoff-approve-${seq}`,
+    governanceEvent: true,
+    event: 'KICKOFF_APPROVED',
+    round: 0,
+    parentId: null,
+    routeId: 'kickoff',
+    csDomain: String(updatedProject.csDomain || 'general-cs'),
+    hypothesis: 'Phase 0 living kickoff brief approved; heavy compute and R0+ experimentation unlocked (tacticsLocked=false).',
+    rationaleFromPrev: cleanNote || 'User reviewed and approved work/PORTFOLIO.md.',
+    atomicChange: 'kickoffApproved=true, tacticsLocked=false',
+    dataProvenance: { dataVersion: 'phase0-kickoff', selectionRationale: 'User kickoff gate approval' },
+    roundCost: { gpuHours: 0, wallMinutes: 0, apiUsd: 0, tokens: 0 },
+    configFingerprint: '',
+    smokePassed: true,
+    metrics: {},
+    deltaFromParent: 0,
+    outcomeType: 'POSITIVE',
+    reviewVerdict: 'PASS',
+    evolveDecision: 'KEEP',
+    debugDepth: 0,
+    evidencePaths: [briefRel],
+    kickoffNote: cleanNote,
+    timestamp: now,
+  };
+  fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+  fs.appendFileSync(ledgerPath, JSON.stringify(ledgerEntry) + '\n', 'utf8');
+
+  return {
+    ok: true,
+    status: 'APPROVED',
+    kickoffRequired: Boolean(updatedProject.kickoffRequired === true),
+    kickoffApproved: true,
+    livingHypothesisOnly: true,
+    tacticsLocked: false,
+    strategicReframePending: false,
+    kickoffApprovedAt: now,
+    kickoffNote: cleanNote,
+    briefPath: briefRel,
+    ledgerEntryId: ledgerEntry.entryId,
+    project: updatedProject,
+  };
+}
+
+export function readTopicChallenges(cwd, topicId) {
+  const cPath = challengesFilePath(cwd, topicId);
+  const st = safeLstat(cPath);
+  if (!st) return [];
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw makeError('CORRUPT_CHALLENGES_JSONL', `challenges.jsonl ("${cPath}") cannot be a symbolic link or non-file.`);
+  }
+  return readJsonLinesSafe(cPath, 'CORRUPT_CHALLENGES_JSONL');
+}
+
+export function readOpenChallenges(cwd, topicId) {
+  return readTopicChallenges(cwd, topicId).filter((c) => String(c.status || '').toUpperCase() === 'OPEN');
+}
+
+function normalizeChallengeRound(rawRound, maxRounds, fallbackCompleted = 0) {
+  if (rawRound === undefined || rawRound === null || String(rawRound).trim() === '') {
+    const rNum = Math.max(0, Math.floor(Number(fallbackCompleted || 0)));
+    return { roundNum: rNum, roundId: rNum === 0 ? 'R0' : `r${String(rNum).padStart(2, '0')}` };
+  }
+  const s = String(rawRound).trim();
+  if (/^r?0$/i.test(s)) {
+    return { roundNum: 0, roundId: 'R0' };
+  }
+  return normalizePositiveRound(s, maxRounds);
+}
+
+export function evolutionChallenge({
+  cwd = process.cwd(),
+  topic = 'T1',
+  round,
+  role = '',
+  kind = '',
+  claim = '',
+  evidenceRefs = [],
+  sanityChecked = false,
+  proposedAction = '',
+} = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  const realCwd = resolveDeepestRealPath(resolvedCwd);
+  const projState = readProjectConfig(resolvedCwd, slug);
+  if (projState.exists && projState.corrupt) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  const project = projState.project;
+  const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
+
+  assertTopicNotConcluded(resolvedCwd, slug, topicId);
+
+  const bbPath = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId, 'blackboard.json');
+  const bbStat = safeLstat(bbPath);
+  if (!bbStat) {
+    throw makeError('UNKNOWN_TOPIC', `Topic "${topicId}" is not initialized in memory. Run "project-init" or "memory add-topic" first.`);
+  }
+  if (bbStat.isSymbolicLink() || !bbStat.isFile()) {
+    throw makeError('CORRUPT_BLACKBOARD_JSON', `blackboard.json ("${bbPath}") cannot be a symbolic link or non-file.`);
+  }
+  let bb;
+  try {
+    bb = JSON.parse(fs.readFileSync(bbPath, 'utf8'));
+  } catch (err) {
+    throw makeError('CORRUPT_BLACKBOARD_JSON', `Invalid JSON in "${bbPath}": ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!isPlainObject(bb)) {
+    throw makeError('CORRUPT_BLACKBOARD_JSON', `blackboard.json ("${bbPath}") must be a JSON object.`);
+  }
+
+  const maxRounds = Number(bb.roundsPerTopic || project?.roundsPerTopic || 99);
+  const roundInfo = normalizeChallengeRound(round, maxRounds, bb.completedRounds);
+
+  const cleanRole = String(role ?? '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+  const normBaseRole = baseShardRole(cleanRole);
+  if (!cleanRole || !VALID_CHALLENGE_ROLES.has(normBaseRole)) {
+    throw makeError(
+      'INVALID_CHALLENGE_ROLE',
+      `--role must be res-specialist, fw-integrator, res-evolver, or res-reviewer (got "${role}").`
+    );
+  }
+
+  const normKind = String(kind ?? '').trim().toUpperCase();
+  if (!VALID_CHALLENGE_KINDS.has(normKind)) {
+    throw makeError(
+      'INVALID_CHALLENGE_KIND',
+      `--kind must be BOTTLENECK_MISMATCH, CEILING_LOCKED, EVAL_FLAW, or SERENDIPITY (got "${kind}").`
+    );
+  }
+
+  const cleanClaim = String(claim ?? '').replace(/\r?\n+/g, ' ').trim();
+  if (!cleanClaim) {
+    throw makeError('MISSING_CHALLENGE_CLAIM', 'A non-empty --claim is required for evolution challenge.');
+  }
+
+  const cleanAction = String(proposedAction ?? '').replace(/\r?\n+/g, ' ').trim();
+  if (!cleanAction) {
+    throw makeError('MISSING_PROPOSED_ACTION', 'A non-empty --proposed-action is required for evolution challenge.');
+  }
+
+  const isSanityTrue =
+    sanityChecked === true ||
+    (typeof sanityChecked === 'string' && sanityChecked.trim().toLowerCase() === 'true');
+  if (!isSanityTrue) {
+    throw makeError(
+      'SANITY_CHECK_REQUIRED',
+      '--sanity-checked must be explicitly true (confirming low-level implementation bugs, normalization, learning rate, and toy-sample checks have been ruled out before challenging direction).'
+    );
+  }
+
+  const rawRefs = parseCsvList(evidenceRefs);
+  if (rawRefs.length === 0) {
+    throw makeError(
+      'MISSING_CHALLENGE_EVIDENCE',
+      '--evidence-refs must provide at least one real non-empty evidence file under "<cwd>/work/".'
+    );
+  }
+  const verifiedRefs = [];
+  for (const ref of rawRefs) {
+    const relPosix = verifyWorkspaceSubdirRegularFile(resolvedCwd, realCwd, ref, 'work', 'MISSING_CHALLENGE_EVIDENCE');
+    if (!verifiedRefs.includes(relPosix)) {
+      verifiedRefs.push(relPosix);
+    }
+  }
+
+  const existing = readTopicChallenges(resolvedCwd, topicId);
+  let seq = existing.length + 1;
+  while (existing.some((c) => String(c.challengeId || '').toUpperCase() === `CH-${String(seq).padStart(3, '0')}`)) {
+    seq += 1;
+  }
+  const challengeId = `CH-${String(seq).padStart(3, '0')}`;
+  const now = new Date().toISOString();
+
+  const challengeRecord = {
+    schemaVersion: '1.4',
+    challengeId,
+    topicId,
+    round: roundInfo.roundNum,
+    roundId: roundInfo.roundId,
+    role: cleanRole,
+    baseRole: normBaseRole,
+    kind: normKind,
+    status: 'OPEN',
+    claim: cleanClaim,
+    evidenceRefs: verifiedRefs,
+    sanityChecked: true,
+    proposedAction: cleanAction,
+    createdAt: now,
+    audit: null,
+  };
+
+  const cFile = challengesFilePath(resolvedCwd, topicId);
+  assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, path.dirname(cFile), 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
+  fs.mkdirSync(path.dirname(cFile), { recursive: true });
+  fs.appendFileSync(cFile, JSON.stringify(challengeRecord) + '\n', 'utf8');
+
+  const openChallenges = [...existing.filter((c) => c.status === 'OPEN'), challengeRecord];
+  bb.openChallenges = openChallenges;
+  bb.updatedAt = now;
+  atomicWriteJson(bbPath, bb);
+
+  return {
+    ok: true,
+    challengeId,
+    topicId,
+    round: roundInfo.roundNum,
+    roundId: roundInfo.roundId,
+    status: 'OPEN',
+    kind: normKind,
+    role: cleanRole,
+    evidenceRefs: verifiedRefs,
+    challenge: challengeRecord,
+    challengesPath: `.${slug}/memory/topics/${topicId}/challenges.jsonl`,
+    openChallengesCount: openChallenges.length,
+  };
+}
+
+export function evolutionAuditChallenge({
+  cwd = process.cwd(),
+  topic = 'T1',
+  challengeId = '',
+  verdict = '',
+  q1ImplClean = false,
+  q2FairnessChecked = false,
+  q3SunkCostChecked = false,
+  reviewerRef = '',
+  reopenKickoff = false,
+  rationale = '',
+} = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  const realCwd = resolveDeepestRealPath(resolvedCwd);
+  const projState = readProjectConfig(resolvedCwd, slug);
+  if (projState.exists && projState.corrupt) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  const topicId = validateTopicIdStrict(topic || projState.project?.activeTopic || 'T1');
+
+  assertTopicNotConcluded(resolvedCwd, slug, topicId);
+
+  const normVerdict = String(verdict ?? '').trim().toUpperCase();
+  if (!VALID_AUDIT_VERDICTS.has(normVerdict)) {
+    throw makeError(
+      'INVALID_AUDIT_VERDICT',
+      `--verdict must be REJECT_SLOPPY_TRY, APPROVE_TACTICAL_PIVOT, EARLY_STOP_SWITCH_TOPIC, or ESCALATE_STRATEGIC_REFRAME (got "${verdict}").`
+    );
+  }
+
+  const normChId = String(challengeId ?? '').trim().toUpperCase();
+  const challenges = readTopicChallenges(resolvedCwd, topicId);
+  const idx = challenges.findIndex((c) => String(c.challengeId || '').toUpperCase() === normChId);
+  if (!normChId || idx < 0 || String(challenges[idx].status || '').toUpperCase() !== 'OPEN') {
+    throw makeError(
+      'UNKNOWN_OR_CLOSED_CHALLENGE',
+      `Challenge "${challengeId}" does not exist or is no longer OPEN for topic "${topicId}".`
+    );
+  }
+
+  const cleanRationale = String(rationale ?? '').replace(/\r?\n+/g, ' ').trim();
+  if (cleanRationale.length < 10) {
+    throw makeError(
+      'INVALID_AUDIT_RATIONALE',
+      `--rationale must provide objective reasoning of at least 10 characters (got ${cleanRationale.length}).`
+    );
+  }
+
+  const boolQ1 = parseStrictBoolFlag(q1ImplClean, 'q1-impl-clean', false);
+  const boolQ2 = parseStrictBoolFlag(q2FairnessChecked, 'q2-fairness-checked', false);
+  const boolQ3 = parseStrictBoolFlag(q3SunkCostChecked, 'q3-sunk-cost-checked', false);
+  const boolReopenKickoff = parseStrictBoolFlag(reopenKickoff, 'reopen-kickoff', false);
+
+  let verifiedReviewerRel = null;
+  let nextChallengeStatus = 'CLOSED';
+
+  if (normVerdict === 'REJECT_SLOPPY_TRY') {
+    nextChallengeStatus = 'REJECTED';
+  } else if (normVerdict === 'APPROVE_TACTICAL_PIVOT') {
+    if (!boolQ1 || !boolQ3) {
+      throw makeError(
+        'UNVERIFIED_CHALLENGE_ACCEPTANCE',
+        'APPROVE_TACTICAL_PIVOT requires both --q1-impl-clean true and --q3-sunk-cost-checked true (never accept a pivot without verifying implementation cleanliness and sunk-cost discipline).'
+      );
+    }
+    nextChallengeStatus = 'APPROVED_TACTICAL_PIVOT';
+  } else if (normVerdict === 'EARLY_STOP_SWITCH_TOPIC') {
+    if (!boolQ1 || !boolQ2 || !boolQ3) {
+      throw makeError(
+        'UNVERIFIED_CHALLENGE_ACCEPTANCE',
+        'EARLY_STOP_SWITCH_TOPIC requires --q1-impl-clean true, --q2-fairness-checked true, and --q3-sunk-cost-checked true.'
+      );
+    }
+    verifiedReviewerRel = verifyWorkspaceSubdirRegularFile(
+      resolvedCwd,
+      realCwd,
+      reviewerRef,
+      'work/reviews',
+      'REVIEWER_CONFIRMATION_REQUIRED'
+    );
+    nextChallengeStatus = 'APPROVED_EARLY_STOP';
+  } else if (normVerdict === 'ESCALATE_STRATEGIC_REFRAME') {
+    if (!boolQ1) {
+      throw makeError(
+        'UNVERIFIED_CHALLENGE_ACCEPTANCE',
+        'ESCALATE_STRATEGIC_REFRAME requires --q1-impl-clean true before escalating fundamental premise/dataset flaws to the user.'
+      );
+    }
+    nextChallengeStatus = 'ESCALATED_STRATEGIC_REFRAME';
+  }
+
+  const bbPath = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId, 'blackboard.json');
+  const bbStat = safeLstat(bbPath);
+  if (!bbStat || bbStat.isSymbolicLink() || !bbStat.isFile()) {
+    throw makeError('UNKNOWN_TOPIC', `Topic "${topicId}" blackboard.json is missing or invalid.`);
+  }
+  const bb = sanitizeObj(JSON.parse(fs.readFileSync(bbPath, 'utf8')));
+  const now = new Date().toISOString();
+  const target = challenges[idx];
+
+  const auditObj = {
+    verdict: normVerdict,
+    q1ImplClean: boolQ1,
+    q2FairnessChecked: boolQ2,
+    q3SunkCostChecked: boolQ3,
+    reviewerRef: verifiedReviewerRel,
+    reopenKickoff: normVerdict === 'ESCALATE_STRATEGIC_REFRAME' ? boolReopenKickoff : false,
+    retestRequired: normVerdict === 'REJECT_SLOPPY_TRY',
+    rationale: cleanRationale,
+    auditedAt: now,
+  };
+
+  const updatedChallenge = {
+    ...target,
+    status: nextChallengeStatus,
+    audit: auditObj,
+    updatedAt: now,
+  };
+  challenges[idx] = updatedChallenge;
+
+  const cFile = challengesFilePath(resolvedCwd, topicId);
+  assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, path.dirname(cFile), 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
+  const serializedChallenges = challenges.map((c) => JSON.stringify(c)).join('\n') + '\n';
+  atomicWriteText(cFile, serializedChallenges);
+
+  // Apply verdict side-effects to blackboard.json & project.json
+  if (normVerdict === 'REJECT_SLOPPY_TRY') {
+    bb.lastRejectedChallenge = {
+      challengeId: target.challengeId,
+      roundId: target.roundId,
+      rationale: cleanRationale,
+      retestRequired: true,
+      rejectedAt: now,
+    };
+  } else if (normVerdict === 'APPROVE_TACTICAL_PIVOT') {
+    const nextRev = Number(bb.livingHypothesisRevision || 0) + 1;
+    bb.livingHypothesisRevision = nextRev;
+    bb.activeTacticalPivot = {
+      challengeId: target.challengeId,
+      roundId: target.roundId,
+      kind: target.kind,
+      claim: target.claim,
+      proposedAction: target.proposedAction,
+      rationale: cleanRationale,
+      livingHypothesisRevision: nextRev,
+      approvedAt: now,
+    };
+    bb.recommendedNextFocus = `TACTICAL_PIVOT (${target.challengeId}): ${target.proposedAction}`;
+  } else if (normVerdict === 'EARLY_STOP_SWITCH_TOPIC') {
+    bb.earlyStopAuthorized = true;
+    bb.earlyStopAudit = {
+      challengeId: target.challengeId,
+      roundId: target.roundId,
+      kind: target.kind,
+      reviewerRef: verifiedReviewerRel,
+      rationale: cleanRationale,
+      authorizedAt: now,
+    };
+    const deadEnds = Array.isArray(bb.deadEndBlacklist) ? [...bb.deadEndBlacklist] : [];
+    if (!deadEnds.some((d) => d.challengeId === target.challengeId)) {
+      deadEnds.push({
+        topicId,
+        round: target.round,
+        roundId: target.roundId,
+        challengeId: target.challengeId,
+        site: target.kind,
+        summary: target.claim,
+        reason: cleanRationale,
+      });
+    }
+    bb.deadEndBlacklist = deadEnds;
+    bb.recommendedNextFocus = `EARLY_STOP_AUTHORIZED (${target.challengeId}): run memory conclude-topic --topic ${topicId} --early-reason VERIFIED_DEAD_END to seal "${topicId}" and switch to next candidate topic.`;
+  } else if (normVerdict === 'ESCALATE_STRATEGIC_REFRAME') {
+    bb.strategicReframePending = true;
+    bb.lastStrategicReframe = {
+      challengeId: target.challengeId,
+      roundId: target.roundId,
+      kind: target.kind,
+      rationale: cleanRationale,
+      reopenKickoff: boolReopenKickoff,
+      escalatedAt: now,
+    };
+    if (projState.exists && projState.project) {
+      const updatedProj = {
+        ...projState.project,
+        strategicReframePending: true,
+        ...(boolReopenKickoff ? { kickoffRequired: true, kickoffApproved: false } : {}),
+        updatedAt: now,
+      };
+      atomicWriteJson(projState.path, updatedProj);
+    }
+  }
+
+  bb.openChallenges = challenges.filter((c) => c.status === 'OPEN');
+  bb.updatedAt = now;
+  atomicWriteJson(bbPath, bb);
+
+  return {
+    ok: true,
+    topicId,
+    challengeId: target.challengeId,
+    verdict: normVerdict,
+    status: nextChallengeStatus,
+    audit: auditObj,
+    challenge: updatedChallenge,
+    livingHypothesisRevision: Number(bb.livingHypothesisRevision || 0),
+    activeTacticalPivot: bb.activeTacticalPivot || null,
+    earlyStopAuthorized: Boolean(bb.earlyStopAuthorized === true),
+    strategicReframePending: Boolean(bb.strategicReframePending === true),
+    reopenKickoff: normVerdict === 'ESCALATE_STRATEGIC_REFRAME' ? boolReopenKickoff : false,
+  };
+}
+
+export function assertVerifiedEarlyStop(resolvedCwd, topicId, bb) {
+  const realCwd = resolveDeepestRealPath(path.resolve(resolvedCwd));
+  const authorizedInBb =
+    isPlainObject(bb) &&
+    (bb.earlyStopAuthorized === true || (isPlainObject(bb.earlyStopAuthorized) && bb.earlyStopAuthorized.authorized === true));
+  if (!authorizedInBb) {
+    throw makeError(
+      'UNAUDITED_EARLY_STOP',
+      `Cannot conclude topic "${topicId}" early with VERIFIED_DEAD_END: no approved "evolution audit-challenge --verdict EARLY_STOP_SWITCH_TOPIC" authorization exists.`
+    );
+  }
+  const challenges = readTopicChallenges(resolvedCwd, topicId);
+  const matchingAudit = challenges.find(
+    (c) =>
+      String(c.status || '').toUpperCase() === 'APPROVED_EARLY_STOP' &&
+      isPlainObject(c.audit) &&
+      c.audit.verdict === 'EARLY_STOP_SWITCH_TOPIC' &&
+      typeof c.audit.reviewerRef === 'string' &&
+      c.audit.reviewerRef.trim().length > 0
+  );
+  if (!matchingAudit) {
+    throw makeError(
+      'UNAUDITED_EARLY_STOP',
+      `Cannot conclude topic "${topicId}" early with VERIFIED_DEAD_END: missing verified EARLY_STOP_SWITCH_TOPIC challenge record in challenges.jsonl.`
+    );
+  }
+  verifyWorkspaceSubdirRegularFile(
+    path.resolve(resolvedCwd),
+    realCwd,
+    matchingAudit.audit.reviewerRef,
+    'work/reviews',
+    'UNAUDITED_EARLY_STOP'
+  );
+  return matchingAudit;
 }

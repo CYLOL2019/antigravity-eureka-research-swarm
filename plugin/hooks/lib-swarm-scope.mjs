@@ -254,12 +254,30 @@ export function validateProjectManifestObject(parsed, filePath, slug = pluginSlu
       reason: `[${slug}-lock] Corrupt project manifest ${filePath}: root must be a JSON object (fail closed).`,
     };
   }
-  const bLocked = safeOwnGet(parsed, 'baselineLocked');
-  if (bLocked !== undefined && typeof bLocked !== 'boolean') {
-    return {
-      ok: false,
-      reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "baselineLocked" must be a boolean (fail closed).`,
-    };
+  for (const boolField of [
+    'baselineLocked',
+    'kickoffRequired',
+    'kickoffApproved',
+    'livingHypothesisOnly',
+    'tacticsLocked',
+    'strategicReframePending',
+  ]) {
+    const bVal = safeOwnGet(parsed, boolField);
+    if (bVal !== undefined && typeof bVal !== 'boolean') {
+      return {
+        ok: false,
+        reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "${boolField}" must be a boolean (fail closed).`,
+      };
+    }
+  }
+  for (const optStrField of ['kickoffApprovedAt', 'kickoffNote']) {
+    const sVal = safeOwnGet(parsed, optStrField);
+    if (sVal !== undefined && sVal !== null && typeof sVal !== 'string') {
+      return {
+        ok: false,
+        reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "${optStrField}" must be a string or null (fail closed).`,
+      };
+    }
   }
   const modeVal = safeOwnGet(parsed, 'mode');
   if (modeVal !== undefined && (typeof modeVal !== 'string' || !['greenfield', 'mount', 'fast-track'].includes(modeVal))) {
@@ -632,13 +650,46 @@ function matchesProtectedEntry(rawEntry, normFile, baseDir) {
 }
 
 function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slug, toolName, appendMode, role, baseRole }) {
-  // Protect `.eureka-research-swarm/project.json` from tampering by non-lead/non-evolver workers
+  // Protect `.eureka-research-swarm/project.json` from tampering by non-lead/non-evolver workers,
+  // and prevent any worker from self-approving `project.json` via write_file/edit_file before user kickoff approval!
   const normProjPath = normalizePosix(path.join(baseDir, `.${slug}`, 'project.json'), baseDir);
-  if (role && normFile === normProjPath && baseRole !== 'res-lead' && baseRole !== 'res-evolver') {
-    return {
-      allowed: false,
-      reason: `[${slug}-lock] Zero-Trust Project Manifest Guard: Worker "@${role}" cannot modify "${filePath}".`,
-    };
+  if (role && normFile === normProjPath) {
+    if (project.kickoffRequired === true && project.kickoffApproved !== true) {
+      return {
+        allowed: false,
+        code: 'KICKOFF_APPROVAL_REQUIRED',
+        reason: `[${slug}-lock] KICKOFF_APPROVAL_REQUIRED: Worker "@${role}" cannot directly modify "${filePath}" while awaiting user kickoff approval ("kickoff approve").`,
+      };
+    }
+    if (baseRole !== 'res-lead' && baseRole !== 'res-evolver') {
+      return {
+        allowed: false,
+        reason: `[${slug}-lock] Zero-Trust Project Manifest Guard: Worker "@${role}" cannot modify "${filePath}".`,
+      };
+    }
+  }
+
+  // (0) Phase 0 Kickoff Hard Gate (`kickoffRequired === true && kickoffApproved !== true`):
+  //     Block heavy code/experiment/framework/baseline/deliverable writes while allowing Phase 0
+  //     scouting & brainstorming writes (`work/PORTFOLIO.md`, `work/literature/**`, `work/plan/**`, `work/topics/*/TOPIC.md`).
+  if (project.kickoffRequired === true && project.kickoffApproved !== true) {
+    const kickoffBlockedGlobs = [
+      'work/topics/*/methods/**',
+      'work/experiments/**',
+      'work/baselines/**',
+      'work/framework/**',
+      'work/deliverables/**',
+    ];
+    const hitKickoffBlock = kickoffBlockedGlobs.some(
+      (g) => globToRegExp(g, baseDir).test(normFile) || globToRegExp(g.replace(/\/\*\*$/, ''), baseDir).test(normFile)
+    );
+    if (hitKickoffBlock) {
+      return {
+        allowed: false,
+        code: 'KICKOFF_APPROVAL_REQUIRED',
+        reason: `[${slug}-lock] KICKOFF_APPROVAL_REQUIRED: Phase 0 kickoff brief ("work/PORTFOLIO.md") has not been approved yet; writing to "${filePath}" is blocked until user approval via "research-ledger-cli.mjs kickoff approve".`,
+      };
+    }
   }
 
   // (a) `mountedReadOnlyPaths[]`: strictly read-only for ALL roles & sessions (zero mutation of user's original repo/data)
