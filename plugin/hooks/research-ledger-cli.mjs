@@ -1359,6 +1359,7 @@ export const VALID_MEMORY_QUERIES = new Set([
   'checklist',
   'donors',
   'experience',
+  'challenges',
 ]);
 
 const JUNK_FILENAME_RE = /(?:_v\d+|_final|_backup|_old|_copy|_fixed|^tmp_|\scopy)/i;
@@ -4668,6 +4669,20 @@ export function memoryQuery({
     };
   }
 
+  if (normMode === 'challenges') {
+    const challenges = readTopicChallenges(resolvedCwd, topicId);
+    const openChallenges = challenges.filter((c) => String(c.status || '').toUpperCase() === 'OPEN');
+    return {
+      ok: true,
+      query: 'challenges',
+      topicId,
+      openCount: openChallenges.length,
+      totalCount: challenges.length,
+      openChallenges,
+      challenges,
+    };
+  }
+
   // `checklist` (100% legacy compatible when contributionType is unset; adaptive 5-contribution-type bridge when set)
   const cl = bb.evidenceChecklist || {};
   const effectiveContrib = contributionType || bb.contributionType || null;
@@ -5346,9 +5361,13 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'require-kickoff',
   'auto-approve-kickoff',
   'sanity-checked',
+  'sanity',
   'q1-impl-clean',
   'q2-fairness-checked',
   'q3-sunk-cost-checked',
+  'q1',
+  'q2',
+  'q3',
   'reopen-kickoff',
 ]);
 
@@ -5513,9 +5532,9 @@ if (isMain) {
         role: flags.role || '',
         kind: flags.kind || '',
         claim: flags.claim || '',
-        evidenceRefs: flags['evidence-refs'] ?? flags.evidence ?? '',
-        sanityChecked: flags['sanity-checked'],
-        proposedAction: flags['proposed-action'] || '',
+        evidenceRefs: flags['evidence-refs'] ?? flags['evidence-ref'] ?? flags.evidence ?? '',
+        sanityChecked: flags['sanity-checked'] ?? flags.sanity,
+        proposedAction: flags['proposed-action'] || flags.action || '',
       });
       console.log(
         asJson
@@ -5526,14 +5545,14 @@ if (isMain) {
       const res = evolutionAuditChallenge({
         cwd,
         topic: flags.topic || 'T1',
-        challengeId: flags['challenge-id'] || flags.id || '',
+        challengeId: flags['challenge-id'] || flags.challenge || flags.id || '',
         verdict: flags.verdict || '',
-        q1ImplClean: flags['q1-impl-clean'],
-        q2FairnessChecked: flags['q2-fairness-checked'],
-        q3SunkCostChecked: flags['q3-sunk-cost-checked'],
-        reviewerRef: flags['reviewer-ref'] || '',
+        q1ImplClean: flags['q1-impl-clean'] ?? flags.q1,
+        q2FairnessChecked: flags['q2-fairness-checked'] ?? flags.q2,
+        q3SunkCostChecked: flags['q3-sunk-cost-checked'] ?? flags.q3,
+        reviewerRef: flags['reviewer-ref'] || flags.reviewer || '',
         reopenKickoff: flags['reopen-kickoff'],
-        rationale: flags.rationale || '',
+        rationale: flags.rationale || flags.reason || '',
       });
       console.log(
         asJson

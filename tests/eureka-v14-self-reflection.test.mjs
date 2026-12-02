@@ -743,6 +743,57 @@ test('T98. evolution audit-challenge (REJECT_SLOPPY_TRY & APPROVE_TACTICAL_PIVOT
     assert.equal(briefAfter.openChallenges.length, 0);
     assert.equal(briefAfter.livingHypothesisRevision, 1);
     assert.equal(briefAfter.activeTacticalPivot.challengeId, 'CH-002');
+
+    // 5. CLI shorthand aliases (--evidence, --action, --id, --q1, --q2, --q3, memory query challenges) work seamlessly
+    const ch3Cli = runCli(LEDGER_CLI, [
+      'evolution',
+      'challenge',
+      '--cwd',
+      tmp,
+      '--topic',
+      'T1',
+      '--round',
+      '3',
+      '--role',
+      'res-reviewer',
+      '--kind',
+      'EVAL_FLAW',
+      '--claim',
+      'Metric wrapper rounded tail latency to integer seconds.',
+      '--evidence',
+      evRel,
+      '--sanity-checked',
+      '--action',
+      'Switch to microsecond timer in correction round.',
+      '--json',
+    ]);
+    assert.equal(ch3Cli.status, 0, ch3Cli.stderr);
+    const ch3 = JSON.parse(ch3Cli.stdout);
+    assert.equal(ch3.challengeId, 'CH-003');
+    const aud3Cli = runCli(LEDGER_CLI, [
+      'evolution',
+      'audit-challenge',
+      '--cwd',
+      tmp,
+      '--topic',
+      'T1',
+      '--id',
+      'CH-003',
+      '--verdict',
+      'APPROVE_TACTICAL_PIVOT',
+      '--q1',
+      '--q2',
+      'true',
+      '--q3',
+      '--rationale',
+      'Confirmed integer truncation in metric wrapper; authorize correction pivot.',
+      '--json',
+    ]);
+    assert.equal(aud3Cli.status, 0, aud3Cli.stderr);
+    assert.equal(JSON.parse(aud3Cli.stdout).livingHypothesisRevision, 2);
+    const qCh = memoryQuery({ cwd: tmp, mode: 'challenges', topic: 'T1' });
+    assert.equal(qCh.totalCount, 3);
+    assert.equal(qCh.openCount, 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

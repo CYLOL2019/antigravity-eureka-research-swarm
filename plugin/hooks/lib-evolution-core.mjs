@@ -3118,10 +3118,14 @@ export function evolutionChallenge({
   role = '',
   kind = '',
   claim = '',
-  evidenceRefs = [],
+  evidenceRefs: rawEvidenceRefs,
+  evidence,
   sanityChecked = false,
-  proposedAction = '',
+  proposedAction: rawProposedAction,
+  action,
 } = {}) {
+  const evidenceRefs = rawEvidenceRefs ?? evidence ?? [];
+  const proposedAction = rawProposedAction ?? action ?? '';
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
@@ -3265,15 +3269,27 @@ export function evolutionChallenge({
 export function evolutionAuditChallenge({
   cwd = process.cwd(),
   topic = 'T1',
-  challengeId = '',
+  challengeId: rawChallengeId,
+  id,
   verdict = '',
-  q1ImplClean = false,
-  q2FairnessChecked = false,
-  q3SunkCostChecked = false,
-  reviewerRef = '',
+  q1ImplClean: rawQ1,
+  q1,
+  q2FairnessChecked: rawQ2,
+  q2,
+  q3SunkCostChecked: rawQ3,
+  q3,
+  reviewerRef: rawReviewerRef,
+  reviewer,
   reopenKickoff = false,
-  rationale = '',
+  rationale: rawRationale,
+  reason,
 } = {}) {
+  const challengeId = rawChallengeId || id || '';
+  const q1ImplClean = rawQ1 !== undefined ? rawQ1 : (q1 ?? false);
+  const q2FairnessChecked = rawQ2 !== undefined ? rawQ2 : (q2 ?? false);
+  const q3SunkCostChecked = rawQ3 !== undefined ? rawQ3 : (q3 ?? false);
+  const reviewerRef = rawReviewerRef || reviewer || '';
+  const rationale = rawRationale || reason || '';
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
@@ -3493,6 +3509,9 @@ export function assertVerifiedEarlyStop(resolvedCwd, topicId, bb) {
       String(c.status || '').toUpperCase() === 'APPROVED_EARLY_STOP' &&
       isPlainObject(c.audit) &&
       c.audit.verdict === 'EARLY_STOP_SWITCH_TOPIC' &&
+      c.audit.q1ImplClean === true &&
+      c.audit.q2FairnessChecked === true &&
+      c.audit.q3SunkCostChecked === true &&
       typeof c.audit.reviewerRef === 'string' &&
       c.audit.reviewerRef.trim().length > 0
   );
