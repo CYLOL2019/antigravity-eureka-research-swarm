@@ -1,35 +1,36 @@
-# Eureka Research Swarm (`antigravity-eureka-research-swarm` v1.3.0)
+# Eureka Research Swarm (`antigravity-eureka-research-swarm` v1.4.0)
 
-> **Eureka Research · 面向计算机科学全领域的认识论驱动与多分支演化全自动零信任科研 `/swarm` 军团**  
-> *Epistemology-Guided, Multi-Branch Evolutionary Zero-Trust CS Research Team on Google Antigravity 2.0*
+> **Eureka Research · 面向计算机科学全领域的开题把关、活路线自省与多分支演化全自动零信任科研 `/swarm` 军团**  
+> *Epistemology-Guided, Objective Self-Reflective, Multi-Branch Evolutionary Zero-Trust CS Research Team on Google Antigravity 2.0*
 
 [![CI](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v1.3.0-2563EB.svg)](./plugin/plugin.json)
+[![Version](https://img.shields.io/badge/Version-v1.4.0-2563EB.svg)](./plugin/plugin.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-339933.svg)](https://nodejs.org/)
 [![Chassis](https://img.shields.io/badge/Chassis-antigravity--swarm--template-0F766E.svg)](https://github.com/cxbrucewayen/antigravity-swarm-template)
 
 ---
 
-## 1. Overview / 项目定位与 `v1.3.0` 核心架构升级
+## 1. Overview / 项目定位与 `v1.4.0` 核心架构升级
 
 **Eureka Research Swarm (`eureka-research-swarm`)** 是基于 **Google Antigravity 2.0 原生 `/swarm`** 构建的全自动计算机科学（CS）科研多智能体插件（零外部 npm 运行时依赖，跨平台支持 Windows / Linux / macOS）。
 
-在坚守 `13+1` 精干角色编制、四象限物理隔离与十重零信任防作弊内核的基础上，**`v1.3.0`** 原生融合 **`research-design`（认识论科研判断大脑）** 与 **自适应多分支互补演化引擎**，实现「会深想切口、多路真并行、复盘高性价比、盘面零垃圾」四大质变：
+在坚守 `13+1` 精干角色编制、四象限物理隔离与零膨胀目录的前提下，**`v1.4.0`** 构建了**「出发不跑偏、跑起来不死板、主控不盲从、盘面零垃圾」**的完整顶尖科研团队闭环：
 
-1. **Built-in `research-design` Epistemological Brain（内置科研大脑：`L1~L4` 创新切口 + 三大防坑体检 + 16 张全 CS 案例卡）**：
-   - 在 `plugin/skills/eureka-research-swarm/references/research-design/` 内置 7 份渐进式决策指南（`Q1..T2` 共 23 条六元原子规则）与 **16 张 16 行规格顶会案例短卡**（覆盖全 CS 六大方向，仅作思维锚点严禁挪用数字）；
-   - **告别只会微调超参/堆子模块**：从 `L1`（重定义条件目标/全周期成本）、`L2`（补信息/轻量接合接口）、`L3`（中间对象/失败执行重标/`M6` 数据四维拆解）、`L4`（重排计算依赖 `M5` / 闭环策略吸收 `M7`）正交择层；
-   - **三大防坑与自适应验收**：`R0` 内置 `Q2` 去关键输入捷径探针；新配方必配 `E1` 增强最近开源基线对照；`data-pipeline` 必测同比例随机删改与 `A3` 稀有子群旁损；按 `theory | benchmark | data | systems | learning-method` 五类主贡献动态匹配验收标准（不逼理论或系统课题硬凑删网络模块消融）。5 张思考表格严格内嵌后台 `work/plan/**` 约束 AI，前台 `TOPIC.md` 与 `round-01..10.md` 死守 `<=100` 行零黑话大白话。
-2. **Adaptive Multi-Branch Evolution & Dream-RSI Replay（自适应 `k=auto(1..3)` 多分支互补演化 + `R04+` 按改法大类复盘）**：
-   - **硬件与负载自适应定额（`recommend-branches` / `allocate --shards auto`）**：空闲 GPU `>=3` 张或轻量 CPU 任务跑满 `k=3` 真并行（`MULTI_GPU_SHARDED` 跑 3 分支墙钟耗时 $\approx$ 跑 1 分支）；双卡跑 `k=2`；单 GPU 重型长训自动收为 `k=1` 绝不傻排队；
-   - **写代码前仅 `1` 次集中去重互鉴**：`search` 轮各分支提交初稿（`predictedMetrics: null` 禁编造预测分）后，`@res-methodologist` 做 **1 波**去重与跨分支授粉即冻结 `rXX-matrix.json` 开跑（`evidence / correction` 轮 **0 波**直跑）；
-   - **三态轮次节奏 + 双池记忆 + `memory replay`**：支持 `search`（探新）、`evidence`（补对照，不耗探索停滞耐心）与 `correction`（修评测递增 `protocolRevision` 自动断线）；维护 `champion` 与 `complementaryArchive <= 6`（严禁逐测试样本事后挑高分拼盘 `POST_HOC_ENVELOPE_FORBIDDEN`），由 `@res-evolver` 单写者发布 `experience-board.md`，并从 `R04` 起按改法大类特征桶 `(axis, operator, parentType, costTier)` 复盘真实投入产出比。
-3. **Strict Round-End Clean-Room Pruning & On-Demand Plotting（淘汰分支与大结果文件每轮清零 + 按需演化图）**：
-   - **零垃圾源码、零大体积残留文件**：每轮 `P3` 封板前自动执行 `prune-round`——将胜出分支平铺提拔至 `methods/rXX/`（互补备选仅在后台 `donors/` 备份 `<=256KB` 纯代码文本），**当场物理删除所有未胜出的淘汰分支目录 `methods/rXX/b*/`**，并**无条件清空 `experiments/<T>/rXX/artifacts/**` 下全部模型权重（`.pt/.safetensors/.ckpt/.bin`）与大型缓存**，只留几 KB 的纯文本指标与全血缘记录；
-   - **平时不折腾画图**：仅在突破基线里程碑或结题组装 `paper-kit/` 时调用零依赖 `plot_evolution.py` 输出断线演化折线图。
-4. **Focused `work/deliverables/paper-kit/` & Pure Open-Source SOTA（聚焦论文素材包 + 纯开源 SOTA 铁证）**：
-   - `R0` 仅纳管带 `UPSTREAM_LOCK.json` 的官方开源 SOTA（15 分钟 `--smoke` 不通立斩顺延），锁死 `n_test === canonicalTestCount`；终局交付展平自包含 `code/`、双格式 `results/`（含 `all_candidates_lineage.{csv,md}`）、砍掉空泛 `Introduction / Related Work` 仅写 **Part 1 方法描述 + Part 2 实验与三要素结论** 的 `method_and_experiments_draft.md`、以及 `MANIFEST.md + refs.bib`。
+1. **Phase 0 Kickoff Gate & Living-Hypothesis Anti-Lock-in（默认开题调研确认门 + 活路线防计划绑架）**：
+   - **轻骑兵先摸底（不动重算力）**：默认启用 `--require-kickoff`，由 `@res-librarian` + `@res-lead` + `@res-methodologist` 先查近两年顶会论文与官方开源 SOTA 并头脑风暴候选课题，生成一页清爽大白话的 **`work/PORTFOLIO.md`（《开题调研与 Swarm 作战简报》，`<=80` 行）** 供用户检阅把关；确认前内核硬锁重算力分配与代码/实验写入（`KICKOFF_APPROVAL_REQUIRED`），确认后 `kickoff approve` 一键进入全自动模式（支持 `--auto-approve-kickoff` 一句话免确认直跑）；
+   - **活路线防绑架原则**：开题简报显式立规**“只锁大目标与裁判指标，绝不锁死具体方法”**（`livingHypothesisOnly: true, tacticsLocked: false`），后续一律以实测数据为准，随时推翻纸面旧猜想。
+2. **Evidence-Backed Whistleblowing × Coordinator 4-Question Self-Reflection（一线凭实证吹哨 × 主控独立四问自省裁判）**：
+   - **一线独立思考（`evolution challenge`）**：`@res-specialist`、`@fw-integrator`、`@res-evolver`、`@res-reviewer` 绝不机械硬凑 10 轮！一旦实测发现病根错位（`BOTTLENECK_MISMATCH`）、天花板锁死（`CEILING_LOCKED`）、评测漏洞（`EVAL_FLAW`）或意外新机会（`SERENDIPITY`），在排查低级代码/超参错误（`--sanity-checked true`）后附真实磁盘证据即可吹哨上报；
+   - **主控独立四问自省（`evolution audit-challenge` —— 绝不“子 Agent 说什么就是什么”！）**：
+     1. **第 1 问（审报忧，防偷懒甩锅）**：核查是否代码写错/漏归一化/单次极端超参，实现粗糙立即判 `REJECT_SLOPPY_TRY` 当场打回重测；
+     2. **第 2 问（审报喜，防虚报涨分）**：严查算力/参数量对称性与 `E1` 增强最近基线配方对齐及 `E3` 最差切片，未经 `@res-reviewer` 核实绝不盲信（失衡涨分硬拒加冕返 `UNFAIR_GAIN_REJECTED`）；
+     3. **第 3 问（审自己，定期客观自省）**：拒绝沉没成本挤 `+0.05%` 牙膏堆复杂度；若全部假设均被干净实验证伪，实事求是交付「负结果/反例边界报告」，绝不挑软柿子基线粉饰讨好；
+     4. **第 4 问（分级实事求是裁决）**：`APPROVE_TACTICAL_PIVOT`（内部果断战术改道不扰民）｜ `EARLY_STOP_SWITCH_TOPIC`（凭独立 `@res-reviewer` 报告 `--reviewer-ref` 实锤死路，调 `conclude-topic --early-reason VERIFIED_DEAD_END` 未满 10 轮提前止损切 `T2`）｜ `ESCALATE_STRATEGIC_REFRAME`（开题大前提/数据集硬伤则带实证请用户重拍板）。
+3. **Built-in `research-design` Brain & Adaptive `k=auto(1..3)` Multi-Branch Evolution（内置科研大脑 + 多分支互补演化与历史复盘）**：
+   - 内置 `L1~L4` 四层创新切口、`Q2` 去关键输入捷径探针、`E1` 增强基线、`M6/A3` 数据旁损对照与 16 张全 CS 顶会案例短卡；按显卡空闲自适应定额 `k=auto(1..3)`（`MULTI_GPU_SHARDED` 多卡齐跑），写代码前仅 `1` 次集中去重互鉴，`R04+` 调用 `memory replay` 按改法大类复盘真实投入产出比。
+4. **Strict Clean-Room Pruning & Focused `paper-kit/` Deliverables（轮末净室双清 + 聚焦纯干货论文素材包）**：
+   - 每轮封板前自动执行 `prune-round`：**当场物理删净淘汰分支目录 `methods/rXX/b*/` 并清空 `experiments/<T>/rXX/artifacts/**` 全部模型权重与大结果文件**，只留轻量胜出源码与几 KB 纯文本记录；结题经 `@fw-reproducer` 无预存权重盲跑核验后，交付自包含 `code/`、双格式 `results/`（含按需断线演化图）、砍掉空泛 `Introduction / Related Work` 仅写 **方法描述 + 实验与三要素结论** 的 `method_and_experiments_draft.md` 及 `MANIFEST.md + refs.bib`。
 
 ---
 
@@ -46,33 +47,35 @@
 
 ---
 
-## 3. Single-Round Loop & Clean Workspace / 单轮闭环与极简清爽项目目录
+## 3. End-to-End 4-Phase Workflow & Clean Workspace / 全景四阶段运行流与极简项目目录
 
 ```mermaid
 flowchart LR
-    S0["第0步 态势与复盘<br/>@res-evolver 查经验面板 + (R04+) memory replay<br/>定 search/evidence/correction 与 k=auto(1..3)"] --> S1
-    S1["第1步 提案与1次去重<br/>@res-specialist-1..k 交 proposal.json<br/>@res-methodologist 1波去重互鉴 + 查重 -> 冻结"] --> S2
-    S2["第2步 多卡隔离实测<br/>@res-scheduler allocate --shards auto<br/>share 副本过金丝雀跑正式实验 (n_test 守恒)"] --> S3
-    S3["第3步 审计与净室双清<br/>@res-reviewer 严审防作弊与因果桥 -> record-round<br/>删净淘汰分支与全部大结果文件, 留纯文本记录"]
+    P0["Phase 0 轻骑兵开题把关<br/>查论文+开源SOTA -> 头脑风暴<br/>PORTFOLIO.md (<=80行) 默认停等确认"] --> P1
+    P1["Phase 1 底座与裁判锁死 (R0)<br/>kickoff approve 解锁 -> 洗脏数据<br/>Q2探针 + 15m开源SOTA -> 锁死n_test"] --> P2
+    P2["Phase 2 活路线演化与四问自省<br/>k=auto(1..3)并行 + 实证吹哨/四问裁决<br/>轮末删淘汰分支与权重, 支持死路早停"] --> P3
+    P3["Phase 3 盲测复现与干货交付<br/>@fw-reproducer 无权重从零复跑<br/>打包 paper-kit/ 四大件 + 终局清扫"]
 ```
 
 ```text
 <workspace>/
-├── .eureka-research-swarm/                     # [象限 1：AI 后台隐身记忆区 —— 纯轻量 JSON/MD 文本]
+├── .eureka-research-swarm/                     # [象限 1：AI 后台隐身控制与记忆区 —— 纯轻量 JSON/MD 文本]
 │   ├── project.json / ownership.json / resource-state.json / budget.json / ledger.jsonl / cache-index.json
 │   └── memory/topics/<T>/
-│       ├── baselines.json & blackboard.json    # R0 开源 SOTA 锁死分数 + 当前冠军/互补池(<=6)/轮次模式与认识论焦点
+│       ├── baselines.json & blackboard.json    # R0 开源 SOTA 锁死分数 + 当前冠军/互补池(<=6)/活路线改道与早停授权状态
+│       ├── challenges.jsonl                    # 一线实证吹哨 (CH-001..) 与主控独立四问核查 (audit-challenge) 客观台账
 │       ├── rounds.jsonl & candidates.jsonl     # 全部历史分支（含已删淘汰分支）的完整想法、算子、得分与淘汰原因文本记录
 │       ├── donors/<donorId>/                   # 互补备选好点子的 <=256KB 纯代码文本备份（零二进制权重）
 │       └── experience-board.md & events.jsonl  # 单写者核验公共经验面板 + BigInt 精确成本流水（供 memory replay 调用）
-└── work/                                       # [象限 2~4：人类可见科研工作区 —— 零垃圾代码、零大体积残留文件！]
+└── work/                                       # [象限 2~4：人类可见科研工作区 —— 0 新增杂乱目录、零大体积残留文件！]
+    ├── PORTFOLIO.md                            # [人读 <=80行] Phase 0《开题调研与 Swarm 作战简报》（含活路线声明）及全局总览
     ├── data/ & literature/ & framework/ & baselines/         # R0 锁死后只读（含 DATA_PROFILE.md 与 Q2 去捷径探针）
     ├── plan/                                                 # 5 张后台思考卡片宿主（problem-sheet / method-protocol / claim-matrix / evolution/）
     ├── topics/<T>/
     │   ├── TOPIC.md & rounds/round-01..10.md                 # [人读 <=100 行] 清爽大白话总览与单轮多分支对比微表
     │   └── methods/r01..r10/{manifest.json, plugin.*, ...}   # [干净封存] 仅平铺保留本轮胜出轻量源码；淘汰分支夹 b*/ 已物理删净！
     ├── experiments/<T>/r01..r10/raw/{metrics,branches-summary}.json # [纯文本] 仅留几 KB 指标与分支摘要；artifacts/** 大文件跑完即清空！
-    ├── reviews/ & repro-reports/ & extensions/               # 双向零信任硬隔离审查与从零盲测复现区
+    ├── reviews/ & repro-reports/ & extensions/               # 双向零信任硬隔离审查（含早停实锤背书）与从零盲测复现区
     └── deliverables/paper-kit/                               # [结题四大件] code/ + results/(含全血缘表与按需演化图) + 两章初稿 + MANIFEST/refs.bib
 ```
 
@@ -102,13 +105,13 @@ flowchart LR
 ```text
 antigravity-eureka-research-swarm/
 ├── package.json / ARCHITECTURE.md / README.md / install.{ps1,sh} / uninstall.{ps1,sh}
-├── examples/swarm-ownership.example.json             # v1.3 4-quadrant zero-collision ownership matrix
-├── plugin/                                           # Antigravity 2.0 Plugin payload (eureka-research-swarm v1.3.0)
+├── examples/swarm-ownership.example.json             # 4-quadrant zero-collision ownership matrix
+├── plugin/                                           # Antigravity 2.0 Plugin payload (eureka-research-swarm v1.4.0)
 │   ├── plugin.json / hooks.json / mcp_config.example.json / assets/logo.svg / rules/AGENTS.md
 │   ├── hooks/                                        # lib-swarm-scope, pre-tool-write, stop-gate, lib-evolution-core,
 │   │                                                 # research-ledger-cli, resource-steward-cli, forge-agent-cli, swarm-lock-cli
 │   └── skills/
-│       ├── eureka-research-swarm/                    # Orchestrator SKILL.md + 7 core refs + references/research-design/ (8 files)
+│       ├── eureka-research-swarm/                    # Orchestrator SKILL.md (92~112L) + 7 core refs + research-design/ (8 files)
 │       │                                             # + scripts/plot_evolution.py (on-demand SVG/PDF/PNG chart generator)
 │       └── eureka-research-swarm-{lead..foundry}/    # 13 crisp role skills (64~84 lines each)
 └── scripts/{validate-plugin,scaffold}.mjs & tests/   # Spec validator, domain scaffolder & automated test suites
@@ -125,9 +128,9 @@ pwsh -ExecutionPolicy Bypass -File .\install.ps1          # macOS / Linux: bash 
 
 **启动示例（Google Antigravity 2.0 `/swarm`）**：
 ```text
-/swarm 启动 eureka-research-swarm：围绕【高偏斜负载缓存尾延迟优化 / 多模态鲁棒推理（或当前目录下的 data/ 与 src/）】初始化四象限目录，完成 R0 脏数据与去捷径体检及开源 SOTA 锁分，开展 10 轮自适应多分支互补演化并每轮净室清理淘汰分支与大结果文件，交付 work/deliverables/paper-kit/ 论文素材包。
+/swarm 启动 eureka-research-swarm：围绕【高偏斜负载缓存尾延迟优化 / 多模态鲁棒推理（或当前目录下的 data/ 与 src/）】先完成 Phase 0 论文与开源 SOTA 摸底产出 <=80 行开题简报供我确认，确认后锁死 R0 裁判并开展活路线多分支互补演化（每轮净室清理淘汰分支与大文件，支持实证吹哨与独立四问纠偏），交付 work/deliverables/paper-kit/ 论文素材包。
 ```
 
 ## 6. Antigravity Swarm Ecosystem & License
 
-Part of the Antigravity Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v1.3.0`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).
+Part of the Antigravity Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v1.4.0`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).

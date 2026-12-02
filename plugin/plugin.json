@@ -1,8 +1,8 @@
 {
   "name": "eureka-research-swarm",
   "displayName": "Eureka Research Swarm",
-  "version": "1.3.0",
-  "description": "Autonomous zero-trust multi-agent /swarm plugin for full-spectrum Computer Science research on Google Antigravity 2.0 (v1.3.0), uniting built-in research-design epistemology (L1-L4 innovation layers, anti-shortcut & enhanced-baseline gates, 16 full-CS case cards) with adaptive multi-branch evolution (k=auto 1..3, Dream-RSI memory replay, single-writer experience board), strict round-end branch & heavy-artifact pruning, multi-GPU stewardship, and focused paper-kit deliverables.",
+  "version": "1.4.0",
+  "description": "Autonomous zero-trust multi-agent /swarm plugin for full-spectrum Computer Science research on Google Antigravity 2.0 (v1.4.0), uniting Phase 0 literature & brainstorm kickoff gates (living-hypothesis anti-lock-in), evidence-backed worker whistleblowing, Coordinator 4-question objective self-reflection & verified early dead-end stop, built-in research-design epistemology, adaptive k=auto(1..3) multi-branch evolution, round-end clean pruning, and focused paper-kit deliverables.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "cxbrucewayen",
@@ -14,8 +14,8 @@
     "url": "https://github.com/cxbrucewayen/antigravity-eureka-research-swarm"
   },
   "suggestedPrompts": [
-    "/swarm 启动 eureka-research-swarm（开题或挂载本地数据/代码）：围绕【研究方向或目标指标】初始化四象限目录，完成 R0 脏数据与去捷径体检及开源 SOTA 锁分，开展 10 轮自适应多分支互补演化并每轮净室清理淘汰分支与大结果文件，交付 paper-kit 论文素材包。",
-    "/swarm 启动 eureka-research-swarm（起点 A 论文复核与边界探查）：核查【论文标题/arXiv ID/开源仓库】的核心主张、增强基线公平性与隐含前提，执行 15 分钟冒烟复现并探测收益反转边界或改进切口。",
-    "/swarm 启动 eureka-research-swarm（起点 C 假说验证与单项交付）：针对命题「【待证定理、系统优化设想、评测基准或综述主题】」按五类主贡献匹配决定性证据，执行零信任实验/证明与独立科学评审。"
+    "/swarm 启动 eureka-research-swarm（开题调研确认与活路线攻关）：围绕【研究方向或目标指标】先查顶会论文与开源 SOTA 并头脑风暴产出 <=80 行开题简报供确认，解锁后完成 R0 防捷径锁分与多分支自适应演化（支持实证吹哨与独立四问纠偏），每轮净室清理并交付 paper-kit 论文素材包。",
+    "/swarm 启动 eureka-research-swarm（起点 A 论文复核与边界探查）：核查【论文标题/arXiv ID/开源仓库】的核心主张、增强基线公平性与隐含前提，执行 15 分钟冒烟复现并实事求是探测收益反转边界或改进切口。",
+    "/swarm 启动 eureka-research-swarm（起点 C 假说验证与免确认直跑）：针对命题「【待证定理、系统优化设想、评测基准或综述主题】」启用免确认直跑，按五类主贡献匹配决定性证据，执行零信任实验/证明与独立科学评审。"
   ]
 }
