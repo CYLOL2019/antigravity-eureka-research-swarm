@@ -1,0 +1,526 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { test } from 'node:test';
+import { installEurekaSwarm, runEurekaDoctor } from '../install.mjs';
+import {
+  SUPPORTED_HOSTS,
+  buildAllHostConfigs,
+  parseSkillFrontmatter,
+  readPluginMetadata,
+} from '../scripts/host-adapters.mjs';
+import { scaffoldSwarm } from '../scripts/scaffold.mjs';
+import { validatePlugin } from '../scripts/validate-plugin.mjs';
+import { uninstallEurekaSwarm } from '../uninstall.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..');
+const PLUGIN_DIR = path.join(REPO_ROOT, 'plugin');
+const INSTALL_CLI = path.join(REPO_ROOT, 'install.mjs');
+const UNINSTALL_CLI = path.join(REPO_ROOT, 'uninstall.mjs');
+const META = readPluginMetadata(PLUGIN_DIR);
+const SLUG = META.slug;
+const BOARD_MCP = `${SLUG}-board`;
+
+function makeTmpDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function runNodeScript(scriptPath, args = [], opts = {}) {
+  return spawnSync(process.execPath, [scriptPath, ...args], {
+    cwd: opts.cwd || REPO_ROOT,
+    encoding: 'utf8',
+    env: { ...process.env, ...(opts.env || {}) },
+  });
+}
+
+test('T123. [v2.0 Host Adapters] Pure thin-shell builders enforce exact 9-host MCP, hook, timeout, openai.yaml, and readonly contracts', () => {
+  const cfg = buildAllHostConfigs({
+    pluginDir: PLUGIN_DIR,
+    runtimeDir: '/opt/runtime',
+    homeDir: '/opt/home',
+    workspaceDir: '/opt/ws',
+  });
+
+  assert.equal(SUPPORTED_HOSTS.length, 10);
+  assert.equal(cfg.antigravity.mountsPortableMcp, false);
+
+  // Claude Code: 10s timeout, Write|Edit|MultiEdit|NotebookEdit + Stop + SubagentStop, EUREKA_HOST_CLI=claude
+  const claudeMcp = cfg.claude.mcpJson.mcpServers[BOARD_MCP];
+  assert.equal(claudeMcp.command, 'node');
+  assert.match(claudeMcp.args[0], /\/hooks\/swarm-mcp-server\.mjs$/);
+  assert.equal(claudeMcp.args[1], '--mcp');
+  assert.equal(claudeMcp.env.EUREKA_HOST_CLI, 'claude');
+  assert.equal(cfg.claude.hooksJson.hooks.PreToolUse[0].matcher, 'Write|Edit|MultiEdit|NotebookEdit');
+  assert.equal(cfg.claude.hooksJson.hooks.PreToolUse[0].hooks[0].timeout, 10);
+  assert.match(cfg.claude.hooksJson.hooks.PreToolUse[0].hooks[0].command, /pre-tool-write\.mjs" --host claude$/);
+  assert.match(cfg.claude.hooksJson.hooks.Stop[0].hooks[0].command, /stop-gate\.mjs" --host claude$/);
+  assert.match(cfg.claude.hooksJson.hooks.SubagentStop[0].hooks[0].command, /stop-gate\.mjs" --host claude$/);
+  assert.equal(Object.keys(cfg.claude.agents).length, 13);
+
+  // Codex CLI: TOML section, apply_patch|Edit|Write + commandWindows, 13 specialist openai.yaml false vs orchestrator true
+  assert.match(cfg.codex.tomlBlock, new RegExp(`\\[mcp_servers\\."${BOARD_MCP}"\\]`));
+  assert.match(cfg.codex.tomlBlock, /EUREKA_HOST_CLI = "codex"/);
+  assert.equal(cfg.codex.hooksJson.hooks.PreToolUse[0].matcher, 'apply_patch|Edit|Write');
+  assert.match(cfg.codex.hooksJson.hooks.PreToolUse[0].hooks[0].commandWindows, /pre-tool-write\.mjs" --host codex$/);
+  assert.match(cfg.codex.openAiYamls[SLUG], /allow_implicit_invocation:\s*true/);
+  const specialistSkills = cfg.meta.skills.filter((s) => !s.isOrchestrator);
+  assert.equal(specialistSkills.length, 13);
+  for (const sk of specialistSkills) {
+    assert.match(cfg.codex.openAiYamls[sk.folderName], /allow_implicit_invocation:\s*false/);
+  }
+
+  // Gemini CLI: BeforeTool (write_file|replace) + AfterAgent, strictly 15000ms timeout
+  const gemMcp = cfg.gemini.extensionJson.mcpServers[BOARD_MCP];
+  assert.equal(gemMcp.env.EUREKA_HOST_CLI, 'gemini');
+  assert.equal(cfg.gemini.hooksJson.hooks.BeforeTool[0].matcher, 'write_file|replace');
+  assert.equal(cfg.gemini.hooksJson.hooks.BeforeTool[0].hooks[0].timeout, 15000);
+  assert.equal(cfg.gemini.hooksJson.hooks.AfterAgent[0].hooks[0].timeout, 15000);
+  assert.match(cfg.gemini.commandToml, /\{\{args\}\}/);
+
+  // Cursor: version 1, failClosed: true, res-reviewer readonly: true
+  assert.equal(cfg.cursor.hooksJson.version, 1);
+  assert.equal(cfg.cursor.hooksJson.hooks.preToolUse[0].failClosed, true);
+  assert.match(cfg.cursor.agents['res-reviewer.md'], /readonly:\s*true/);
+  assert.match(cfg.cursor.agents['res-specialist.md'], /readonly:\s*false/);
+
+  // VS Code ("servers"), Windsurf (pre_write_code), OpenCode ("mcp" + local array + environment), Roo (.roomodes)
+  assert.ok(cfg.vscode.mcpJson.servers[BOARD_MCP]);
+  assert.equal(Object.hasOwn(cfg.vscode.mcpJson, 'mcpServers'), false);
+  assert.match(cfg.windsurf.hooksJson.hooks.pre_write_code[0].command, /pre-tool-write\.mjs" --host windsurf$/);
+  const oc = cfg.opencode.opencodeJson.mcp[BOARD_MCP];
+  assert.equal(oc.type, 'local');
+  assert.equal(Array.isArray(oc.command), true);
+  assert.equal(oc.command[0], 'node');
+  assert.equal(oc.command[2], '--mcp');
+  assert.equal(oc.environment.EUREKA_HOST, 'opencode');
+  assert.equal(cfg.roo.roomodesJson.customModes.length, 13);
+});
+
+test('T124. [v2.0 Auto-Scan Installer] Default install auto-detects sandbox hosts, keeps Antigravity pure, and never touches ~/.gemini/settings.json', () => {
+  const tmpHome = makeTmpDir('eureka-t124-home-');
+  try {
+    // Seed detected host markers + a sentinel ~/.gemini/settings.json
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'config'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.gemini', 'extensions'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.codex'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.cursor'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.agents'), { recursive: true });
+
+    const geminiSettingsPath = path.join(tmpHome, '.gemini', 'settings.json');
+    const sentinelSettings = '{"model":"gemini-2.5-pro","theme":"Default"}\n';
+    fs.writeFileSync(geminiSettingsPath, sentinelSettings, 'utf8');
+
+    const cli = runNodeScript(INSTALL_CLI, ['--home', tmpHome, '--skip-tests', '--json']);
+    assert.equal(cli.status, 0, cli.stderr || cli.stdout);
+    const out = JSON.parse(cli.stdout);
+    assert.equal(out.ok, true);
+    assert.deepEqual(out.installedTargets, ['antigravity', 'claude', 'codex', 'gemini', 'cursor', 'agents']);
+
+    // 1. Antigravity plugin is a pure copy with NO inner symlinks and NO mcp_config.json
+    const agyDir = path.join(tmpHome, '.gemini', 'config', 'plugins', SLUG);
+    assert.equal(fs.existsSync(path.join(agyDir, 'plugin.json')), true);
+    assert.equal(fs.existsSync(path.join(agyDir, 'mcp_config.json')), false);
+    assert.equal(fs.lstatSync(path.join(agyDir, 'skills')).isSymbolicLink(), false);
+    assert.equal(fs.lstatSync(path.join(agyDir, 'hooks')).isSymbolicLink(), false);
+
+    // 2. ~/.gemini/settings.json is byte-for-byte untouched!
+    assert.equal(fs.readFileSync(geminiSettingsPath, 'utf8'), sentinelSettings);
+    assert.equal(fs.existsSync(`${geminiSettingsPath}.eureka.bak`), false);
+
+    // 3. Gemini CLI is isolated inside ~/.gemini/extensions/<slug>/
+    assert.equal(fs.existsSync(path.join(tmpHome, '.gemini', 'extensions', SLUG, 'gemini-extension.json')), true);
+    assert.equal(fs.existsSync(path.join(tmpHome, `.${SLUG}`, 'install-receipt.json')), true);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('T125. [v2.0 Side-by-Side Invariant] Every installed host shell preserves skills/ & hooks/ side-by-side so ../../hooks/ resolves 100%', () => {
+  const tmpHome = makeTmpDir('eureka-t125-home-');
+  const tmpWs = makeTmpDir('eureka-t125-ws-');
+  try {
+    installEurekaSwarm({ homeDir: tmpHome, targets: 'all', skipTests: true });
+    installEurekaSwarm({ homeDir: tmpHome, workspaceDir: tmpWs, skipTests: true });
+
+    const shellRoots = [
+      path.join(tmpHome, `.${SLUG}`, 'runtime'),
+      path.join(tmpHome, '.gemini', 'config', 'plugins', SLUG),
+      path.join(tmpHome, `.${SLUG}`, 'hosts', 'claude'),
+      path.join(tmpHome, `.${SLUG}`, 'hosts', 'codex'),
+      path.join(tmpHome, '.codex'),
+      path.join(tmpHome, '.gemini', 'extensions', SLUG),
+      path.join(tmpHome, '.cursor'),
+      path.join(tmpHome, '.agents'),
+      path.join(tmpHome, '.copilot'),
+      path.join(tmpHome, '.codeium', 'windsurf'),
+      path.join(tmpHome, '.config', 'opencode'),
+      path.join(tmpHome, '.roo'),
+      path.join(tmpWs, '.agents'),
+      path.join(tmpWs, '.agents', 'plugins', SLUG),
+      path.join(tmpWs, '.cursor'),
+    ];
+
+    for (const root of shellRoots) {
+      const leadSkillMd = path.join(root, 'skills', `${SLUG}-lead`, 'SKILL.md');
+      assert.equal(fs.existsSync(leadSkillMd), true, `Missing SKILL.md under ${root}`);
+      const pluginRootFromSkill = path.resolve(path.dirname(leadSkillMd), '..', '..');
+      assert.equal(
+        fs.existsSync(path.join(pluginRootFromSkill, 'hooks', 'pre-tool-write.mjs')),
+        true,
+        `../../hooks/pre-tool-write.mjs failed from ${leadSkillMd}`
+      );
+      assert.equal(
+        fs.existsSync(path.join(pluginRootFromSkill, 'hooks', 'research-ledger-cli.mjs')),
+        true,
+        `../../hooks/research-ledger-cli.mjs failed from ${leadSkillMd}`
+      );
+    }
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test('T126. [v2.0 Incremental Merge & Idempotency] Preserves user settings, creates .eureka.bak once, coexists with other Swarm hooks, and avoids duplicates on re-install', () => {
+  const tmpHome = makeTmpDir('eureka-t126-home-');
+  try {
+    fs.mkdirSync(path.join(tmpHome, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.codex'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.cursor'), { recursive: true });
+
+    const origClaudeSettings = JSON.stringify(
+      {
+        permissions: { allow: ['Read'] },
+        enabledPlugins: { 'accept-paper-swarm@local': true },
+      },
+      null,
+      2
+    ) + '\n';
+    const claudeSettingsPath = path.join(tmpHome, '.claude', 'settings.json');
+    fs.writeFileSync(claudeSettingsPath, origClaudeSettings, 'utf8');
+
+    const origCodexToml = [
+      '# Personal Codex Config',
+      'model = "gpt-5.4"',
+      '',
+      '[mcp_servers.user_postgres]',
+      'command = "npx"',
+      'args = ["-y", "pg-mcp"]',
+      '',
+    ].join('\n');
+    const codexTomlPath = path.join(tmpHome, '.codex', 'config.toml');
+    fs.writeFileSync(codexTomlPath, origCodexToml, 'utf8');
+
+    const origCodexHooks = JSON.stringify(
+      {
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'apply_patch|Edit|Write',
+              hooks: [{ type: 'command', command: 'node "/opt/accept-paper-swarm/hooks/pre-tool-write.mjs" --host codex', timeout: 10 }],
+            },
+          ],
+        },
+      },
+      null,
+      2
+    ) + '\n';
+    const codexHooksPath = path.join(tmpHome, '.codex', 'hooks.json');
+    fs.writeFileSync(codexHooksPath, origCodexHooks, 'utf8');
+
+    // Run install TWICE to verify idempotency and backup immutability
+    installEurekaSwarm({ homeDir: tmpHome, targets: 'claude,codex,cursor', skipTests: true });
+    installEurekaSwarm({ homeDir: tmpHome, targets: 'claude,codex,cursor', skipTests: true });
+
+    // 1. Original .eureka.bak files retain exact pre-Eureka user content
+    assert.equal(fs.readFileSync(`${claudeSettingsPath}.eureka.bak`, 'utf8'), origClaudeSettings);
+    assert.equal(fs.readFileSync(`${codexTomlPath}.eureka.bak`, 'utf8'), origCodexToml);
+    assert.equal(fs.readFileSync(`${codexHooksPath}.eureka.bak`, 'utf8'), origCodexHooks);
+
+    // 2. Claude settings preserved user keys + added Eureka plugin
+    const mergedClaude = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8'));
+    assert.deepEqual(mergedClaude.permissions, { allow: ['Read'] });
+    assert.equal(mergedClaude.enabledPlugins['accept-paper-swarm@local'], true);
+    assert.equal(mergedClaude.enabledPlugins[`${SLUG}@${SLUG}-local`], true);
+
+    // 3. Codex config.toml preserved user_postgres & model, with exactly 1 Eureka block
+    const mergedToml = fs.readFileSync(codexTomlPath, 'utf8');
+    assert.match(mergedToml, /model = "gpt-5\.4"/);
+    assert.match(mergedToml, /\[mcp_servers\.user_postgres\]/);
+    const occurrences = mergedToml.split(`[mcp_servers."${BOARD_MCP}"]`).length - 1;
+    assert.equal(occurrences, 1, 'Expected exactly 1 managed TOML section after double install');
+
+    // 4. Codex hooks.json preserved accept-paper-swarm hook + added exactly 1 Eureka PreToolUse group
+    const mergedHooks = JSON.parse(fs.readFileSync(codexHooksPath, 'utf8'));
+    assert.equal(mergedHooks.hooks.PreToolUse.length, 2);
+    assert.match(mergedHooks.hooks.PreToolUse[0].hooks[0].command, /accept-paper-swarm/);
+    assert.match(mergedHooks.hooks.PreToolUse[1].hooks[0].command, new RegExp(SLUG));
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('T127. [v2.0 Workspace IDE Shells] --workspace merges VS Code "servers", Windsurf workflows, OpenCode "mcp", and Roo .roomodes cleanly', () => {
+  const tmpHome = makeTmpDir('eureka-t127-home-');
+  const tmpWs = makeTmpDir('eureka-t127-ws-');
+  try {
+    fs.mkdirSync(path.join(tmpWs, '.vscode'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpWs, '.vscode', 'mcp.json'),
+      JSON.stringify({ servers: { 'existing-lsp': { type: 'stdio', command: 'lsp-bin' } } }, null, 2) + '\n'
+    );
+    fs.writeFileSync(
+      path.join(tmpWs, 'opencode.json'),
+      JSON.stringify({ $schema: 'https://opencode.ai/config.json', mcp: { 'existing-oc': { type: 'local', command: ['oc'] } } }, null, 2) + '\n'
+    );
+    fs.writeFileSync(
+      path.join(tmpWs, '.roomodes'),
+      JSON.stringify({ customModes: [{ slug: 'my-custom-architect', name: 'My Architect', groups: ['read'] }] }, null, 2) + '\n'
+    );
+
+    const cli = runNodeScript(INSTALL_CLI, ['--home', tmpHome, '--workspace', tmpWs, '--skip-tests', '--json']);
+    assert.equal(cli.status, 0, cli.stderr || cli.stdout);
+
+    const vscodeMcp = JSON.parse(fs.readFileSync(path.join(tmpWs, '.vscode', 'mcp.json'), 'utf8'));
+    assert.ok(vscodeMcp.servers['existing-lsp']);
+    assert.ok(vscodeMcp.servers[BOARD_MCP]);
+    assert.equal(fs.existsSync(path.join(tmpWs, '.github', 'hooks', `${SLUG}.json`)), true);
+    assert.equal(fs.existsSync(path.join(tmpWs, '.github', 'prompts', `${SLUG}.prompt.md`)), true);
+
+    assert.equal(fs.existsSync(path.join(tmpWs, '.windsurf', 'hooks.json')), true);
+    assert.equal(fs.existsSync(path.join(tmpWs, '.windsurf', 'workflows', `${SLUG}.md`)), true);
+
+    const ocJson = JSON.parse(fs.readFileSync(path.join(tmpWs, 'opencode.json'), 'utf8'));
+    assert.ok(ocJson.mcp['existing-oc']);
+    assert.equal(ocJson.mcp[BOARD_MCP].type, 'local');
+    assert.equal(fs.existsSync(path.join(tmpWs, '.opencode', 'plugins', 'eureka-guard.js')), true);
+
+    const roomodes = JSON.parse(fs.readFileSync(path.join(tmpWs, '.roomodes'), 'utf8'));
+    assert.equal(roomodes.customModes.some((m) => m.slug === 'my-custom-architect'), true);
+    const revMode = roomodes.customModes.find((m) => m.slug === `${SLUG}-reviewer`);
+    assert.ok(revMode);
+    assert.equal(revMode.groups[1][1].fileRegex, '^work/reviews/.*$');
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test('T128. [v2.0 Lossless Uninstaller] Surgically strips Eureka keys/TOML/hooks/modes while preserving BOTH pre-install AND post-install user edits', () => {
+  const tmpHome = makeTmpDir('eureka-t128-home-');
+  const tmpWs = makeTmpDir('eureka-t128-ws-');
+  try {
+    fs.mkdirSync(path.join(tmpHome, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(tmpHome, '.codex'), { recursive: true });
+    fs.writeFileSync(path.join(tmpHome, '.claude', 'settings.json'), '{"theme":"dark"}\n', 'utf8');
+    fs.writeFileSync(path.join(tmpHome, '.codex', 'config.toml'), 'model = "gpt-5.4"\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tmpWs, 'opencode.json'),
+      '{"$schema":"https://opencode.ai/config.json","mcp":{"pre-oc":{"type":"local","command":["a"]}}}\n',
+      'utf8'
+    );
+
+    installEurekaSwarm({ homeDir: tmpHome, targets: 'antigravity,claude,codex,gemini', skipTests: true });
+    installEurekaSwarm({ homeDir: tmpHome, workspaceDir: tmpWs, skipTests: true });
+
+    // Simulate user editing configs AFTER Eureka was installed!
+    const claudeCfg = JSON.parse(fs.readFileSync(path.join(tmpHome, '.claude', 'settings.json'), 'utf8'));
+    claudeCfg.userAddedAfterInstall = 'keep-me';
+    fs.writeFileSync(path.join(tmpHome, '.claude', 'settings.json'), JSON.stringify(claudeCfg, null, 2) + '\n', 'utf8');
+
+    fs.appendFileSync(
+      path.join(tmpHome, '.codex', 'config.toml'),
+      '\n[mcp_servers.added_after_install]\ncommand = "uvx"\n',
+      'utf8'
+    );
+
+    const ocCfg = JSON.parse(fs.readFileSync(path.join(tmpWs, 'opencode.json'), 'utf8'));
+    ocCfg.mcp['post-oc'] = { type: 'local', command: ['b'] };
+    fs.writeFileSync(path.join(tmpWs, 'opencode.json'), JSON.stringify(ocCfg, null, 2) + '\n', 'utf8');
+
+    // 1. Scoped workspace uninstall leaves global intact and keeps pre-oc + post-oc in workspace!
+    const wsUn = uninstallEurekaSwarm({ homeDir: tmpHome, workspaceDir: tmpWs });
+    assert.equal(wsUn.ok, true);
+    assert.equal(fs.existsSync(path.join(tmpWs, '.opencode', 'plugins', 'eureka-guard.js')), false);
+    assert.equal(fs.existsSync(path.join(tmpWs, '.vscode', 'mcp.json')), false);
+    assert.equal(fs.existsSync(path.join(tmpWs, '.roomodes')), false);
+    const ocAfter = JSON.parse(fs.readFileSync(path.join(tmpWs, 'opencode.json'), 'utf8'));
+    assert.ok(ocAfter.mcp['pre-oc']);
+    assert.ok(ocAfter.mcp['post-oc']);
+    assert.equal(ocAfter.mcp[BOARD_MCP], undefined);
+    assert.equal(fs.existsSync(path.join(tmpWs, 'opencode.json.eureka.bak')), false);
+    // Global still intact
+    assert.equal(fs.existsSync(path.join(tmpHome, '.gemini', 'extensions', SLUG)), true);
+
+    // 2. Global uninstall removes remaining shells, runtime & receipt while keeping user pre+post edits!
+    const glUn = runNodeScript(UNINSTALL_CLI, ['--home', tmpHome, '--json']);
+    assert.equal(glUn.status, 0, glUn.stderr);
+    const claudeAfter = JSON.parse(fs.readFileSync(path.join(tmpHome, '.claude', 'settings.json'), 'utf8'));
+    assert.deepEqual(claudeAfter, { theme: 'dark', userAddedAfterInstall: 'keep-me' });
+    const tomlAfter = fs.readFileSync(path.join(tmpHome, '.codex', 'config.toml'), 'utf8');
+    assert.match(tomlAfter, /model = "gpt-5\.4"/);
+    assert.match(tomlAfter, /\[mcp_servers\.added_after_install\]/);
+    assert.equal(tomlAfter.includes(BOARD_MCP), false);
+    assert.equal(fs.existsSync(path.join(tmpHome, '.codex', 'hooks.json')), false);
+    assert.equal(fs.existsSync(path.join(tmpHome, '.gemini', 'extensions', SLUG)), false);
+    assert.equal(fs.existsSync(path.join(tmpHome, `.${SLUG}`, 'install-receipt.json')), false);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test('T129. [v2.0 Dry-Run & Doctor] --dry-run mutates zero files and --doctor verifies runtime, mock CLI runners, and Gemini isolation', () => {
+  const tmpHome = makeTmpDir('eureka-t129-home-');
+  const mockBin = makeTmpDir('eureka-t129-bin-');
+  try {
+    const dryCli = runNodeScript(INSTALL_CLI, ['--home', tmpHome, '--target', 'all', '--dry-run', '--json']);
+    assert.equal(dryCli.status, 0, dryCli.stderr);
+    assert.equal(JSON.parse(dryCli.stdout).dryRun, true);
+    assert.deepEqual(fs.readdirSync(tmpHome), [], '--dry-run must write zero files into sandbox home');
+
+    // Create mock claude & codex executables in mockBin
+    const ext = process.platform === 'win32' ? '.cmd' : '';
+    fs.writeFileSync(path.join(mockBin, `claude${ext}`), 'echo mock\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(mockBin, `codex${ext}`), 'echo mock\n', { mode: 0o755 });
+
+    installEurekaSwarm({ homeDir: tmpHome, mockBinDir: mockBin, skipTests: true });
+    const docCli = runNodeScript(INSTALL_CLI, ['--home', tmpHome, '--doctor', '--json'], {
+      env: { EUREKA_MOCK_BIN_DIR: mockBin },
+    });
+    assert.equal(docCli.status, 0, docCli.stderr || docCli.stdout);
+    const doc = JSON.parse(docCli.stdout);
+    assert.equal(doc.ok, true);
+    assert.deepEqual(doc.availableCliRunners, ['claude', 'codex']);
+    assert.equal(doc.executionModeDefault, 'cli-concurrent');
+
+    // Polluting ~/.gemini/settings.json with board MCP fails gemini-settings-isolation check
+    fs.mkdirSync(path.join(tmpHome, '.gemini'), { recursive: true });
+    fs.writeFileSync(path.join(tmpHome, '.gemini', 'settings.json'), `{"mcpServers":{"${BOARD_MCP}":{}}}\n`);
+    const badDoc = runEurekaDoctor({ homeDir: tmpHome, mockBinDir: mockBin });
+    assert.equal(badDoc.ok, false);
+    assert.equal(badDoc.checks.find((c) => c.check === 'gemini-settings-isolation').ok, false);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(mockBin, { recursive: true, force: true });
+  }
+});
+
+test('T130. [v2.0 Wrapper Scripts] install.{ps1,sh} & uninstall.{ps1,sh} forward legacy -Workspace / --workspace flags cleanly', () => {
+  const tmpHome = makeTmpDir('eureka-t130-home-');
+  const tmpWs = makeTmpDir('eureka-t130-ws-');
+  try {
+    if (process.platform === 'win32') {
+      const inst = spawnSync(
+        'pwsh',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(REPO_ROOT, 'install.ps1'), '-Workspace', tmpWs, '--home', tmpHome, '--skip-tests', '--json'],
+        { encoding: 'utf8' }
+      );
+      assert.equal(inst.status, 0, inst.stderr || inst.stdout);
+      assert.equal(fs.existsSync(path.join(tmpWs, '.agents', 'plugins', SLUG, 'plugin.json')), true);
+      assert.equal(fs.existsSync(path.join(tmpWs, '.vscode', 'mcp.json')), true);
+
+      const uninst = spawnSync(
+        'pwsh',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(REPO_ROOT, 'uninstall.ps1'), '-Workspace', tmpWs, '--home', tmpHome, '--json'],
+        { encoding: 'utf8' }
+      );
+      assert.equal(uninst.status, 0, uninst.stderr || uninst.stdout);
+      assert.equal(fs.existsSync(path.join(tmpWs, '.agents', 'plugins', SLUG)), false);
+    } else {
+      const inst = spawnSync(
+        'bash',
+        [path.join(REPO_ROOT, 'install.sh'), '--workspace', tmpWs, '--home', tmpHome, '--skip-tests', '--json'],
+        { encoding: 'utf8' }
+      );
+      assert.equal(inst.status, 0, inst.stderr || inst.stdout);
+      assert.equal(fs.existsSync(path.join(tmpWs, '.agents', 'plugins', SLUG, 'plugin.json')), true);
+
+      const uninst = spawnSync(
+        'bash',
+        [path.join(REPO_ROOT, 'uninstall.sh'), '--workspace', tmpWs, '--home', tmpHome, '--json'],
+        { encoding: 'utf8' }
+      );
+      assert.equal(uninst.status, 0, uninst.stderr || uninst.stdout);
+      assert.equal(fs.existsSync(path.join(tmpWs, '.agents', 'plugins', SLUG)), false);
+    }
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test('T131. [v2.0 Scaffold Slug Independence] Renamed domain swarm via scaffold.mjs installs, validates, and uninstalls all 9 hosts dynamically', () => {
+  if (process.env.SWARM_NESTED_TEST === '1') return;
+  const tmpRoot = makeTmpDir('eureka-t131-scaf-');
+  const tmpHome = makeTmpDir('eureka-t131-home-');
+  const targetSlug = SLUG === 'research-swarm' ? 'systems-swarm' : 'research-swarm';
+  const scafDir = path.join(tmpRoot, `antigravity-${targetSlug}`);
+  try {
+    const res = scaffoldSwarm({
+      sourceRoot: REPO_ROOT,
+      targetRoot: scafDir,
+      slug: targetSlug,
+      title: 'Custom Research Swarm',
+      domain: 'distributed systems research',
+    });
+    assert.equal(res.validation.ok, true);
+    assert.equal(res.validation.warnings.length, 0);
+
+    const inst = runNodeScript(path.join(scafDir, 'install.mjs'), ['--home', tmpHome, '--target', 'all', '--skip-tests', '--json'], {
+      cwd: scafDir,
+    });
+    assert.equal(inst.status, 0, inst.stderr || inst.stdout);
+    const parsedInst = JSON.parse(inst.stdout);
+    assert.equal(parsedInst.slug, targetSlug);
+    assert.equal(fs.existsSync(path.join(tmpHome, `.${targetSlug}`, 'install-receipt.json')), true);
+    assert.equal(fs.existsSync(path.join(tmpHome, '.gemini', 'extensions', targetSlug, 'gemini-extension.json')), true);
+
+    const toml = fs.readFileSync(path.join(tmpHome, '.codex', 'config.toml'), 'utf8');
+    assert.match(toml, new RegExp(`\\[mcp_servers\\."${targetSlug}-board"\\]`));
+
+    const uninst = runNodeScript(path.join(scafDir, 'uninstall.mjs'), ['--home', tmpHome, '--json'], { cwd: scafDir });
+    assert.equal(uninst.status, 0, uninst.stderr || uninst.stdout);
+    assert.equal(fs.existsSync(path.join(tmpHome, '.gemini', 'extensions', targetSlug)), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orchestrator 96..116L, 13 roles 64..84L, and cross-host bridge markers', () => {
+  const val = validatePlugin(PLUGIN_DIR);
+  assert.equal(val.ok, true, val.errors.join('; '));
+  assert.equal(val.warnings.length, 0, val.warnings.join('; '));
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8'));
+  assert.equal(manifest.version, '2.0.0');
+
+  const agentsMd = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
+  assert.equal(agentsMd.trimStart().startsWith('---'), false);
+  assert.ok(Buffer.byteLength(agentsMd, 'utf8') < 1024, 'AGENTS.md must stay strictly < 1024 bytes');
+
+  const orchPath = path.join(PLUGIN_DIR, 'skills', SLUG, 'SKILL.md');
+  const orchText = fs.readFileSync(orchPath, 'utf8');
+  const orchLines = orchText.trimEnd().split(/\r?\n/).length;
+  assert.ok(orchLines >= 96 && orchLines <= 116, `Orchestrator SKILL.md has ${orchLines} lines (expected 96..116)`);
+  assert.match(orchText, new RegExp(`${SLUG}-board`));
+  assert.match(orchText, /swarm-mcp-server\.mjs/);
+
+  const roleDirs = fs
+    .readdirSync(path.join(PLUGIN_DIR, 'skills'), { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name.startsWith(`${SLUG}-`));
+  assert.equal(roleDirs.length, 13);
+  for (const d of roleDirs) {
+    const raw = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', d.name, 'SKILL.md'), 'utf8');
+    const lc = raw.trimEnd().split(/\r?\n/).length;
+    assert.ok(lc >= 64 && lc <= 84, `${d.name}/SKILL.md has ${lc} lines (expected 64..84)`);
+    const fm = parseSkillFrontmatter(raw);
+    assert.equal(fm.ok, true);
+    assert.ok(fm.description.length > 0 && fm.description.length <= 1024);
+    assert.match(fm.description, /Internal worker role spec/i);
+  }
+});

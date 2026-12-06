@@ -1,11 +1,11 @@
-# 轻量化预设、Phase 0 确认门、活路线自适应调度与净室裁剪（Presets & Pipeline · v1.4）
+# 轻量化预设、智能双模并发、Phase 0 确认门与净室裁剪（Presets & Pipeline · v2.0）
 
-本文档定义 `eureka-research-swarm` `v1.4.0` 的三档编制预设（`Lite / Standard / Full`）、**Phase 0 轻骑兵开题确认硬门禁**、活路线多分支演化（一线凭实证吹哨 + 主控四问裁决 + 实锤死路提前止损）、以及 **`resource-steward-cli.mjs` 物理资源管家协议（`recommend-branches` 自适应 `k=auto(1..3)`、低磁盘三级自愈 `gc`、六档多卡分配、`SCHEDULE_STATUS: QUEUED` / `slot-release` 异构流水线、每轮 `prune-round` 净室双清与结题 `cleanup-sweep`）**。
+本文档定义 `eureka-research-swarm` `v2.0.0` 的三档编制预设（`Lite / Standard / Full`）、**跨平台智能双模与跨家 CLI 混编调度**、**Phase 0 轻骑兵开题确认硬门禁**、活路线多分支演化（一线凭实证吹哨 + 主控四问裁决 + 实锤死路提前止损）、以及 **`resource-steward-cli.mjs` 物理资源管家协议（`recommend-branches` 自适应 `k=auto(1..3)`、低磁盘三级自愈 `gc`、六档多卡分配、`SCHEDULE_STATUS: QUEUED` / `slot-release` 异构流水线、每轮 `prune-round` 净室双清与结题 `cleanup-sweep`）**。
 *（路径约定：`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
 ---
 
-## 一、`Lite / Standard / Full` 三档编制、Phase 0 轻骑兵与双向隔离红线
+## 一、`Lite / Standard / Full` 三档编制、跨宿主双模与双向隔离红线
 
 | 预设档位 | 触发场景 | Phase 0 轻骑兵（未确认前不动重算力） | 解锁后（Phase 1~3）Worker 与自适应分支 `k` |
 | :--- | :--- | :--- | :--- |
@@ -13,6 +13,7 @@
 | **`Standard`**<br>标准科研阵型 *(默认)* | 多分支算法与数据互补演化、开源 SOTA 对比、五类贡献证据闭环或系统压测 | **`res-librarian` + `res-lead` + `res-methodologist`** 摸底头脑风暴 | **6 ~ 8 个 Worker**（补齐 `res-specialist-1..k`、`res-synthesizer`、`res-reviewer`、`res-evolver` + 按需 `res-scheduler` / `fw-reproducer`）。**自适应 `k = auto (1..3)`**。 |
 | **`Full`**<br>全栈底座阵型 | 从零构建跨课题评测底座 `work/framework/`、编译器 Pass、分布式实验床或特种工具链 | **`res-librarian` + `res-lead` + `res-methodologist`** 先行定简报 | **10 ~ 14+ 个 Worker**（科研组全员 + `fw-{architect,developer-1..k,integrator,reproducer}` + 按需 `role-foundry -> ext-<slug>`）。**自适应 `k = auto (1..3)`**。 |
 
+- **全平台智能双模与跨家 CLI 混编**：Antigravity 直走原生 `/swarm`；非 Antigravity 宿主检测到 `claude / codex / gemini` CLI 时自动跑 **Mode A**（按需唤醒后台短进程 `--resume` 休眠 0MB + `git worktree` 真隔离 + `worktree-link.json` 共享主账本，支持 `runner: "claude|codex|gemini"` 跨家混编）；无 CLI 的纯 GUI 编辑器自动切 **Mode B**（内置 Subagent 共享看板 + 交接合入事务快照门禁）。
 - **Phase 0 硬门禁保护**：`project-init --require-kickoff` 下，未执行 `kickoff approve` 前，`allocate` 与 `run-managed` 自动硬拒返回 `KICKOFF_APPROVAL_REQUIRED`，确保轻骑兵阶段绝不偷烧 GPU 算力！
 - **双向防自审与双平面清盘铁律**：`res-reviewer` 与 `fw-reproducer` 严禁与任何生产角色兼任；任何角色严禁手敲裸 `rm -rf` / `Remove-Item`，一切分支裁剪、大文件清空与缓存回收**只能通过受控 TCB 工具 `resource-steward-cli.mjs prune-round | gc | cleanup-sweep` 执行**！
 - **`Lite` 阵型 `ownership.json` 模板**：`res-lead` 允许写 `PORTFOLIO.md, topics/*/TOPIC.md, plan/**, literature/**, .eureka-research-swarm/**`；`res-specialist` 允许写 `topics/*/{methods,rounds,TOPIC.md}/**, {experiments,data,framework,baselines,deliverables,drafts}/**`；`res-reviewer` 仅允许写 `work/reviews/**`。`Standard/Full` 对齐 [`examples/swarm-ownership.example.json`](../../../../examples/swarm-ownership.example.json)。

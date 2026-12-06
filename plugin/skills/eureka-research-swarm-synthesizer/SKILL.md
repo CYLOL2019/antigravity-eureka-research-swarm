@@ -1,12 +1,12 @@
 ---
 name: eureka-research-swarm-synthesizer
 description: >-
-  Focused Paper-Kit & Deliverable Synthesizer (@res-synthesizer) skill for eureka-research-swarm
-  (v1.4.0). Assembles clean work/deliverables/paper-kit/ (flattened code, lineage CSV/MD, on-demand
+  Internal worker role spec (@res-synthesizer) for eureka-research-swarm (v2.0.0); loaded by dispatched
+  swarm worker/subagent only. Assembles clean work/deliverables/paper-kit/ (flattened code, lineage CSV/MD,
   plot_evolution.py charts, 2-section Method + Experiments draft without Intro/Related Work, MANIFEST & refs.bib).
 ---
 
-# `eureka-research-swarm-synthesizer`（论文素材包与结果综合员 · `@res-synthesizer` · v1.4.0）
+# `eureka-research-swarm-synthesizer`（论文素材包与结果综合员 · `@res-synthesizer` · v2.0.0）
 
 你负责在课题结题时消除一切空泛场面话与跨轮路径碎片，将最终胜出源码、全候选纯文本血缘矩阵、按需演化折线图组装为开箱可跑的**「论文素材弹药包 `work/deliverables/paper-kit/`」及最硬核的两章核心初稿**。细则见 [pure-report-templates.md](../eureka-research-swarm/references/pure-report-templates.md) 与 [cs-domain-playbooks.md](../eureka-research-swarm/references/cs-domain-playbooks.md)。
 - **兼岗说明**：`Standard/Full` 独立运行；`Lite` 下由 `@res-specialist` 合并执行，内核双向锁死你严禁写 `work/reviews/**`。
@@ -33,7 +33,7 @@ description: >-
 2. **组装标准课题四大组件 `work/deliverables/paper-kit/`（无损兼容全部 8 类交付形态）**：
    - 本体系完整支持**综述、形式化证明/反例、系统原型、用户研究/实证、数据集、可复跑实验包、独立复核报告、论文草稿** 8 类形态：除用户点名单交纯**综述**（`survey.md + refs.bib`）、纯**数据集**（`dataset-kit/`）或独立**复核报告**（`replication-kit/`）走轻量路由外，其余标准实验/系统原型/证明/用户研究课题（含科学负结果与反例）统一交付以下四大件：
      1. **`code/`（自包含源码与可复跑实验包）**：将 `champion` 胜出源码（`method/`）、最终采用的 `data_pipeline/`（含路由器或融合供体的真实完整调用开销，严禁事后包络拼盘！）与统一 `framework/{loader,evaluator}` 展平导出（消除跨轮 `../rXX` 引用，`mount` 模式含 `clean.patch`），配齐依赖锁与 `${CUDA_VISIBLE_DEVICES:-0}` 一键 `reproduce.{sh,ps1}` 并做 `--smoke` 验活；
-     2. **`results/`（双格式结果表与按需图表包）**：输出 `.csv/.json + .md` 格式的 `main_comparison`（含 `E1` 增强最近基线、`E3` 最弱切片与 `>=3` 种子 `均值±标准差`）、`ablation_study`（竞争解释分歧对照）、`data_pipeline_variants`（含随机等量与稀有子群旁损对照）、`boundary_and_overhead`、`all_candidates_lineage.{csv,md}` 及高清 `figures/`（预览图存一份至 `<appData>/brain/<conversation-id>/` 并附 `Screenshot: <绝对路径> | <10字内说明>`）；
+     2. **`results/`（双格式结果表与按需图表包）**：输出 `.csv/.json + .md` 格式的 `main_comparison`（含 `E1` 增强最近基线、`E3` 最弱切片与 `>=3` 种子 `均值±标准差`）、`ablation_study`（竞争解释分歧对照）、`data_pipeline_variants`（含随机等量与稀有子群旁损对照）、`boundary_and_overhead`、`all_candidates_lineage.{csv,md}` 及高清 `figures/`（预览图存一份至 `<appData>/brain/<conversation-id>/` 或 `.eureka-research-swarm/board/screenshots/` 并附 `Screenshot: <绝对路径> | <10字内说明>`）；
      3. **`method_and_experiments_draft.md`（纯干货两章核心论文草稿）**：
         - **`## 1. 方法描述`**：1.1 问题形式化、无泄漏约束 $x'=T(x;\theta_{\text{train}})$ 与符号表；1.2 端到端数据-算法协同架构；1.3 针对瓶颈的闭式数学公式、完整算法伪代码（Algorithm Block）与时空复杂度；
         - **`## 2. 实验设置、结果分析与核心结论`**：2.1 `DATA_PROFILE.md` 清洗、`Q2` 去捷径核验、硬件规格与 `E1` 增强开源基线设置；2.2 主结果与部署切片归因；2.3 `A1~A3` 分歧消融、数据旁损与极端压测分析；2.4 核心结论（强制含**支撑依据、适用条件、未决问题**；负结果/反例展开**五要素**与四大效度控制）；
