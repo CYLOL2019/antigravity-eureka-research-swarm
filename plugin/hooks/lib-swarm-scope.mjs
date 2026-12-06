@@ -295,6 +295,8 @@ export function readWorktreeLink(cwd = process.cwd(), slug = pluginSlug()) {
   const startAbs = path.resolve(cwd || process.cwd());
   const stopTmp = path.resolve(os.tmpdir());
   const stopHome = path.resolve(homeDir());
+  const escapedSlug = slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const worktreesPathRe = new RegExp(`^(.*)[/\\\\]\\.${escapedSlug}[/\\\\]worktrees[/\\\\]([a-z0-9][a-z0-9_-]{0,23})$`, 'i');
   let cur = startAbs;
 
   while (true) {
@@ -351,6 +353,14 @@ export function readWorktreeLink(cwd = process.cwd(), slug = pluginSlug()) {
           e.code = 'CORRUPT_WORKTREE_LINK';
           throw e;
         }
+        const workerName = typeof parsed.worker === 'string' ? parsed.worker.trim().toLowerCase() : '';
+        if (!workerName || !/^[a-z0-9][a-z0-9_-]{0,23}$/.test(workerName)) {
+          const e = new Error(
+            `[${slug}-lock] Invalid worktree-link.json ("${linkPath}"): valid "worker" identifier is required.`
+          );
+          e.code = 'CORRUPT_WORKTREE_LINK';
+          throw e;
+        }
         const rawMain = parsed.mainRoot.trim();
         if (rawMain.includes('\0') || hasWindowsAdsStream(rawMain)) {
           const e = new Error(`[${slug}-lock] Unsafe mainRoot "${rawMain}" in worktree-link.json.`);
@@ -371,20 +381,97 @@ export function readWorktreeLink(cwd = process.cwd(), slug = pluginSlug()) {
           e.code = 'INVALID_WORKTREE_MAIN_ROOT';
           throw e;
         }
+
+        // Anti-pivot verification (C1 / QA-BUG-1): verify `<absMain>/.<slug>/worktrees/<worker>` is a real non-symlink
+        // chain pointing to `cur`, and matches `EUREKA_SWARM_MAIN_ROOT` when present!
+        const mainCtrlDir = path.join(absMain, `.${slug}`);
+        const mainWorktreesDir = path.join(mainCtrlDir, 'worktrees');
+        const expectedWtDir = path.join(mainWorktreesDir, workerName);
+        for (const [checkLabel, checkPath] of [
+          ['control dir', mainCtrlDir],
+          ['worktrees dir', mainWorktreesDir],
+          ['worker worktree', expectedWtDir],
+        ]) {
+          let st = null;
+          try {
+            st = fs.lstatSync(checkPath);
+          } catch {
+            st = null;
+          }
+          if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+            const e = new Error(
+              `[${slug}-lock] Invalid worktree-link.json mainRoot "${absMain}": ${checkLabel} "${checkPath}" is missing or a symbolic link (cross-directory pivot blocked).`
+            );
+            e.code = 'INVALID_WORKTREE_MAIN_ROOT';
+            throw e;
+          }
+        }
+
+        let realCur = '';
+        let realExpectedWt = '';
+        let realAbsMain = '';
+        try {
+          realCur = fs.realpathSync(cur);
+          realExpectedWt = fs.realpathSync(expectedWtDir);
+          realAbsMain = fs.realpathSync(absMain);
+        } catch {
+          const e = new Error(`[${slug}-lock] Unable to resolve realpath for worktree "${cur}" or mainRoot "${absMain}".`);
+          e.code = 'INVALID_WORKTREE_MAIN_ROOT';
+          throw e;
+        }
+        const normEq = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+        if (!normEq(realCur, realExpectedWt)) {
+          const e = new Error(
+            `[${slug}-lock] Cross-directory worktree pivot blocked: worktree "${cur}" does not reside at "${expectedWtDir}".`
+          );
+          e.code = 'INVALID_WORKTREE_MAIN_ROOT';
+          throw e;
+        }
+        const envMainRaw = typeof process.env.EUREKA_SWARM_MAIN_ROOT === 'string' ? process.env.EUREKA_SWARM_MAIN_ROOT.trim() : '';
+        if (envMainRaw) {
+          let realEnvMain = '';
+          try {
+            realEnvMain = fs.realpathSync(path.resolve(envMainRaw));
+          } catch {
+            realEnvMain = path.resolve(envMainRaw);
+          }
+          if (!normEq(realAbsMain, realEnvMain)) {
+            const e = new Error(
+              `[${slug}-lock] Worktree mainRoot "${absMain}" mismatches trusted EUREKA_SWARM_MAIN_ROOT "${envMainRaw}".`
+            );
+            e.code = 'INVALID_WORKTREE_MAIN_ROOT';
+            throw e;
+          }
+        }
+
         return {
           isWorktree: true,
           worktreeRoot: cur,
           mainRoot: absMain,
-          worker: typeof parsed.worker === 'string' && parsed.worker.trim() ? parsed.worker.trim() : null,
+          worker: workerName,
           baseCommit: typeof parsed.baseCommit === 'string' && parsed.baseCommit.trim() ? parsed.baseCommit.trim() : null,
           linkPath,
         };
+      }
+
+      if (worktreesPathRe.test(cur)) {
+        const e = new Error(
+          `[${slug}-lock] Missing required worktree-link.json inside isolated worktree "${cur}" (fail closed).`
+        );
+        e.code = 'CORRUPT_WORKTREE_LINK';
+        throw e;
       }
 
       if (ctrlStat.isDirectory()) {
         // Already at a primary project root (`.${slug}` exists without `worktree-link.json`)
         break;
       }
+    } else if (worktreesPathRe.test(cur)) {
+      const e = new Error(
+        `[${slug}-lock] Missing control directory "${ctrlDir}" inside isolated worktree "${cur}" (fail closed).`
+      );
+      e.code = 'CORRUPT_WORKTREE_LINK';
+      throw e;
     }
 
     const parent = path.dirname(cur);
@@ -864,7 +951,45 @@ function matchesProtectedEntry(rawEntry, normFile, baseDir) {
   return normFile === normTarget || normFile.startsWith(normTarget + '/');
 }
 
-function enforceHardControlFileLocks(normFile, filePath, ctrlDirBase, slug, allowInsideWorktreeRoot = null) {
+const PROTECTED_HOST_CONFIG_DIRS = new Set([
+  '.claude',
+  '.claude-plugin',
+  '.codex',
+  '.codex-plugin',
+  '.gemini',
+  '.cursor',
+  '.agents',
+  '.agent',
+  '.vscode',
+  '.windsurf',
+  '.opencode',
+  '.roo',
+  '.github',
+]);
+
+const PROTECTED_HOST_ROOT_FILES = new Set(['.mcp.json', 'opencode.json', '.roomodes']);
+
+function enforceHardControlFileLocks(
+  normFile,
+  filePath,
+  ctrlDirBase,
+  slug,
+  allowInsideWorktreeRoot = null,
+  { enforceHostConfigs = false } = {}
+) {
+  const wsRoot = normalizePosix(ctrlDirBase, ctrlDirBase).replace(/\/+$/g, '');
+  if (enforceHostConfigs && (normFile === wsRoot || normFile.startsWith(wsRoot + '/'))) {
+    const relWs = normFile === wsRoot ? '' : normFile.slice(wsRoot.length + 1);
+    const firstSeg = relWs.split('/')[0].toLowerCase();
+    if (PROTECTED_HOST_CONFIG_DIRS.has(firstSeg) || (!relWs.includes('/') && PROTECTED_HOST_ROOT_FILES.has(firstSeg))) {
+      return {
+        allowed: false,
+        code: 'HOST_CONFIG_WRITE_FORBIDDEN',
+        reason: `[${slug}-lock] Zero-Trust Host Config Guard: Swarm workers cannot create, modify, or delete host/hook/MCP/CI configuration "${filePath}".`,
+      };
+    }
+  }
+
   const ctrlRoot = normalizePosix(path.join(ctrlDirBase, `.${slug}`), ctrlDirBase).replace(/\/+$/g, '');
   if (normFile !== ctrlRoot && !normFile.startsWith(ctrlRoot + '/')) return null;
   const sub = normFile === ctrlRoot ? '' : normFile.slice(ctrlRoot.length + 1).toLowerCase();
@@ -1323,9 +1448,11 @@ function parsePortableRoleIdentity(rawValue, slug, requirePluginPrefixForAliases
     tok === `${normSlug}-coordinator` ||
     tok === 'ers-coordinator'
   ) {
-    if (!requirePluginPrefixForAliases || hadPluginPrefix || tok.startsWith(normSlug) || tok === 'ers-coordinator') {
+    // Never grant coordinator immunity from untrusted stdin `agent_type` (`requirePluginPrefixForAliases === true`)
+    if (!requirePluginPrefixForAliases) {
       return { role: null, isCoordinator: true, matched: true };
     }
+    return { role: null, isCoordinator: false, matched: false };
   }
 
   if (tok.startsWith(`${normSlug}-`)) {
@@ -1359,6 +1486,29 @@ function parsePortableRoleIdentity(rawValue, slug, requirePluginPrefixForAliases
   return { role: null, isCoordinator: false, matched: false };
 }
 
+function discoverTargetWorkspaceRoot(absCandidate, slug) {
+  const stopTmp = path.resolve(os.tmpdir());
+  const stopHome = path.resolve(homeDir());
+  let cur = path.dirname(path.resolve(absCandidate));
+  while (true) {
+    const ctrlDir = path.join(cur, `.${slug}`);
+    try {
+      const st = fs.lstatSync(ctrlDir);
+      if (st.isSymbolicLink() || st.isDirectory()) {
+        return cur;
+      }
+    } catch {
+      /* continue walking up */
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur || parent === stopTmp || parent === stopHome) {
+      break;
+    }
+    cur = parent;
+  }
+  return null;
+}
+
 /**
  * Evaluates whether a `write_file` / `edit_file` target is allowed under THIS plugin's rules.
  * Strictly fast-path allows unrelated conversations so multiple Swarm plugins coexist safely.
@@ -1378,9 +1528,9 @@ export function checkSwarmOwnership({
 }) {
   if (!filePath) return { allowed: true, skipped: true };
   const slug = pluginSlug();
-  const baseDir = cwd || process.cwd();
+  let baseDir = path.resolve(cwd || process.cwd());
   const absCandidate = path.resolve(baseDir, filePath);
-  const normFile = normalizePosix(filePath, baseDir);
+  let normFile = normalizePosix(filePath, baseDir);
 
   const brainDir = normalizePosix(path.join(homeDir(), '.gemini', 'antigravity', 'brain')).replace(/\/+$/, '');
   const ownStateDir = normalizePosix(stateRoot()).replace(/\/+$/, '');
@@ -1401,6 +1551,25 @@ export function checkSwarmOwnership({
       allowed: false,
       reason: err instanceof Error ? err.message : `[${slug}-lock] Corrupt worktree-link.json (fail closed).`,
     };
+  }
+
+  // Anti-CWD-spoof re-anchoring (C7 / QA-BUG-3): if `absCandidate` lies outside `baseDir` (and `baseDir` is not an
+  // isolated child worktree, which fails closed below), check if `absCandidate` targets a real Eureka workspace!
+  const normInitialBase = normalizePosix(baseDir, baseDir).replace(/\/+$/g, '');
+  if (!worktreeInfo.isWorktree && normFile !== normInitialBase && !normFile.startsWith(normInitialBase + '/')) {
+    const discoveredWs = discoverTargetWorkspaceRoot(absCandidate, slug);
+    if (discoveredWs) {
+      baseDir = discoveredWs;
+      normFile = normalizePosix(absCandidate, baseDir);
+      try {
+        worktreeInfo = readWorktreeLink(baseDir, slug);
+      } catch (err) {
+        return {
+          allowed: false,
+          reason: err instanceof Error ? err.message : `[${slug}-lock] Corrupt worktree-link.json (fail closed).`,
+        };
+      }
+    }
   }
   const canonicalBaseDir = worktreeInfo.mainRoot;
 
@@ -1491,7 +1660,7 @@ export function checkSwarmOwnership({
     }
   }
 
-  // Resolve Priority 1 (`explicitRole` / `EUREKA_SWARM_ROLE`) and Priority 2 (`agentType`)
+  // Resolve Priority 1 (`explicitRole` / `EUREKA_SWARM_ROLE`) and Priority 2 (`worktreeInfo.worker` / `transcriptPath` / `agentType`)
   const rawExplicitRole =
     explicitRole !== undefined && explicitRole !== null
       ? String(explicitRole)
@@ -1513,7 +1682,7 @@ export function checkSwarmOwnership({
         : { exists: false, corrupt: false, project: null, path: projectFilePath(baseDir) }
       : readProjectConfig(baseDir, slug);
   const hasOwnershipFile = _preTurnOwnershipMap !== undefined ? Boolean(_preTurnOwnershipMap) : fs.existsSync(repoOwnership);
-  const head = !inPortableSwarm ? readTranscriptHead(transcriptPath) : '';
+  const head = transcriptPath ? readTranscriptHead(transcriptPath) : '';
   const inThisTranscript = !inPortableSwarm ? transcriptMatchesThisPlugin(head, slug) : false;
 
   if (!hasOwnershipFile && !projState.exists && !inThisTranscript && !inPortableSwarm) {
@@ -1536,13 +1705,21 @@ export function checkSwarmOwnership({
     };
   }
 
+  // Role resolution hierarchy (C7):
+  //   1. Trusted explicit/env `EUREKA_SWARM_ROLE`
+  //   2. Bound isolated worktree owner (`worktreeInfo.worker` — cannot be spoofed or omitted by GUI hosts!)
+  //   3. Trusted Antigravity `transcriptPath` worker detection (cannot be overridden by stdin `agent_type`!)
+  //   4. Normalized subagent `agent_type` (never grants coordinator privileges)
+  const transcriptRole = transcriptPath ? detectSwarmWorkerRole(conversationId, transcriptPath, head) : null;
   let role = null;
   if (parsedExplicit.matched) {
     role = parsedExplicit.isCoordinator ? null : parsedExplicit.role;
+  } else if (worktreeInfo.isWorktree && worktreeInfo.worker) {
+    role = worktreeInfo.worker;
+  } else if (transcriptRole) {
+    role = transcriptRole;
   } else if (parsedAgentType && parsedAgentType.matched) {
-    role = parsedAgentType.isCoordinator ? null : parsedAgentType.role;
-  } else {
-    role = detectSwarmWorkerRole(conversationId, transcriptPath, head || readTranscriptHead(transcriptPath));
+    role = parsedAgentType.role;
   }
   const baseRole = role ? baseShardRole(role) : '';
 
@@ -1566,6 +1743,32 @@ export function checkSwarmOwnership({
   }
 
   if (!role) return { allowed: true };
+
+  // Hard Host & CI Config Lock (`C5`): active workers can NEVER create, modify, or delete `.claude`, `.codex`,
+  // `.gemini`, `.cursor`, `.agents`, `.vscode`, `.windsurf`, `.opencode`, `.roo`, `.github`, `.mcp.json`, `opencode.json`, `.roomodes`
+  const workerHostCfgLock = enforceHardControlFileLocks(normFile, filePath, baseDir, slug, null, {
+    enforceHostConfigs: true,
+  });
+  if (workerHostCfgLock) return workerHostCfgLock;
+  if (canonicalBaseDir !== baseDir) {
+    const mainHostCfgLock = enforceHardControlFileLocks(normFile, filePath, canonicalBaseDir, slug, baseDir, {
+      enforceHostConfigs: true,
+    });
+    if (mainHostCfgLock) return mainHostCfgLock;
+  }
+
+  // If `EUREKA_SWARM_CWD` is set for a Mode A worker, forbid writing outside `EUREKA_SWARM_CWD`
+  const envWorkerCwd = typeof process.env.EUREKA_SWARM_CWD === 'string' ? process.env.EUREKA_SWARM_CWD.trim() : '';
+  if (envWorkerCwd && explicitRole === undefined) {
+    const normEnvCwd = normalizePosix(path.resolve(envWorkerCwd), path.resolve(envWorkerCwd)).replace(/\/+$/g, '');
+    if (normFile !== normEnvCwd && !normFile.startsWith(normEnvCwd + '/')) {
+      return {
+        allowed: false,
+        code: 'OUTSIDE_ASSIGNED_WORKSPACE',
+        reason: `[${slug}-lock] Zero-Trust Workspace Escape Guard: Worker "@${role}" cannot write "${filePath}" outside assigned workspace "${envWorkerCwd}".`,
+      };
+    }
+  }
 
   // TCB Guard: Swarm workers can NEVER modify `<stateRoot>` (`locks/`, `freeze-sessions/`, `stop-gate/`, `guards/`)
   if (isOwnStateTarget) {

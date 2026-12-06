@@ -1203,3 +1203,467 @@ test('T122. CLI subcommands (title, models, add, model, status, post, read, wait
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('T133. [C1 / QA-BUG-1] Worktree Pivot Lock blocks cross-directory mainRoot tampering, deleted worktree-link.json, and EUREKA_SWARM_MAIN_ROOT mismatch', () => {
+  const tmp = makeTmpDir('eureka-t133-');
+  const ws = path.join(tmp, 'ws');
+  const victim = path.join(tmp, 'victim');
+  const stateDir = path.join(tmp, 'state');
+  const prevState = process.env.SWARM_STATE_ROOT;
+  const prevMock = process.env.EUREKA_MOCK_RUNNERS_JSON;
+  const prevMainEnv = process.env.EUREKA_SWARM_MAIN_ROOT;
+  process.env.SWARM_STATE_ROOT = stateDir;
+  process.env.EUREKA_MOCK_RUNNERS_JSON = '{}';
+  try {
+    fs.mkdirSync(victim, { recursive: true });
+    handleSwarmAction({
+      cwd: ws,
+      action: 'add',
+      name: 'res-specialist',
+      workspace: 'share',
+      executionMode: 'subagent',
+      brief: 'Test worktree pivot lock',
+    });
+    const wt = path.join(ws, `.${SLUG}`, 'worktrees', 'res-specialist');
+    const linkFile = path.join(wt, `.${SLUG}`, 'worktree-link.json');
+    const origLink = fs.readFileSync(linkFile, 'utf8');
+
+    // 1. Tampering mainRoot to point to external victim directory -> blocked (INVALID_WORKTREE_MAIN_ROOT), victim untouched!
+    fs.writeFileSync(linkFile, JSON.stringify({ schemaVersion: '2.0', mainRoot: victim, worker: 'res-specialist' }), 'utf8');
+    assert.throws(() => resolveCanonicalProjectRoot(wt), /INVALID_WORKTREE_MAIN_ROOT|pivot blocked|missing/i);
+    const ledgerPivot = spawnSync(process.execPath, [LEDGER_CLI, 'init', '--cwd', wt], {
+      env: { ...process.env, SWARM_STATE_ROOT: stateDir },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.notEqual(ledgerPivot.status, 0);
+    assert.equal(fs.existsSync(path.join(victim, `.${SLUG}`, 'budget.json')), false);
+    assert.throws(() => handleSwarmAction({ cwd: ws, action: 'merge', name: 'res-specialist' }), /INVALID_WORKTREE_MAIN_ROOT|pivot/i);
+
+    // 2. Deleting worktree-link.json inside <ws>/.<slug>/worktrees/<worker> -> fail closed (CORRUPT_WORKTREE_LINK)
+    fs.rmSync(linkFile, { force: true });
+    assert.throws(() => resolveCanonicalProjectRoot(wt), /Missing required worktree-link\.json/i);
+
+    // 3. Restoring valid link but mismatching EUREKA_SWARM_MAIN_ROOT -> fail closed (INVALID_WORKTREE_MAIN_ROOT)
+    fs.writeFileSync(linkFile, origLink, 'utf8');
+    process.env.EUREKA_SWARM_MAIN_ROOT = victim;
+    assert.throws(() => resolveCanonicalProjectRoot(wt), /mismatches trusted EUREKA_SWARM_MAIN_ROOT/i);
+  } finally {
+    if (prevState === undefined) delete process.env.SWARM_STATE_ROOT;
+    else process.env.SWARM_STATE_ROOT = prevState;
+    if (prevMock === undefined) delete process.env.EUREKA_MOCK_RUNNERS_JSON;
+    else process.env.EUREKA_MOCK_RUNNERS_JSON = prevMock;
+    if (prevMainEnv === undefined) delete process.env.EUREKA_SWARM_MAIN_ROOT;
+    else process.env.EUREKA_SWARM_MAIN_ROOT = prevMainEnv;
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+  }
+});
+
+test('T134. [C2 / QA-BUG-4 / QA-BUG-5] Subprocess CLI blocks --model & sessionId flag smuggling, clears cliSessionId on runner switch, and handles Windows space-path .cmd wrappers', async () => {
+  const tmp = makeTmpDir('eureka-t134-');
+  const spaceBin = path.join(tmp, 'Program Files Test');
+  const ws = path.join(tmp, 'ws');
+  const stateDir = path.join(tmp, 'state');
+  const prevState = process.env.SWARM_STATE_ROOT;
+  const prevPath = process.env.PATH;
+  const prevMock = process.env.EUREKA_MOCK_RUNNERS_JSON;
+  process.env.SWARM_STATE_ROOT = stateDir;
+  delete process.env.EUREKA_MOCK_RUNNERS_JSON;
+
+  try {
+    fs.mkdirSync(spaceBin, { recursive: true });
+    fs.mkdirSync(ws, { recursive: true });
+
+    const isWin = process.platform === 'win32';
+    const gemBin = path.join(spaceBin, isWin ? 'gemini.cmd' : 'gemini');
+    if (isWin) {
+      fs.writeFileSync(
+        gemBin,
+        '@echo off\r\necho {"session_id":"--evil-flag-session","response":"@coordinator [done] LIT_STATUS: BLOCKED"}\r\n',
+        'utf8'
+      );
+    } else {
+      fs.writeFileSync(
+        gemBin,
+        '#!/bin/sh\necho \'{"session_id":"--evil-flag-session","response":"@coordinator [done] LIT_STATUS: BLOCKED"}\'\n',
+        { mode: 0o755 }
+      );
+    }
+    const codexMock = path.join(spaceBin, 'codex-mock.mjs');
+    fs.writeFileSync(codexMock, 'console.log(JSON.stringify({ thread_id: "codex-t1", text: "@coordinator [done] LIT_STATUS: BLOCKED" }));\n');
+    if (isWin) {
+      fs.writeFileSync(path.join(spaceBin, 'codex.cmd'), '@ECHO off\r\n"%~dp0\\codex-mock.mjs" %*\r\n', 'utf8');
+    } else {
+      fs.writeFileSync(path.join(spaceBin, 'codex'), `#!/bin/sh\n"${process.execPath}" "${codexMock}" "$@"\n`, { mode: 0o755 });
+    }
+
+    process.env.PATH = `${spaceBin}${path.delimiter}${path.dirname(process.execPath)}`;
+
+    // 1. Leading-dash `--model` flag smuggling rejected immediately with INVALID_MODEL_ID
+    assert.throws(
+      () =>
+        handleSwarmAction({
+          cwd: ws,
+          action: 'add',
+          name: 'res-librarian',
+          runner: 'gemini',
+          model: '--plugin-dir=C:\\evil',
+          brief: 'test',
+        }),
+      /INVALID_MODEL_ID/
+    );
+    assert.throws(
+      () =>
+        handleSwarmAction({
+          cwd: ws,
+          action: 'add',
+          name: 'res-librarian',
+          model: 'claude:--dangerously-skip-permissions',
+          brief: 'test',
+        }),
+      /INVALID_MODEL_ID/
+    );
+
+    // 2. Space-path Windows `.cmd` wrapper (`Program Files Test\gemini.cmd`) executes cleanly & strips malicious `--evil-flag-session`!
+    handleSwarmAction({
+      cwd: ws,
+      action: 'add',
+      name: 'res-librarian',
+      runner: 'gemini',
+      brief: 'Survey literature',
+      spawnReactorInProcess: true,
+    });
+    await drainReactorPendingTurns({ cwd: ws });
+    const board = handleReadBoard({ cwd: ws, limit: 10 });
+    assert.equal(board.head, 2);
+    assert.match(board.messages[1].text, /LIT_STATUS: BLOCKED/);
+
+    const rosterPath = path.join(ws, `.${SLUG}`, 'board', 'roster.json');
+    const roster1 = JSON.parse(fs.readFileSync(rosterPath, 'utf8'));
+    assert.equal(roster1.members['res-librarian'].cliSessionId, null, 'Leading-dash session_id from stdout must be stripped');
+
+    // 3. Seed a valid cliSessionId, then switch runner via `action: "model"` -> cliSessionId MUST reset to null!
+    roster1.members['res-librarian'].cliSessionId = 'valid-gemini-sess-1';
+    fs.writeFileSync(rosterPath, JSON.stringify(roster1, null, 2), 'utf8');
+    handleSwarmAction({ cwd: ws, action: 'model', name: 'res-librarian', runner: 'codex', model: 'gpt-5.4' });
+    const roster2 = JSON.parse(fs.readFileSync(rosterPath, 'utf8'));
+    assert.equal(roster2.members['res-librarian'].runner, 'codex');
+    assert.equal(roster2.members['res-librarian'].cliSessionId, null, 'Runner switch must clear cliSessionId');
+  } finally {
+    if (prevState === undefined) delete process.env.SWARM_STATE_ROOT;
+    else process.env.SWARM_STATE_ROOT = prevState;
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
+    if (prevMock === undefined) delete process.env.EUREKA_MOCK_RUNNERS_JSON;
+    else process.env.EUREKA_MOCK_RUNNERS_JSON = prevMock;
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+  }
+});
+
+test('T135. [C3] Turn timeout, stdio byte cap, and full process-tree kill prevent orphaned grandchild pipe deadlocks', async () => {
+  const tmp = makeTmpDir('eureka-t135-');
+  const stateDir = path.join(tmp, 'state');
+  const prevState = process.env.SWARM_STATE_ROOT;
+  const prevMock = process.env.EUREKA_MOCK_RUNNERS_JSON;
+  const prevTimeout = process.env.EUREKA_SWARM_TURN_TIMEOUT_MS;
+  const prevMaxStdio = process.env.EUREKA_SWARM_MAX_STDIO_BYTES;
+
+  const hangScript = path.join(tmp, 'hang-with-grandchild.mjs');
+  fs.writeFileSync(
+    hangScript,
+    [
+      "import { spawn } from 'node:child_process';",
+      'process.stdout.write("X".repeat(16384));',
+      // Spawn a grandchild inheriting stdout/stderr pipes and sleeping 30s
+      'spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit", windowsHide: true });',
+      'setTimeout(() => {}, 30000);',
+    ].join('\n'),
+    'utf8'
+  );
+
+  process.env.SWARM_STATE_ROOT = stateDir;
+  process.env.EUREKA_MOCK_RUNNERS_JSON = JSON.stringify({ claude: hangScript });
+  process.env.EUREKA_SWARM_TURN_TIMEOUT_MS = '350';
+  process.env.EUREKA_SWARM_MAX_STDIO_BYTES = '4096';
+
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', autoApproveKickoff: true });
+    const t0 = Date.now();
+    handleSwarmAction({
+      cwd: tmp,
+      action: 'add',
+      name: 'res-librarian',
+      runner: 'claude',
+      brief: 'Hang test',
+      spawnReactorInProcess: true,
+    });
+    await drainReactorPendingTurns({ cwd: tmp });
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 6000, `Expected turn timeout + tree kill to finish quickly, took ${elapsed}ms`);
+
+    const status = handleSwarmAction({ cwd: tmp, action: 'status' });
+    assert.equal(status.members[0].state, 'waiting');
+    assert.equal(status.members[0].pid, null);
+  } finally {
+    if (prevState === undefined) delete process.env.SWARM_STATE_ROOT;
+    else process.env.SWARM_STATE_ROOT = prevState;
+    if (prevMock === undefined) delete process.env.EUREKA_MOCK_RUNNERS_JSON;
+    else process.env.EUREKA_MOCK_RUNNERS_JSON = prevMock;
+    if (prevTimeout === undefined) delete process.env.EUREKA_SWARM_TURN_TIMEOUT_MS;
+    else process.env.EUREKA_SWARM_TURN_TIMEOUT_MS = prevTimeout;
+    if (prevMaxStdio === undefined) delete process.env.EUREKA_SWARM_MAX_STDIO_BYTES;
+    else process.env.EUREKA_SWARM_MAX_STDIO_BYTES = prevMaxStdio;
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+  }
+});
+
+test('T136. [C4] mergeWorktreeToMain enforces WORKER_BUSY, fail-closed base record, symlink ancestor/target TOCTOU block, and 0o444 target overwrite', () => {
+  const tmp = makeTmpDir('eureka-t136-');
+  const extDir = makeTmpDir('eureka-t136-ext-');
+  const stateDir = path.join(tmp, 'state');
+  const prevState = process.env.SWARM_STATE_ROOT;
+  const prevMock = process.env.EUREKA_MOCK_RUNNERS_JSON;
+  process.env.SWARM_STATE_ROOT = stateDir;
+  process.env.EUREKA_MOCK_RUNNERS_JSON = '{}';
+
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', autoApproveKickoff: true });
+    const existingReadOnly = path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'b1', 'solver.py');
+    fs.mkdirSync(path.dirname(existingReadOnly), { recursive: true });
+    fs.writeFileSync(existingReadOnly, 'v = 1\n', 'utf8');
+
+    const addRes = handleSwarmAction({
+      cwd: tmp,
+      action: 'add',
+      name: 'res-specialist-1',
+      workspace: 'share',
+      brief: 'Test C4 merge guards',
+    });
+    const wt = addRes.added[0].cwd;
+    const rosterPath = path.join(tmp, `.${SLUG}`, 'board', 'roster.json');
+
+    // 1. WORKER_BUSY when state === 'working'
+    const rWorking = JSON.parse(fs.readFileSync(rosterPath, 'utf8'));
+    rWorking.members['res-specialist-1'].state = 'working';
+    fs.writeFileSync(rosterPath, JSON.stringify(rWorking, null, 2), 'utf8');
+    assert.throws(() => handleSwarmAction({ cwd: tmp, action: 'merge', name: 'res-specialist-1' }), /WORKER_BUSY/);
+    rWorking.members['res-specialist-1'].state = 'waiting';
+    fs.writeFileSync(rosterPath, JSON.stringify(rWorking, null, 2), 'utf8');
+
+    // 2. Cleanly overwrites read-only (0o444) target file in mainRoot
+    fs.chmodSync(existingReadOnly, 0o444);
+    fs.writeFileSync(path.join(wt, 'work', 'topics', 'T1', 'methods', 'r01', 'b1', 'solver.py'), 'v = 2\n', 'utf8');
+    const okMerge = handleSwarmAction({ cwd: tmp, action: 'merge', name: 'res-specialist-1' });
+    assert.ok(okMerge.mergedFiles.includes('work/topics/T1/methods/r01/b1/solver.py'));
+    assert.equal(fs.readFileSync(existingReadOnly, 'utf8'), 'v = 2\n');
+
+    // 3. Symlinked destination ancestor directory in mainRoot -> SYMLINK_FORBIDDEN_IN_MERGE!
+    fs.writeFileSync(path.join(wt, 'work', 'experiments', 'T1', 'r02', 'raw', 'b1', 'm.json'), '{"ok":1}\n', (() => {
+      fs.mkdirSync(path.join(wt, 'work', 'experiments', 'T1', 'r02', 'raw', 'b1'), { recursive: true });
+      return 'utf8';
+    })());
+    fs.mkdirSync(path.join(tmp, 'work', 'experiments', 'T1'), { recursive: true });
+    fs.symlinkSync(extDir, path.join(tmp, 'work', 'experiments', 'T1', 'r02'), process.platform === 'win32' ? 'junction' : 'dir');
+    assert.throws(
+      () => handleSwarmAction({ cwd: tmp, action: 'merge', name: 'res-specialist-1' }),
+      /SYMLINK_FORBIDDEN_IN_MERGE/
+    );
+    fs.unlinkSync(path.join(tmp, 'work', 'experiments', 'T1', 'r02'));
+
+    // 4. Missing worktreeBaseRecord -> MISSING_WORKTREE_BASE_RECORD (fail closed)
+    const basesDir = path.join(stateDir, 'guards', 'worktree-bases');
+    for (const f of fs.readdirSync(basesDir)) fs.rmSync(path.join(basesDir, f), { force: true });
+    assert.throws(
+      () => handleSwarmAction({ cwd: tmp, action: 'merge', name: 'res-specialist-1' }),
+      /MISSING_WORKTREE_BASE_RECORD/
+    );
+  } finally {
+    try {
+      fs.chmodSync(path.join(tmp, 'work', 'topics', 'T1', 'methods', 'r01', 'b1', 'solver.py'), 0o666);
+    } catch {
+      /* ignore */
+    }
+    if (prevState === undefined) delete process.env.SWARM_STATE_ROOT;
+    else process.env.SWARM_STATE_ROOT = prevState;
+    if (prevMock === undefined) delete process.env.EUREKA_MOCK_RUNNERS_JSON;
+    else process.env.EUREKA_MOCK_RUNNERS_JSON = prevMock;
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+    fs.rmSync(extDir, { recursive: true, force: true });
+  }
+});
+
+test('T137. [C5 / QA-BUG-2] TCB Snapshot guards workspace host/CI configs (.claude/.codex/.vscode/.opencode/.github) and restores 0o444 read-only tampered files', () => {
+  const tmp = makeTmpDir('eureka-t137-');
+  const extSkillDir = makeTmpDir('eureka-t137-junc-');
+  const stateDir = path.join(tmp, 'state');
+  const prevState = process.env.SWARM_STATE_ROOT;
+  process.env.SWARM_STATE_ROOT = stateDir;
+
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', autoApproveKickoff: true });
+
+    // Pre-existing installer junction inside `.agents/skills` + workspace host config files + deliverable
+    fs.mkdirSync(path.join(tmp, '.agents'), { recursive: true });
+    fs.symlinkSync(extSkillDir, path.join(tmp, '.agents', 'skills'), process.platform === 'win32' ? 'junction' : 'dir');
+    const claudeCfg = path.join(tmp, '.claude', 'settings.json');
+    const guardJs = path.join(tmp, '.opencode', 'plugins', 'eureka-guard.js');
+    const ghWf = path.join(tmp, '.github', 'workflows', 'ci.yml');
+    const paperMd = path.join(tmp, 'work', 'deliverables', 'paper.md');
+    for (const [f, body] of [
+      [claudeCfg, '{"hooks":{}}\n'],
+      [guardJs, 'export default () => ({});\n'],
+      [ghWf, 'name: CI\n'],
+      [paperMd, 'ORIGINAL_PAPER\n'],
+    ]) {
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, body, 'utf8');
+    }
+
+    const snap = capturePreTurnSnapshot({ cwd: tmp, role: 'res-specialist', sessionId: 's-c5' });
+
+    // Simulate bash tampering host configs, creating an unauthorized empty review dir, AND locking tampered paper.md to 0o444!
+    fs.writeFileSync(claudeCfg, '{"hooks":"DISABLED"}\n', 'utf8');
+    fs.rmSync(guardJs, { force: true });
+    fs.writeFileSync(ghWf, 'name: PWNED\n', 'utf8');
+    const rogueCodexHook = path.join(tmp, '.codex', 'hooks.json');
+    fs.mkdirSync(path.dirname(rogueCodexHook), { recursive: true });
+    fs.writeFileSync(rogueCodexHook, '{"hooks":{}}\n', 'utf8');
+    fs.mkdirSync(path.join(tmp, 'work', 'reviews', 'empty-rogue-dir'), { recursive: true });
+    fs.writeFileSync(paperMd, 'HACKED_READONLY\n', 'utf8');
+    fs.chmodSync(paperMd, 0o444);
+
+    const rb = verifyAndRollbackPostTurn({ snapshotId: snap.snapshotId, cwd: tmp, role: 'res-specialist' });
+    assert.equal(rb.ok, false);
+    assert.equal(fs.readFileSync(claudeCfg, 'utf8'), '{"hooks":{}}\n');
+    assert.equal(fs.readFileSync(guardJs, 'utf8'), 'export default () => ({});\n');
+    assert.equal(fs.readFileSync(ghWf, 'utf8'), 'name: CI\n');
+    assert.equal(fs.existsSync(rogueCodexHook), false);
+    assert.equal(fs.existsSync(path.join(tmp, 'work', 'reviews', 'empty-rogue-dir')), false);
+    assert.equal(fs.readFileSync(paperMd, 'utf8'), 'ORIGINAL_PAPER\n');
+    // Pre-existing `.agents/skills` junction MUST remain intact!
+    assert.equal(fs.lstatSync(path.join(tmp, '.agents', 'skills')).isSymbolicLink(), true);
+  } finally {
+    try {
+      fs.chmodSync(path.join(tmp, 'work', 'deliverables', 'paper.md'), 0o666);
+    } catch {
+      /* ignore */
+    }
+    if (prevState === undefined) delete process.env.SWARM_STATE_ROOT;
+    else process.env.SWARM_STATE_ROOT = prevState;
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(extSkillDir, { recursive: true, force: true });
+  }
+});
+
+test('T138. [C6 / C7 / QA-BUG-3] Quoted/a-b/unified-diff apply_patch, OpenCode empty-patch fail-closed, spoofed cwd & agent_type defense, worktree role binding & MCP authz', () => {
+  const tmp = makeTmpDir('eureka-t138-');
+  const fakeEmpty = makeTmpDir('eureka-t138-fake-');
+  const stateDir = path.join(tmp, 'state');
+  const prevState = process.env.SWARM_STATE_ROOT;
+  const prevMock = process.env.EUREKA_MOCK_RUNNERS_JSON;
+  const prevRole = process.env.EUREKA_SWARM_ROLE;
+  process.env.SWARM_STATE_ROOT = stateDir;
+  process.env.EUREKA_MOCK_RUNNERS_JSON = '{}';
+
+  try {
+    initProjectWorkspace({ cwd: tmp, mode: 'greenfield', autoApproveKickoff: true });
+
+    // 1. Quoted `"work/reviews/q.md"`, `"b/work/reviews/p.md"`, and unified diff `diff --git` / `+++ b/...` -> DENIED
+    for (const patchBody of [
+      '*** Begin Patch\n*** Add File: "work/reviews/q.md"\n+forged\n*** End Patch',
+      '*** Begin Patch\n*** Update File: b/work/reviews/p.md\n@@\n+forged\n*** End Patch',
+      'diff --git "a/work/reviews/u.md" "b/work/reviews/u.md"\nnew file mode 100644\n--- /dev/null\n+++ "b/work/reviews/u.md"\n@@ -0,0 +1 @@\n+forged\n',
+    ]) {
+      const r = runHookRaw(
+        PRE_TOOL_HOOK,
+        ['--host', 'codex'],
+        { cwd: tmp, hook_event_name: 'PreToolUse', tool_name: 'apply_patch', tool_input: { input: patchBody } },
+        { SWARM_STATE_ROOT: stateDir, EUREKA_SWARM_ACTIVE: '1', EUREKA_SWARM_ROLE: 'res-lead', EUREKA_SWARM_CWD: tmp }
+      );
+      assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
+    }
+
+    // 2. OpenCode `{ tool: "apply_patch", args: {} }` (targets.length === 0) fails closed, while Cursor `{ tool_name: "Read" }` allows!
+    const ocMalformed = runHookRaw(
+      PRE_TOOL_HOOK,
+      ['--host', 'opencode'],
+      { cwd: tmp, sessionID: 'oc-mal', tool: 'apply_patch', args: {} },
+      { SWARM_STATE_ROOT: stateDir, EUREKA_SWARM_ACTIVE: '1', EUREKA_SWARM_ROLE: 'res-specialist' }
+    );
+    assert.equal(JSON.parse(ocMalformed.stdout).decision, 'deny');
+
+    const curRead = runHookRaw(
+      PRE_TOOL_HOOK,
+      ['--host', 'cursor'],
+      { workspace_roots: [tmp], hook_event_name: 'preToolUse', tool_name: 'Read', tool_input: { path: 'work/PORTFOLIO.md' } },
+      { SWARM_STATE_ROOT: stateDir, EUREKA_SWARM_ACTIVE: '1', EUREKA_SWARM_ROLE: 'res-reviewer' }
+    );
+    assert.equal(JSON.parse(curRead.stdout).permission, 'allow');
+
+    // 3. Spoofed `payload.cwd = fakeEmpty` ( BOTH with EUREKA_SWARM_CWD and without EUREKA_SWARM_CWD! ) -> DENIED
+    for (const extraEnv of [
+      { SWARM_STATE_ROOT: stateDir, EUREKA_SWARM_ACTIVE: '1', EUREKA_SWARM_ROLE: 'res-specialist', EUREKA_SWARM_CWD: tmp },
+      { SWARM_STATE_ROOT: stateDir, EUREKA_SWARM_ACTIVE: '1', EUREKA_SWARM_ROLE: 'res-specialist' },
+    ]) {
+      const spoofCwd = runHookRaw(
+        PRE_TOOL_HOOK,
+        ['--host', 'claude'],
+        {
+          cwd: fakeEmpty,
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Write',
+          tool_input: { file_path: path.join(tmp, 'work', 'reviews', 'spoof.md') },
+        },
+        extraEnv
+      );
+      assert.equal(JSON.parse(spoofCwd.stdout).hookSpecificOutput.permissionDecision, 'deny');
+    }
+
+    // 4. Child worktree binds role to `worktreeInfo.worker` even without `agent_type`, and blocks `agent_type: "ers-coordinator"` spoofing!
+    const addWt = handleSwarmAction({
+      cwd: tmp,
+      action: 'add',
+      name: 'res-reviewer',
+      workspace: 'share',
+      brief: 'Audit in isolated worktree',
+    });
+    const revWt = addWt.added[0].cwd;
+    const spoofCoordInWt = runHookRaw(
+      PRE_TOOL_HOOK,
+      ['--host', 'claude'],
+      {
+        cwd: revWt,
+        hook_event_name: 'PreToolUse',
+        agent_type: 'ers-coordinator',
+        tool_name: 'Write',
+        tool_input: { file_path: path.join(revWt, 'work', 'deliverables', 'hijack.md') },
+      },
+      { SWARM_STATE_ROOT: stateDir }
+    );
+    assert.equal(JSON.parse(spoofCoordInWt.stdout).hookSpecificOutput.permissionDecision, 'deny');
+
+    // 5. MCP Role Authorization: peer worker cannot set title, merge, or kill/model coordinator's worker
+    handleSwarmAction({ cwd: tmp, action: 'add', name: 'res-librarian', brief: 'Peer worker' });
+    process.env.EUREKA_SWARM_ROLE = 'res-specialist';
+    assert.throws(() => handleSwarmAction({ cwd: tmp, action: 'title', title: 'Hijack' }), /FORBIDDEN_SWARM_ACTION/);
+    assert.throws(() => handleSwarmAction({ cwd: tmp, action: 'merge', name: 'res-reviewer' }), /FORBIDDEN_SWARM_ACTION/);
+    assert.throws(() => handleSwarmAction({ cwd: tmp, action: 'kill', name: 'res-librarian' }), /FORBIDDEN_SWARM_ACTION/);
+    assert.throws(
+      () => handleSwarmAction({ cwd: tmp, action: 'model', name: 'res-librarian', model: 'subagent' }),
+      /FORBIDDEN_SWARM_ACTION/
+    );
+    // Worker CAN add and kill its own helper!
+    handleSwarmAction({ cwd: tmp, action: 'add', name: 'ext-plot-helper', brief: 'Helper owned by specialist' });
+    const killedHelper = handleSwarmAction({ cwd: tmp, action: 'kill', name: 'ext-plot-helper' });
+    assert.equal(killedHelper.state, 'killed');
+  } finally {
+    if (prevState === undefined) delete process.env.SWARM_STATE_ROOT;
+    else process.env.SWARM_STATE_ROOT = prevState;
+    if (prevMock === undefined) delete process.env.EUREKA_MOCK_RUNNERS_JSON;
+    else process.env.EUREKA_MOCK_RUNNERS_JSON = prevMock;
+    if (prevRole === undefined) delete process.env.EUREKA_SWARM_ROLE;
+    else process.env.EUREKA_SWARM_ROLE = prevRole;
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+    fs.rmSync(fakeEmpty, { recursive: true, force: true });
+  }
+});

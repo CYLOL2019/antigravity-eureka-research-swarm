@@ -131,12 +131,18 @@ export function toPosixPath(filePath) {
   return String(filePath || '').replace(/\\/g, '/');
 }
 
+function sanitizeValue(val) {
+  if (Array.isArray(val)) return val.map(sanitizeValue);
+  if (val && typeof val === 'object') return sanitizePlainObject(val);
+  return val;
+}
+
 export function sanitizePlainObject(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
   const clean = {};
   for (const [k, v] of Object.entries(input)) {
     if (FORBIDDEN_OBJ_KEYS.has(k)) continue;
-    clean[k] = v && typeof v === 'object' && !Array.isArray(v) ? sanitizePlainObject(v) : v;
+    clean[k] = sanitizeValue(v);
   }
   return clean;
 }
@@ -506,6 +512,62 @@ export function buildCodexTomlBlock({ meta, hooksDir }) {
   ].join('\n');
 }
 
+function advanceTomlLineState(line, state) {
+  let i = 0;
+  while (i < line.length) {
+    if (state.inMultilineBasic) {
+      const endIdx = line.indexOf('"""', i);
+      if (endIdx === -1) return;
+      state.inMultilineBasic = false;
+      i = endIdx + 3;
+      continue;
+    }
+    if (state.inMultilineLiteral) {
+      const endIdx = line.indexOf("'''", i);
+      if (endIdx === -1) return;
+      state.inMultilineLiteral = false;
+      i = endIdx + 3;
+      continue;
+    }
+    const ch = line[i];
+    if (ch === '#') return;
+    if (line.startsWith('"""', i)) {
+      state.inMultilineBasic = true;
+      i += 3;
+      continue;
+    }
+    if (line.startsWith("'''", i)) {
+      state.inMultilineLiteral = true;
+      i += 3;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < line.length) {
+        if (line[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (line[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      const endSingle = line.indexOf("'", i + 1);
+      if (endSingle === -1) return;
+      i = endSingle + 1;
+      continue;
+    }
+    if (ch === '[') state.bracketDepth++;
+    else if (ch === ']' && state.bracketDepth > 0) state.bracketDepth--;
+    i++;
+  }
+}
+
 export function stripCodexConfigToml(existingText, slug) {
   const srv = `${slug}-board`;
   const escapedSlugUpper = slug.toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -518,22 +580,31 @@ export function stripCodexConfigToml(existingText, slug) {
   );
   let text = String(existingText || '').replace(blockRe, '\n');
 
-  // 2. Also strip any unannotated [mcp_servers."<srv>"] or [mcp_servers.<srv>] sections
+  // 2. Strip any unannotated [mcp_servers."<srv>"] or [mcp_servers.<srv>] sections while preserving
+  //    adjacent tables with inline `#` comments AND multiline arrays/strings (`C8` / `QA-BUG-6`)
   const lines = text.split(/\r?\n/);
   const kept = [];
+  const keySeg = `(?:[A-Za-z0-9_-]+|"(?:\\\\.|[^"\\\\])*"|'[^']*')`;
+  const anyHeaderRe = new RegExp(`^\\s*\\[\\[?\\s*${keySeg}(?:\\s*\\.\\s*${keySeg})*\\s*\\]\\]\\s*(?:#.*)?$|^\\s*\\[\\s*${keySeg}(?:\\s*\\.\\s*${keySeg})*\\s*\\]\\s*(?:#.*)?$`);
   const targetHeaderRe = new RegExp(
-    `^\\s*\\[\\s*mcp_servers\\.(?:"${escapedSrv}"|'${escapedSrv}'|${escapedSrv})(?:\\.[a-zA-Z0-9_."-]+)?\\s*\\]\\s*$`
+    `^\\s*\\[\\[?\\s*mcp_servers\\s*\\.\\s*(?:"${escapedSrv}"|'${escapedSrv}'|${escapedSrv})(?:\\s*\\.\\s*${keySeg})*\\s*\\]\\]?\\s*(?:#.*)?$`
   );
-  const anyHeaderRe = /^\s*\[.+\]\s*$/;
+
+  const parseState = { inMultilineBasic: false, inMultilineLiteral: false, bracketDepth: 0 };
   let skippingSection = false;
+
   for (const line of lines) {
-    if (targetHeaderRe.test(line)) {
-      skippingSection = true;
+    const atTopLevel =
+      !parseState.inMultilineBasic && !parseState.inMultilineLiteral && parseState.bracketDepth === 0;
+
+    if (atTopLevel && anyHeaderRe.test(line)) {
+      skippingSection = targetHeaderRe.test(line);
+      if (skippingSection) continue;
+      kept.push(line);
       continue;
     }
-    if (skippingSection && anyHeaderRe.test(line)) {
-      skippingSection = false;
-    }
+
+    advanceTomlLineState(line, parseState);
     if (!skippingSection) kept.push(line);
   }
 

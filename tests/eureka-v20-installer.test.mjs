@@ -11,6 +11,8 @@ import {
   buildAllHostConfigs,
   parseSkillFrontmatter,
   readPluginMetadata,
+  sanitizePlainObject,
+  stripCodexConfigToml,
 } from '../scripts/host-adapters.mjs';
 import { scaffoldSwarm } from '../scripts/scaffold.mjs';
 import { validatePlugin } from '../scripts/validate-plugin.mjs';
@@ -555,4 +557,52 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
     assert.ok(fm.description.length > 0 && fm.description.length <= 1024);
     assert.match(fm.description, /Internal worker role spec/i);
   }
+});
+
+test('T139. [C8 / QA-BUG-6] stripCodexConfigToml preserves adjacent TOML tables with inline # comments and multiline arrays/strings', () => {
+  const complexToml = [
+    'model = "gpt-5.4"',
+    'instructions = """',
+    '[mcp_servers.not_a_real_header_inside_multiline_string]',
+    '"""',
+    '',
+    `[mcp_servers."${BOARD_MCP}"] # unannotated eureka section`,
+    'command = "node"',
+    'args = [',
+    '  "[not.a.table.header]",',
+    '  "--mcp"',
+    ']',
+    '',
+    '[mcp_servers.other] # keep me!',
+    'command = "npx"',
+    'args = [',
+    '  "-y",',
+    '  "other-mcp"',
+    ']',
+    '',
+    '[mcp_servers.other.env] # keep subtable too!',
+    'API_KEY = "preserve"',
+    '',
+  ].join('\n');
+
+  const stripped = stripCodexConfigToml(complexToml, SLUG);
+  assert.equal(stripped.includes(BOARD_MCP), false);
+  assert.equal(stripped.includes('[not.a.table.header]'), false);
+  assert.match(stripped, /\[mcp_servers\.other\] # keep me!/);
+  assert.match(stripped, /command = "npx"/);
+  assert.match(stripped, /\[mcp_servers\.other\.env\] # keep subtable too!/);
+  assert.match(stripped, /API_KEY = "preserve"/);
+  assert.match(stripped, /\[mcp_servers\.not_a_real_header_inside_multiline_string\]/);
+});
+
+test('T140. [I1] sanitizePlainObject recursively strips prototype-pollution keys inside nested array elements', () => {
+  const maliciousJson = JSON.parse(
+    '{"hooks":{"PreToolUse":[{"matcher":"Write","__proto__":{"polluted":true},"hooks":[{"command":"echo ok","constructor":{"bad":1}}]}]},"customModes":[{"slug":"m1","prototype":{"evil":true}}]}'
+  );
+  const clean = sanitizePlainObject(maliciousJson);
+  assert.equal(Object.hasOwn(clean.hooks.PreToolUse[0], '__proto__'), false);
+  assert.equal(Object.hasOwn(clean.hooks.PreToolUse[0].hooks[0], 'constructor'), false);
+  assert.equal(Object.hasOwn(clean.customModes[0], 'prototype'), false);
+  assert.equal(clean.hooks.PreToolUse[0].hooks[0].command, 'echo ok');
+  assert.equal(clean.customModes[0].slug, 'm1');
 });

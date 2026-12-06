@@ -41,17 +41,6 @@ const SKIPPED_ROOT_DIRS = new Set([
   '.venv',
   'venv',
   '__pycache__',
-  '.claude',
-  '.codex',
-  '.gemini',
-  '.cursor',
-  '.agents',
-  '.agent',
-  '.vscode',
-  '.windsurf',
-  '.opencode',
-  '.roo',
-  '.github',
 ]);
 
 export function guardsDir() {
@@ -126,11 +115,12 @@ function shouldSkipRelativePath(relPosix, slug) {
 }
 
 /**
- * Scans workspace files for guard diffing (`<10ms` typical latency).
+ * Scans workspace files, directories, and symlinks for guard diffing (`<10ms` typical latency).
  */
 export function scanGuardedWorkspaceTree(resolvedCwd, slug = pluginSlug(), storeBlobs = false) {
   const files = Object.create(null);
   const symlinks = Object.create(null);
+  const dirs = Object.create(null);
   const absStateRoot = path.resolve(stateRoot());
   const cmpStateRoot = process.platform === 'win32' ? absStateRoot.toLowerCase() : absStateRoot;
 
@@ -163,12 +153,14 @@ export function scanGuardedWorkspaceTree(resolvedCwd, slug = pluginSlug(), store
       }
 
       if (lst.isDirectory()) {
+        dirs[relPosix] = lst.mode & 0o777;
         walk(fullPath, relPosix);
         continue;
       }
 
       if (lst.isFile()) {
         const size = lst.size;
+        const mode = lst.mode & 0o777;
         if (size <= MAX_BLOB_BACKUP_BYTES) {
           try {
             const buf = fs.readFileSync(fullPath);
@@ -178,6 +170,7 @@ export function scanGuardedWorkspaceTree(resolvedCwd, slug = pluginSlug(), store
             }
             files[relPosix] = {
               size,
+              mode,
               mtimeMs: lst.mtimeMs,
               sha256,
               hasBlob: storeBlobs || fs.existsSync(blobFilePath(sha256)),
@@ -188,6 +181,7 @@ export function scanGuardedWorkspaceTree(resolvedCwd, slug = pluginSlug(), store
         } else {
           files[relPosix] = {
             size,
+            mode,
             mtimeMs: lst.mtimeMs,
             sha256: null,
             hasBlob: false,
@@ -200,16 +194,53 @@ export function scanGuardedWorkspaceTree(resolvedCwd, slug = pluginSlug(), store
   if (fs.existsSync(resolvedCwd)) {
     walk(resolvedCwd, '');
   }
-  return { files, symlinks };
+  return { files, symlinks, dirs };
 }
 
-function pruneEmptyParentDirs(absFile, stopRoot) {
+export function clearReadOnlyAttributes(targetPath) {
+  let lst;
+  try {
+    lst = fs.lstatSync(targetPath);
+  } catch {
+    return;
+  }
+  if (lst.isSymbolicLink()) return;
+  if (lst.isFile()) {
+    try {
+      fs.chmodSync(targetPath, 0o666);
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+  if (lst.isDirectory()) {
+    try {
+      fs.chmodSync(targetPath, 0o777);
+    } catch {
+      /* ignore */
+    }
+    let children = [];
+    try {
+      children = fs.readdirSync(targetPath);
+    } catch {
+      return;
+    }
+    for (const child of children) {
+      clearReadOnlyAttributes(path.join(targetPath, child));
+    }
+  }
+}
+
+function pruneEmptyParentDirs(absFile, stopRoot, keepDirsSet = null) {
   const resolvedStop = path.resolve(stopRoot);
   let cur = path.dirname(path.resolve(absFile));
   while (cur !== resolvedStop && cur.startsWith(resolvedStop + path.sep)) {
+    const relDir = path.relative(resolvedStop, cur).replace(/\\/g, '/');
+    if (keepDirsSet && keepDirsSet.has(relDir)) break;
     try {
       const entries = fs.readdirSync(cur);
       if (entries.length > 0) break;
+      clearReadOnlyAttributes(cur);
       fs.rmdirSync(cur);
       cur = path.dirname(cur);
     } catch {
@@ -222,22 +253,32 @@ function restoreFileFromSnapshotEntry(resolvedCwd, relPosix, oldEntry) {
   const absTarget = path.join(resolvedCwd, ...relPosix.split('/'));
   try {
     const lst = fs.lstatSync(absTarget);
-    if (lst.isSymbolicLink() || lst.isDirectory()) {
+    if (lst.isSymbolicLink()) {
       fs.rmSync(absTarget, { recursive: true, force: true });
+    } else if (lst.isDirectory()) {
+      clearReadOnlyAttributes(absTarget);
+      fs.rmSync(absTarget, { recursive: true, force: true });
+    } else if (lst.isFile()) {
+      clearReadOnlyAttributes(absTarget);
     }
   } catch {
     /* target was deleted */
   }
 
+  const parentDir = path.dirname(absTarget);
+  clearReadOnlyAttributes(parentDir);
+
   if (oldEntry.sha256) {
     const blobPath = blobFilePath(oldEntry.sha256);
     if (fs.existsSync(blobPath)) {
-      fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+      fs.mkdirSync(parentDir, { recursive: true });
       const tmp = `${absTarget}.guard-restore.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
       fs.copyFileSync(blobPath, tmp);
       try {
+        clearReadOnlyAttributes(absTarget);
         fs.renameSync(tmp, absTarget);
       } catch {
+        clearReadOnlyAttributes(absTarget);
         fs.copyFileSync(tmp, absTarget);
         try {
           fs.unlinkSync(tmp);
@@ -245,18 +286,38 @@ function restoreFileFromSnapshotEntry(resolvedCwd, relPosix, oldEntry) {
           /* ignore */
         }
       }
-      return true;
+      if (typeof oldEntry.mode === 'number') {
+        try {
+          fs.chmodSync(absTarget, oldEntry.mode);
+        } catch {
+          /* ignore */
+        }
+      }
+      try {
+        const verifySha = crypto.createHash('sha256').update(fs.readFileSync(absTarget)).digest('hex');
+        return verifySha === oldEntry.sha256;
+      } catch {
+        return false;
+      }
     }
   }
 
   // Fallback for oversized (>16MB) tracked files via `git checkout --`
   try {
+    clearReadOnlyAttributes(absTarget);
     execFileSync('git', ['checkout', '--', relPosix], {
       cwd: resolvedCwd,
       windowsHide: true,
       stdio: 'ignore',
       timeout: 5000,
     });
+    if (typeof oldEntry.mode === 'number' && fs.existsSync(absTarget)) {
+      try {
+        fs.chmodSync(absTarget, oldEntry.mode);
+      } catch {
+        /* ignore */
+      }
+    }
     return fs.existsSync(absTarget);
   } catch {
     return false;
@@ -339,7 +400,7 @@ export function capturePreTurnSnapshot({ cwd = process.cwd(), role = '', session
     }
   }
 
-  const { files, symlinks } = scanGuardedWorkspaceTree(resolvedCwd, slug, true);
+  const { files, symlinks, dirs } = scanGuardedWorkspaceTree(resolvedCwd, slug, true);
   const snapshotRecord = {
     schemaVersion: '2.0',
     snapshotId,
@@ -352,6 +413,7 @@ export function capturePreTurnSnapshot({ cwd = process.cwd(), role = '', session
     preTurnOwnershipMap,
     files,
     symlinks,
+    dirs,
   };
 
   const snapFile = path.join(snapshotsDir(), `${snapshotId}.json`);
@@ -409,12 +471,16 @@ export function verifyAndRollbackPostTurn({
 
   const oldFiles = isPlainObject(snap.files) ? snap.files : {};
   const oldSymlinks = isPlainObject(snap.symlinks) ? snap.symlinks : {};
+  const oldDirs = isPlainObject(snap.dirs) ? snap.dirs : {};
+  const oldDirSet = new Set(Object.keys(oldDirs));
   const current = scanGuardedWorkspaceTree(resolvedCwd, slug, false);
   const curFiles = current.files;
   const curSymlinks = current.symlinks;
+  const curDirs = current.dirs;
 
   const rolledBackFiles = [];
   const violations = [];
+  const unrecoveredErrors = [];
   let checkedCount = 0;
 
   // 1. Immediately purge any newly created symlinks inside workspace/work
@@ -424,13 +490,27 @@ export function verifyAndRollbackPostTurn({
       checkedCount++;
       const absSym = path.join(resolvedCwd, ...symRel.split('/'));
       try {
-        fs.rmSync(absSym, { recursive: true, force: true });
-        pruneEmptyParentDirs(absSym, resolvedCwd);
-      } catch {
-        /* ignore */
+        clearReadOnlyAttributes(path.dirname(absSym));
+        try {
+          fs.unlinkSync(absSym);
+        } catch {
+          fs.rmSync(absSym, { recursive: true, force: true });
+        }
+        pruneEmptyParentDirs(absSym, resolvedCwd, oldDirSet);
+      } catch (err) {
+        unrecoveredErrors.push(`${symRel}: ${err instanceof Error ? err.message : String(err)}`);
       }
       if (Object.hasOwn(oldFiles, symRel)) {
-        restoreFileFromSnapshotEntry(resolvedCwd, symRel, oldFiles[symRel]);
+        if (!restoreFileFromSnapshotEntry(resolvedCwd, symRel, oldFiles[symRel])) {
+          unrecoveredErrors.push(`${symRel}: failed to restore pre-turn file over symlink`);
+        }
+      } else {
+        try {
+          fs.lstatSync(absSym);
+          unrecoveredErrors.push(`${symRel}: unauthorized symlink still present after rmSync`);
+        } catch {
+          /* cleanly removed */
+        }
       }
       rolledBackFiles.push(symRel);
       violations.push({
@@ -458,7 +538,14 @@ export function verifyAndRollbackPostTurn({
     } else if (oldEntry && newEntry) {
       if (oldEntry.sha256 && newEntry.sha256) {
         if (oldEntry.sha256 !== newEntry.sha256) changeType = 'modified';
-      } else if (oldEntry.size !== newEntry.size || oldEntry.mtimeMs !== newEntry.mtimeMs) {
+        else if (typeof oldEntry.mode === 'number' && typeof newEntry.mode === 'number' && oldEntry.mode !== newEntry.mode) {
+          changeType = 'modified';
+        }
+      } else if (
+        oldEntry.size !== newEntry.size ||
+        oldEntry.mtimeMs !== newEntry.mtimeMs ||
+        (typeof oldEntry.mode === 'number' && typeof newEntry.mode === 'number' && oldEntry.mode !== newEntry.mode)
+      ) {
         changeType = 'modified';
       }
     }
@@ -531,19 +618,114 @@ export function verifyAndRollbackPostTurn({
     if (denyReason) {
       if (changeType === 'created') {
         try {
+          clearReadOnlyAttributes(absTarget);
+          clearReadOnlyAttributes(path.dirname(absTarget));
           fs.rmSync(absTarget, { recursive: true, force: true });
-          pruneEmptyParentDirs(absTarget, resolvedCwd);
-        } catch {
-          /* ignore */
+          pruneEmptyParentDirs(absTarget, resolvedCwd, oldDirSet);
+        } catch (err) {
+          unrecoveredErrors.push(`${relPosix}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (fs.existsSync(absTarget)) {
+          unrecoveredErrors.push(`${relPosix}: unauthorized created file still exists after rmSync`);
         }
       } else if (oldEntry) {
-        restoreFileFromSnapshotEntry(resolvedCwd, relPosix, oldEntry);
+        let restored = false;
+        try {
+          restored = restoreFileFromSnapshotEntry(resolvedCwd, relPosix, oldEntry);
+        } catch (err) {
+          unrecoveredErrors.push(`${relPosix}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (!restored) {
+          unrecoveredErrors.push(`${relPosix}: failed to restore pre-turn file bytes`);
+        }
       }
       rolledBackFiles.push(relPosix);
       violations.push({
         filePath: relPosix,
         changeType,
         reason: denyReason,
+      });
+    }
+  }
+
+  // 3. Reconcile directory tampering (unauthorized created empty dirs & deleted pre-existing dirs)
+  const newDirsDesc = Object.keys(curDirs)
+    .filter((d) => !FORBIDDEN_OBJECT_KEYS.has(d) && !Object.hasOwn(oldDirs, d))
+    .sort((a, b) => b.length - a.length);
+  for (const dirRel of newDirsDesc) {
+    const absDir = path.join(resolvedCwd, ...dirRel.split('/'));
+    if (!fs.existsSync(absDir)) continue;
+    const ownDir = checkSwarmOwnership({
+      conversationId: snap.sessionId || '',
+      filePath: `${dirRel}/.keep`,
+      cwd: resolvedCwd,
+      toolName: 'write_file',
+      appendMode: false,
+      explicitRole: effectiveRole || 'coordinator',
+      _preTurnProject: snap.preTurnProject,
+      _preTurnOwnershipMap: snap.preTurnOwnershipMap !== null ? snap.preTurnOwnershipMap : undefined,
+      _skipDiskRawExistCheck: true,
+    });
+    if (!ownDir.allowed) {
+      checkedCount++;
+      try {
+        clearReadOnlyAttributes(absDir);
+        fs.rmSync(absDir, { recursive: true, force: true });
+        pruneEmptyParentDirs(absDir, resolvedCwd, oldDirSet);
+      } catch (err) {
+        unrecoveredErrors.push(`${dirRel}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (fs.existsSync(absDir)) {
+        unrecoveredErrors.push(`${dirRel}: unauthorized directory still exists after rmSync`);
+      }
+      if (!rolledBackFiles.includes(dirRel)) rolledBackFiles.push(dirRel);
+      violations.push({
+        filePath: dirRel,
+        changeType: 'created_dir',
+        reason: ownDir.reason,
+      });
+    }
+  }
+
+  const deletedDirsAsc = Object.keys(oldDirs)
+    .filter((d) => !FORBIDDEN_OBJECT_KEYS.has(d) && !Object.hasOwn(curDirs, d))
+    .sort((a, b) => a.length - b.length);
+  for (const dirRel of deletedDirsAsc) {
+    const absDir = path.join(resolvedCwd, ...dirRel.split('/'));
+    if (fs.existsSync(absDir)) continue;
+    const ownDir = checkSwarmOwnership({
+      conversationId: snap.sessionId || '',
+      filePath: `${dirRel}/.keep`,
+      cwd: resolvedCwd,
+      toolName: 'edit_file',
+      appendMode: false,
+      explicitRole: effectiveRole || 'coordinator',
+      _preTurnProject: snap.preTurnProject,
+      _preTurnOwnershipMap: snap.preTurnOwnershipMap !== null ? snap.preTurnOwnershipMap : undefined,
+      _skipDiskRawExistCheck: true,
+    });
+    if (!ownDir.allowed) {
+      checkedCount++;
+      try {
+        fs.mkdirSync(absDir, { recursive: true });
+        if (typeof oldDirs[dirRel] === 'number') {
+          try {
+            fs.chmodSync(absDir, oldDirs[dirRel]);
+          } catch {
+            /* ignore */
+          }
+        }
+      } catch (err) {
+        unrecoveredErrors.push(`${dirRel}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (!fs.existsSync(absDir)) {
+        unrecoveredErrors.push(`${dirRel}: failed to recreate deleted protected directory`);
+      }
+      if (!rolledBackFiles.includes(dirRel)) rolledBackFiles.push(dirRel);
+      violations.push({
+        filePath: dirRel,
+        changeType: 'deleted_dir',
+        reason: ownDir.reason,
       });
     }
   }
@@ -562,7 +744,17 @@ export function verifyAndRollbackPostTurn({
       cwd: resolvedCwd,
       rolledBackFiles,
       violations,
+      ...(unrecoveredErrors.length > 0 ? { unrecoveredErrors } : {}),
     });
+  }
+
+  if (unrecoveredErrors.length > 0) {
+    const err = new Error(
+      `ROLLBACK_RESTORE_FAILED: TCB guard failed to restore ${unrecoveredErrors.length} tampered path(s): ${unrecoveredErrors.join('; ')}`
+    );
+    err.code = 'ROLLBACK_RESTORE_FAILED';
+    err.details = { snapshotId: snap.snapshotId, rolledBackFiles, unrecoveredErrors };
+    throw err;
   }
 
   if (cleanupSnapshot && snap.snapshotId) {

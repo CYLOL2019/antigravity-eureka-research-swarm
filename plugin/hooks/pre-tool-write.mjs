@@ -39,8 +39,38 @@ function emitDecisionAndExit(host, decision) {
   }
 }
 
+const WRITE_LIKE_TOOL_NAMES = new Set([
+  'write',
+  'edit',
+  'multiedit',
+  'notebookedit',
+  'apply_patch',
+  'patch',
+  'write_file',
+  'edit_file',
+  'replace',
+  'strreplace',
+  'create_file',
+  'replace_string_in_file',
+  'multi_replace_string_in_file',
+  'editnotebook',
+  'pre_write_code',
+  'beforefileedit',
+]);
+
+function isWriteOrPatchToolPayload(payload) {
+  const candidates = [
+    payload?.tool_name,
+    payload?.tool,
+    payload?.agent_action_name,
+    payload?.hook_event_name === 'beforeFileEdit' ? 'beforefileedit' : '',
+    payload?.toolCall?.name,
+  ];
+  return candidates.some((c) => typeof c === 'string' && WRITE_LIKE_TOOL_NAMES.has(c.trim().toLowerCase()));
+}
+
 function safeHasActiveWorkspaceGuard(cwd, sessionId) {
-  if (process.env.EUREKA_SWARM_ACTIVE === '1' || process.env.EUREKA_SWARM_ROLE) {
+  if (process.env.EUREKA_SWARM_ACTIVE === '1' || process.env.EUREKA_SWARM_ROLE || process.env.EUREKA_SWARM_MAIN_ROOT) {
     return true;
   }
   const slug = pluginSlug();
@@ -73,10 +103,10 @@ process.stdin.on('end', () => {
     const targets = extractPreWriteTargets(payload, ctx.host);
 
     if (targets.length === 0) {
-      if (payload?.tool_name === 'apply_patch' && safeHasActiveWorkspaceGuard(ctx.cwd, ctx.sessionId)) {
+      if (isWriteOrPatchToolPayload(payload) && safeHasActiveWorkspaceGuard(ctx.cwd, ctx.sessionId)) {
         emitDecisionAndExit(ctx.host, {
           allowed: false,
-          reason: `[${pluginSlug()}-lock] Malformed or unparseable apply_patch payload rejected while active guard is present (fail closed).`,
+          reason: `[${pluginSlug()}-lock] Malformed or unparseable write/patch payload rejected while active guard is present (fail closed).`,
         });
         return;
       }

@@ -18,7 +18,7 @@
  *      Lazy `git init` baseline in non-Git folders, plain JSON `worktree-link.json` (zero symlinks),
  *      and per-file `checkSwarmOwnership` filtering before merging back into main workspace.
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -32,11 +32,13 @@ import {
   parseSafeFlags,
   pluginRoot,
   pluginSlug,
+  readWorktreeLink,
   resolveCanonicalProjectRoot,
   stateRoot,
 } from './lib-swarm-scope.mjs';
 import {
   capturePreTurnSnapshot,
+  clearReadOnlyAttributes,
   guardsDir,
   scanGuardedWorkspaceTree,
   verifyAndRollbackPostTurn,
@@ -46,6 +48,43 @@ import { evaluateStopContract } from './stop-gate.mjs';
 const SUPPORTED_CLI_RUNNERS = ['claude', 'codex', 'gemini'];
 const RESERVED_WORKER_NAMES = new Set(['all', 'coordinator', 'narrator', 'monitor']);
 const WORKER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
+const MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,127}$/;
+const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+const DEFAULT_TURN_TIMEOUT_MS = 600_000;
+const DEFAULT_MAX_STDIO_BYTES = 8 * 1024 * 1024;
+const activeChildProcesses = new Map();
+
+export function killProcessTree(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 1) return;
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/F', '/T', '/PID', String(n)], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 5000,
+      });
+    } catch {
+      /* fallback below */
+    }
+    try {
+      process.kill(n, 'SIGKILL');
+    } catch {
+      /* ignore */
+    }
+  } else {
+    try {
+      process.kill(-n, 'SIGKILL');
+    } catch {
+      /* fallback to direct PID */
+    }
+    try {
+      process.kill(n, 'SIGKILL');
+    } catch {
+      /* ignore */
+    }
+  }
+}
 
 const DEFAULT_MODEL_SUGGESTIONS = {
   claude: ['claude:claude-sonnet-4-6', 'claude:claude-opus-4-6'],
@@ -128,13 +167,14 @@ export function withBoardLock(boardDir, fn, timeoutMs = 8000) {
         if (fs.existsSync(ownerFile)) {
           const owner = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
           const age = Date.now() - Number(owner?.ts || 0);
-          if ((owner?.pid && !isPidAlive(owner.pid)) || age > 10_000) {
+          const ownerDead = Boolean(owner?.pid && !isPidAlive(owner.pid));
+          if (ownerDead || age > 60_000) {
             fs.rmSync(lockDir, { recursive: true, force: true });
             continue;
           }
         } else {
           const st = fs.statSync(lockDir);
-          if (Date.now() - st.mtimeMs > 10_000) {
+          if (Date.now() - st.mtimeMs > 60_000) {
             fs.rmSync(lockDir, { recursive: true, force: true });
             continue;
           }
@@ -296,13 +336,25 @@ function tryUnwrapWindowsNpmCmdShim(cmdFilePath) {
       }
     }
   } catch {
-    /* fallback to ComSpec */
+    /* fallback to safe verbatim ComSpec wrapper */
   }
   return {
     command: process.env.ComSpec || 'cmd.exe',
-    prefixArgs: ['/d', '/s', '/c', cmdFilePath],
+    prefixArgs: [],
+    cmdBatchScript: cmdFilePath,
     shimPath: cmdFilePath,
   };
+}
+
+function quoteSafeWindowsCmdToken(rawArg) {
+  const s = String(rawArg ?? '');
+  if (/[\0\r\n"%!&|<>^]/.test(s)) {
+    throw makeError(
+      'UNSAFE_CMD_ARGUMENT',
+      `Refusing unsafe shell metacharacter in Windows .cmd batch invocation argument: ${JSON.stringify(s)}`
+    );
+  }
+  return `"${s}"`;
 }
 
 function probeBinaryOnPath(binName, envPath = process.env.PATH || '') {
@@ -448,6 +500,13 @@ export function resolveWorkerRunnerAndMode({
   } else if (cleanModel.toLowerCase() === 'subagent') {
     requestedRunner = 'subagent';
     cleanModel = '';
+  }
+
+  if (cleanModel && !MODEL_ID_RE.test(cleanModel)) {
+    throw makeError(
+      'INVALID_MODEL_ID',
+      `Invalid model identifier "${cleanModel}" (leading "-" flags and shell metacharacters are forbidden).`
+    );
   }
 
   // Mode B forced explicitly or zero CLI runners available on machine
@@ -696,6 +755,27 @@ function readPrefixHash(absPath, byteLen) {
   }
 }
 
+function assertSafeNonSymlinkAncestors(rootDir, relPosix, slug) {
+  const parts = relPosix.split('/').filter(Boolean);
+  let cur = path.resolve(rootDir);
+  for (let i = 0; i < parts.length - 1; i++) {
+    cur = path.join(cur, parts[i]);
+    let st = null;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') break;
+      throw makeError('MERGE_IO_ERROR', `[${slug}-merge] Unable to stat directory "${cur}" during merge.`);
+    }
+    if (st && st.isSymbolicLink()) {
+      throw makeError(
+        'SYMLINK_FORBIDDEN_IN_MERGE',
+        `[${slug}-merge] Ancestor directory "${cur}" cannot be a symbolic link during worktree merge.`
+      );
+    }
+  }
+}
+
 /**
  * Harvests changes from a worker's `share` / `branch` git worktree into `<mainRoot>`,
  * validating EVERY changed file through `checkSwarmOwnership` and rejecting out-of-scope edits.
@@ -704,6 +784,7 @@ export function mergeWorktreeToMain({
   cwd = process.cwd(),
   name,
   cleanup = false,
+  callerRole = '',
 } = {}) {
   const slug = pluginSlug();
   const mainRoot = resolveCanonicalProjectRoot(cwd, slug);
@@ -712,6 +793,12 @@ export function mergeWorktreeToMain({
   if (!workerName) {
     throw makeError('MISSING_WORKER_NAME', 'Worker "name" is required for merge.');
   }
+  const effectiveCaller =
+    String(callerRole || process.env.EUREKA_SWARM_ROLE || 'coordinator')
+      .trim()
+      .replace(/^@+/, '')
+      .toLowerCase() || 'coordinator';
+  const isCoordinatorCaller = effectiveCaller === 'coordinator' || effectiveCaller === 'orchestrator';
 
   return withBoardLock(boardDir, () => {
     const meta = readBoardMeta(boardDir);
@@ -719,6 +806,15 @@ export function mergeWorktreeToMain({
     const member = roster.members[workerName];
     if (!member) {
       throw makeError('UNKNOWN_WORKER', `Worker "${workerName}" is not registered on the swarm board.`);
+    }
+    if (!isCoordinatorCaller && member.addedBy !== effectiveCaller) {
+      throw makeError(
+        'FORBIDDEN_SWARM_ACTION',
+        `Caller "@${effectiveCaller}" is not authorized to merge worker "@${workerName}" (owned by "@${member.addedBy || 'coordinator'}").`
+      );
+    }
+    if (member.state === 'working') {
+      throw makeError('WORKER_BUSY', `Worker "${workerName}" is currently working; wait until turn completes before merging.`);
     }
     if (!member.worktreePath || member.workspace === 'inherit') {
       return {
@@ -731,46 +827,70 @@ export function mergeWorktreeToMain({
       };
     }
     const wtPath = member.worktreePath;
-    if (!fs.existsSync(wtPath)) {
-      throw makeError('WORKTREE_MISSING', `Worktree directory "${wtPath}" does not exist on disk.`);
+    let wtRootStat = null;
+    try {
+      wtRootStat = fs.lstatSync(wtPath);
+    } catch {
+      wtRootStat = null;
+    }
+    if (!wtRootStat || wtRootStat.isSymbolicLink() || !wtRootStat.isDirectory()) {
+      throw makeError('WORKTREE_MISSING', `Worktree directory "${wtPath}" does not exist or is a symbolic link.`);
     }
 
-    // 1. Mode B / active snapshot post-turn rollback check first
+    // Verify `worktree-link.json` integrity BEFORE scanning or merging (`C1` / `C4`)
+    const wtLink = readWorktreeLink(wtPath, slug);
+    if (!wtLink.isWorktree || wtLink.worker !== workerName) {
+      throw makeError(
+        'INVALID_WORKTREE_MAIN_ROOT',
+        `Worktree "${wtPath}" failed worktree-link ownership verification for "@${workerName}".`
+      );
+    }
+
+    // 1. Mode B / active snapshot post-turn rollback check first (fail-closed — NEVER swallow errors!)
     let rolledBackFromSnapshot = [];
     if (member.activeSnapshotId) {
-      try {
-        const snapRes = verifyAndRollbackPostTurn({
-          snapshotId: member.activeSnapshotId,
+      const snapRes = verifyAndRollbackPostTurn({
+        snapshotId: member.activeSnapshotId,
+        cwd: wtPath,
+        role: workerName,
+        cleanupSnapshot: Boolean(cleanup),
+      });
+      rolledBackFromSnapshot = snapRes.rolledBackFiles;
+      if (!cleanup) {
+        member.activeSnapshotId = capturePreTurnSnapshot({
           cwd: wtPath,
           role: workerName,
-          cleanupSnapshot: Boolean(cleanup),
-        });
-        rolledBackFromSnapshot = snapRes.rolledBackFiles;
-        if (!cleanup) {
-          member.activeSnapshotId = capturePreTurnSnapshot({
-            cwd: wtPath,
-            role: workerName,
-            sessionId: `${meta.swarmId}:${workerName}`,
-          }).snapshotId;
-        } else {
-          member.activeSnapshotId = null;
-        }
-      } catch {
-        /* continue to base diff filtering */
+          sessionId: `${meta.swarmId}:${workerName}`,
+        }).snapshotId;
+      } else {
+        member.activeSnapshotId = null;
       }
     }
 
-    // 2. Compare current worktree files against initial `worktreeBaseRecord`
+    // 2. Compare current worktree files against initial `worktreeBaseRecord` (fail-closed if missing/corrupt!)
     const baseRecFile = worktreeBaseRecordPath(meta.swarmId, workerName);
-    let baseFiles = Object.create(null);
-    if (fs.existsSync(baseRecFile)) {
-      try {
-        const parsedBase = JSON.parse(fs.readFileSync(baseRecFile, 'utf8'));
-        if (isPlainObject(parsedBase?.files)) baseFiles = parsedBase.files;
-      } catch {
-        baseFiles = Object.create(null);
-      }
+    if (!fs.existsSync(baseRecFile)) {
+      throw makeError(
+        'MISSING_WORKTREE_BASE_RECORD',
+        `Missing TCB worktree base record "${baseRecFile}" for worker "${workerName}" (fail closed).`
+      );
     }
+    let parsedBase;
+    try {
+      parsedBase = JSON.parse(fs.readFileSync(baseRecFile, 'utf8'));
+    } catch {
+      throw makeError(
+        'CORRUPT_WORKTREE_BASE_RECORD',
+        `Corrupt TCB worktree base record "${baseRecFile}" for worker "${workerName}" (fail closed).`
+      );
+    }
+    if (!isPlainObject(parsedBase?.files)) {
+      throw makeError(
+        'CORRUPT_WORKTREE_BASE_RECORD',
+        `Invalid TCB worktree base record "${baseRecFile}": missing files map (fail closed).`
+      );
+    }
+    const baseFiles = parsedBase.files;
 
     const currentWt = scanGuardedWorkspaceTree(wtPath, slug, false);
     const curFiles = currentWt.files;
@@ -778,7 +898,7 @@ export function mergeWorktreeToMain({
     const rejectedFiles = [...rolledBackFromSnapshot];
     const rejectionDetails = [];
 
-    // Reject any symlinks inside worktree
+    // Reject any newly introduced symlinks inside worktree
     for (const symRel of Object.keys(currentWt.symlinks)) {
       if (!rejectedFiles.includes(symRel)) rejectedFiles.push(symRel);
       rejectionDetails.push({
@@ -804,6 +924,10 @@ export function mergeWorktreeToMain({
       const mainTargetAbs = path.join(mainRoot, ...relPosix.split('/'));
       const wtSourceAbs = path.join(wtPath, ...relPosix.split('/'));
       const isRawPath = /^work\/experiments\/[^/]+\/[^/]+\/raw\/.+$/i.test(relPosix);
+
+      // Fail closed immediately if any ancestor directory in `wtPath` or `mainRoot` is a symbolic link (`C4`)
+      assertSafeNonSymlinkAncestors(wtPath, relPosix, slug);
+      assertSafeNonSymlinkAncestors(mainRoot, relPosix, slug);
 
       let toolName = op === 'created' ? 'write_file' : 'edit_file';
       let appendMode = false;
@@ -853,18 +977,48 @@ export function mergeWorktreeToMain({
         continue;
       }
 
+      // Pre-copy / pre-delete TOCTOU `lstatSync` checks across both `wtPath` and `mainRoot` (`C4`)
+      assertSafeNonSymlinkAncestors(wtPath, relPosix, slug);
+      assertSafeNonSymlinkAncestors(mainRoot, relPosix, slug);
+
+      let mainTargetLst = null;
+      try {
+        mainTargetLst = fs.lstatSync(mainTargetAbs);
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') {
+          throw makeError('MERGE_IO_ERROR', `[${slug}-merge] Unable to stat target "${mainTargetAbs}".`);
+        }
+      }
+      if (mainTargetLst && (mainTargetLst.isSymbolicLink() || mainTargetLst.isDirectory())) {
+        throw makeError(
+          'SYMLINK_FORBIDDEN_IN_MERGE',
+          `[${slug}-merge] Target path "${mainTargetAbs}" in main workspace is a symbolic link or directory (refusing overwrite).`
+        );
+      }
+
       if (op === 'deleted') {
-        if (fs.existsSync(mainTargetAbs)) {
+        if (mainTargetLst) {
+          clearReadOnlyAttributes(mainTargetAbs);
           fs.rmSync(mainTargetAbs, { force: true });
           mergedFiles.push(relPosix);
         }
       } else {
+        const wtSourceLst = fs.lstatSync(wtSourceAbs);
+        if (wtSourceLst.isSymbolicLink() || !wtSourceLst.isFile()) {
+          throw makeError(
+            'SYMLINK_FORBIDDEN_IN_MERGE',
+            `[${slug}-merge] Worktree source "${wtSourceAbs}" changed into a symbolic link or non-file (TOCTOU blocked).`
+          );
+        }
         fs.mkdirSync(path.dirname(mainTargetAbs), { recursive: true });
+        clearReadOnlyAttributes(path.dirname(mainTargetAbs));
+        if (mainTargetLst) clearReadOnlyAttributes(mainTargetAbs);
         const tmp = `${mainTargetAbs}.merge.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
         fs.copyFileSync(wtSourceAbs, tmp);
         try {
           fs.renameSync(tmp, mainTargetAbs);
         } catch {
+          if (mainTargetLst) clearReadOnlyAttributes(mainTargetAbs);
           fs.copyFileSync(tmp, mainTargetAbs);
           try {
             fs.unlinkSync(tmp);
@@ -1006,7 +1160,21 @@ function buildWorkerTurnPrompt({
   ].join('\n');
 }
 
+function sanitizeResumedSessionId(rawSessionId) {
+  if (typeof rawSessionId !== 'string') return null;
+  const trimmed = rawSessionId.trim();
+  if (!trimmed) return null;
+  return SESSION_ID_RE.test(trimmed) ? trimmed : null;
+}
+
 function buildCliInvocationArgs(runner, model, workerCwd, sessionId, mockRunner, workerName, taskFilePath) {
+  if (model && !MODEL_ID_RE.test(model)) {
+    throw makeError('INVALID_MODEL_ID', `Invalid CLI model identifier "${model}".`);
+  }
+  if (sessionId && !SESSION_ID_RE.test(sessionId)) {
+    throw makeError('INVALID_SESSION_ID', `Invalid CLI session identifier "${sessionId}".`);
+  }
+
   if (mockRunner) {
     const args = ['--role', workerName, '--cwd', workerCwd, '--task-file', taskFilePath];
     if (model) args.push('--model', model);
@@ -1023,7 +1191,7 @@ function buildCliInvocationArgs(runner, model, workerCwd, sessionId, mockRunner,
 
   if (runner === 'codex') {
     if (sessionId) {
-      return ['exec', 'resume', sessionId, '--json', '-'];
+      return ['exec', 'resume', '-s', 'workspace-write', '--json', '--', sessionId, '-'];
     }
     const args = ['exec', '-C', workerCwd, '-s', 'workspace-write', '--json'];
     if (model) args.push('-m', model);
@@ -1054,8 +1222,10 @@ function parseRunnerStdout(runner, rawStdout) {
       if (l.startsWith('{')) {
         try {
           const ev = JSON.parse(l);
-          if (typeof ev.thread_id === 'string' && ev.thread_id) threadId = ev.thread_id;
-          if (typeof ev.session_id === 'string' && ev.session_id) threadId = ev.session_id;
+          const candThread = sanitizeResumedSessionId(ev.thread_id);
+          const candSess = sanitizeResumedSessionId(ev.session_id);
+          if (candThread) threadId = candThread;
+          if (candSess) threadId = candSess;
           if (typeof ev.result === 'string') textParts.push(ev.result);
           else if (typeof ev.text === 'string') textParts.push(ev.text);
           else if (typeof ev.item?.text === 'string') textParts.push(ev.item.text);
@@ -1073,11 +1243,7 @@ function parseRunnerStdout(runner, rawStdout) {
     const parsed = JSON.parse(trimmed);
     if (isPlainObject(parsed)) {
       const sessionId =
-        typeof parsed.session_id === 'string' && parsed.session_id
-          ? parsed.session_id
-          : typeof parsed.sessionId === 'string' && parsed.sessionId
-            ? parsed.sessionId
-            : null;
+        sanitizeResumedSessionId(parsed.session_id) || sanitizeResumedSessionId(parsed.sessionId) || null;
       const assistantText =
         typeof parsed.result === 'string'
           ? parsed.result
@@ -1105,16 +1271,49 @@ function spawnCliAttempt({
   sessionId,
 }) {
   return new Promise((resolve) => {
-    const cliArgs = buildCliInvocationArgs(
-      member.runner,
-      member.model,
-      member.cwd,
-      sessionId,
-      Boolean(runnerSpec.mocked),
-      member.name,
-      taskFilePath
-    );
-    const fullArgs = [...(runnerSpec.prefixArgs || []), ...cliArgs];
+    let cliArgs;
+    try {
+      cliArgs = buildCliInvocationArgs(
+        member.runner,
+        member.model,
+        member.cwd,
+        sessionId,
+        Boolean(runnerSpec.mocked),
+        member.name,
+        taskFilePath
+      );
+    } catch (err) {
+      resolve({
+        exitCode: 1,
+        stdout: '',
+        stderr: err instanceof Error ? err.message : String(err),
+        sessionId: null,
+        assistantText: '',
+      });
+      return;
+    }
+
+    let spawnCommand = runnerSpec.command;
+    let spawnArgs = [...(runnerSpec.prefixArgs || []), ...cliArgs];
+    let windowsVerbatimArguments = false;
+
+    if (process.platform === 'win32' && runnerSpec.cmdBatchScript) {
+      try {
+        const quotedTokens = [runnerSpec.cmdBatchScript, ...spawnArgs].map(quoteSafeWindowsCmdToken);
+        spawnCommand = runnerSpec.command || process.env.ComSpec || 'cmd.exe';
+        spawnArgs = ['/d', '/s', '/v:off', '/c', `"${quotedTokens.join(' ')}"`];
+        windowsVerbatimArguments = true;
+      } catch (err) {
+        resolve({
+          exitCode: 1,
+          stdout: '',
+          stderr: err instanceof Error ? err.message : String(err),
+          sessionId: null,
+          assistantText: '',
+        });
+        return;
+      }
+    }
 
     const childEnv = {
       ...process.env,
@@ -1135,27 +1334,99 @@ function spawnCliAttempt({
     fs.mkdirSync(logsDir, { recursive: true });
     const logFile = path.join(logsDir, `${member.name}.log`);
 
+    const turnTimeoutMs = Math.max(
+      200,
+      Number(process.env.EUREKA_SWARM_TURN_TIMEOUT_MS || DEFAULT_TURN_TIMEOUT_MS)
+    );
+    const maxStdioBytes = Math.max(
+      4096,
+      Number(process.env.EUREKA_SWARM_MAX_STDIO_BYTES || DEFAULT_MAX_STDIO_BYTES)
+    );
+
     let stdout = '';
     let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let turnTimer = null;
+    let orphanPipeTimer = null;
     let child;
+
+    const destroyChildStreams = () => {
+      try {
+        child?.stdin?.destroy();
+      } catch {
+        /* ignore */
+      }
+      try {
+        child?.stdout?.destroy();
+      } catch {
+        /* ignore */
+      }
+      try {
+        child?.stderr?.destroy();
+      } catch {
+        /* ignore */
+      }
+    };
+
+    const finishOnce = (code, extra = {}) => {
+      if (settled) return;
+      settled = true;
+      if (turnTimer) clearTimeout(turnTimer);
+      if (orphanPipeTimer) clearTimeout(orphanPipeTimer);
+      activeChildProcesses.delete(member.name);
+      try {
+        if (stderr.trim()) {
+          fs.appendFileSync(logFile, `[${new Date().toISOString()}] exit=${code}\n${stderr}\n`, 'utf8');
+        }
+      } catch {
+        /* ignore */
+      }
+      const parsed = parseRunnerStdout(member.runner, stdout);
+      resolve({
+        exitCode: code ?? 1,
+        stdout,
+        stderr,
+        sessionId: parsed.sessionId,
+        assistantText: parsed.assistantText,
+        ...extra,
+      });
+    };
+
     try {
-      child = spawn(runnerSpec.command, fullArgs, {
+      child = spawn(spawnCommand, spawnArgs, {
         cwd: member.cwd,
         env: childEnv,
         shell: false,
         windowsHide: true,
+        windowsVerbatimArguments,
+        detached: process.platform !== 'win32',
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (err) {
-      resolve({
-        exitCode: 1,
-        stdout: '',
-        stderr: err instanceof Error ? err.message : String(err),
-        sessionId: null,
-        assistantText: '',
-      });
+      stderr = err instanceof Error ? err.message : String(err);
+      finishOnce(1);
       return;
     }
+
+    activeChildProcesses.set(member.name, {
+      pid: child.pid || null,
+      abort: (reason = 'killed') => {
+        if (child.pid) killProcessTree(child.pid);
+        destroyChildStreams();
+        stderr += `\n[swarm-reactor] Worker process terminated (${reason}).`;
+        finishOnce(137, { aborted: true });
+      },
+    });
+
+    turnTimer = setTimeout(() => {
+      if (child.pid) killProcessTree(child.pid);
+      destroyChildStreams();
+      stderr += `\n[swarm-reactor] Turn timed out after ${turnTimeoutMs}ms.`;
+      finishOnce(124, { timedOut: true });
+    }, turnTimeoutMs);
+    if (typeof turnTimer.unref === 'function') turnTimer.unref();
 
     if (child.pid) {
       try {
@@ -1174,10 +1445,24 @@ function spawnCliAttempt({
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (c) => {
-      stdout += c;
+      const len = Buffer.byteLength(c, 'utf8');
+      if (stdoutBytes + len <= maxStdioBytes) {
+        stdout += c;
+        stdoutBytes += len;
+      } else if (stdoutBytes < maxStdioBytes) {
+        stdout += c.slice(0, Math.max(0, maxStdioBytes - stdoutBytes));
+        stdoutBytes = maxStdioBytes;
+      }
     });
     child.stderr.on('data', (c) => {
-      stderr += c;
+      const len = Buffer.byteLength(c, 'utf8');
+      if (stderrBytes + len <= maxStdioBytes) {
+        stderr += c;
+        stderrBytes += len;
+      } else if (stderrBytes < maxStdioBytes) {
+        stderr += c.slice(0, Math.max(0, maxStdioBytes - stderrBytes));
+        stderrBytes = maxStdioBytes;
+      }
     });
     child.stdin.on('error', () => {
       /* ignore EPIPE if runner exits early */
@@ -1192,22 +1477,20 @@ function spawnCliAttempt({
       stderr += `\n${err instanceof Error ? err.message : String(err)}`;
     });
 
+    // Guard against orphaned grandchild processes holding inherited stdout/stderr pipes open after parent exits (`C3`)
+    child.once('exit', (code) => {
+      if (settled) return;
+      orphanPipeTimer = setTimeout(() => {
+        if (settled) return;
+        if (child.pid) killProcessTree(child.pid);
+        destroyChildStreams();
+        finishOnce(code ?? 1);
+      }, 250);
+      if (typeof orphanPipeTimer.unref === 'function') orphanPipeTimer.unref();
+    });
+
     child.once('close', (code) => {
-      try {
-        if (stderr.trim()) {
-          fs.appendFileSync(logFile, `[${new Date().toISOString()}] exit=${code}\n${stderr}\n`, 'utf8');
-        }
-      } catch {
-        /* ignore */
-      }
-      const parsed = parseRunnerStdout(member.runner, stdout);
-      resolve({
-        exitCode: code ?? 1,
-        stdout,
-        stderr,
-        sessionId: parsed.sessionId,
-        assistantText: parsed.assistantText,
-      });
+      finishOnce(code ?? 1);
     });
   });
 }
@@ -1567,7 +1850,17 @@ export function handleSwarmAction({
   const boardDir = boardDirPath(mainRoot, slug);
   const act = String(action || '').trim().toLowerCase();
 
+  const effectiveCaller =
+    String(callerRole || process.env.EUREKA_SWARM_ROLE || 'coordinator')
+      .trim()
+      .replace(/^@+/, '')
+      .toLowerCase() || 'coordinator';
+  const isCoordinatorCaller = effectiveCaller === 'coordinator' || effectiveCaller === 'orchestrator';
+
   if (act === 'title') {
+    if (!isCoordinatorCaller) {
+      throw makeError('FORBIDDEN_SWARM_ACTION', `Only coordinator may set the swarm title (caller: "@${effectiveCaller}").`);
+    }
     const cleanTitle = String(title || '').trim();
     return withBoardLock(boardDir, () => {
       const meta = readBoardMeta(boardDir);
@@ -1635,21 +1928,38 @@ export function handleSwarmAction({
   }
 
   if (act === 'merge') {
-    return mergeWorktreeToMain({ cwd: mainRoot, name, cleanup: Boolean(cleanup) });
+    return mergeWorktreeToMain({ cwd: mainRoot, name, cleanup: Boolean(cleanup), callerRole: effectiveCaller });
   }
 
   if (act === 'model') {
-    const targetName = String(name || callerRole || process.env.EUREKA_SWARM_ROLE || '').trim().toLowerCase();
+    const targetName = String(name || effectiveCaller || '').trim().replace(/^@+/, '').toLowerCase();
+    const trimmedModel = String(model || '').trim();
+    if (trimmedModel && trimmedModel.toLowerCase() !== 'subagent' && !MODEL_ID_RE.test(trimmedModel)) {
+      throw makeError(
+        'INVALID_MODEL_ID',
+        `Invalid model identifier "${trimmedModel}" (leading "-" flags and shell metacharacters are forbidden).`
+      );
+    }
     if (!targetName || targetName === 'coordinator') {
-      return { ok: true, action: 'model', target: 'coordinator', model: String(model || '') };
+      if (!isCoordinatorCaller) {
+        throw makeError('FORBIDDEN_SWARM_ACTION', `Worker "@${effectiveCaller}" cannot switch coordinator model.`);
+      }
+      return { ok: true, action: 'model', target: 'coordinator', model: trimmedModel };
     }
     return withBoardLock(boardDir, () => {
       const roster = readBoardRoster(boardDir);
       const m = roster.members[targetName];
       if (!m) throw makeError('UNKNOWN_WORKER', `Worker "${targetName}" not found in roster.`);
+      if (!isCoordinatorCaller && targetName !== effectiveCaller && m.addedBy !== effectiveCaller) {
+        throw makeError(
+          'FORBIDDEN_SWARM_ACTION',
+          `Worker "@${effectiveCaller}" may switch only its own model or helpers it added (not "@${targetName}").`
+        );
+      }
       if (m.state === 'working') {
         throw makeError('WORKER_BUSY', `Worker "${targetName}" is currently working; switch model when waiting.`);
       }
+      const prevRunner = m.runner;
       const resolved = resolveWorkerRunnerAndMode({
         roleName: targetName,
         runner,
@@ -1660,6 +1970,9 @@ export function handleSwarmAction({
       m.runner = resolved.runner;
       m.model = resolved.model;
       m.executionMode = resolved.executionMode;
+      if (prevRunner !== resolved.runner) {
+        m.cliSessionId = null;
+      }
       m.updatedAt = new Date().toISOString();
       writeBoardRoster(boardDir, roster);
       return {
@@ -1674,24 +1987,40 @@ export function handleSwarmAction({
   }
 
   if (act === 'kill') {
-    const targetName = String(name || '').trim().toLowerCase();
+    const targetName = String(name || '').trim().replace(/^@+/, '').toLowerCase();
     if (!targetName) throw makeError('MISSING_WORKER_NAME', 'Worker "name" is required for kill.');
+
+    withBoardLock(boardDir, () => {
+      const roster = readBoardRoster(boardDir);
+      const m = roster.members[targetName];
+      if (!m) throw makeError('UNKNOWN_WORKER', `Worker "${targetName}" not found in roster.`);
+      if (!isCoordinatorCaller && m.addedBy !== effectiveCaller) {
+        throw makeError(
+          'FORBIDDEN_SWARM_ACTION',
+          `Worker "@${effectiveCaller}" may kill only helpers it added itself (not "@${targetName}").`
+        );
+      }
+    });
 
     let harvestResult = null;
     if (Boolean(harvest)) {
-      harvestResult = mergeWorktreeToMain({ cwd: mainRoot, name: targetName, cleanup: false });
+      harvestResult = mergeWorktreeToMain({
+        cwd: mainRoot,
+        name: targetName,
+        cleanup: false,
+        callerRole: effectiveCaller,
+      });
     }
 
     return withBoardLock(boardDir, () => {
       const roster = readBoardRoster(boardDir);
       const m = roster.members[targetName];
       if (!m) throw makeError('UNKNOWN_WORKER', `Worker "${targetName}" not found in roster.`);
-      if (m.pid && isPidAlive(m.pid)) {
-        try {
-          process.kill(m.pid, 'SIGTERM');
-        } catch {
-          /* ignore */
-        }
+      const activeHandle = activeChildProcesses.get(targetName);
+      if (activeHandle) {
+        activeHandle.abort('killed');
+      } else if (m.pid && isPidAlive(m.pid)) {
+        killProcessTree(m.pid);
       }
       if (m.worktreePath) {
         removeIsolatedWorktree(mainRoot, m);

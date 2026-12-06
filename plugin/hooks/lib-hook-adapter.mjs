@@ -150,30 +150,179 @@ export function detectHostDialect(payload = {}, argv = process.argv.slice(2), ex
   return 'antigravity';
 }
 
+function decodeQuotedOrEscapedPatchPath(rawToken) {
+  if (typeof rawToken !== 'string') return '';
+  let s = rawToken.trim();
+  if (!s) return '';
+  // Strip unified-diff trailing tab timestamp (`--- a/foo\t2026-12-06 00:00:00 +0000`) when unquoted
+  if (!s.startsWith('"') && !s.startsWith("'")) {
+    const tabIdx = s.indexOf('\t');
+    if (tabIdx >= 0) s = s.slice(0, tabIdx).trim();
+  }
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    const quoteChar = s[0];
+    s = s.slice(1, -1);
+    if (quoteChar === '"') {
+      // Decode C/Git escape sequences including octal UTF-8 byte runs (`\344\270\255`)
+      const bytes = [];
+      let i = 0;
+      const flushBytes = () => {
+        if (bytes.length === 0) return '';
+        const decoded = Buffer.from(bytes).toString('utf8');
+        bytes.length = 0;
+        return decoded;
+      };
+      let out = '';
+      while (i < s.length) {
+        if (s[i] === '\\' && i + 1 < s.length) {
+          const next = s[i + 1];
+          if (/[0-7]/.test(next)) {
+            let oct = next;
+            let step = 2;
+            if (i + 2 < s.length && /[0-7]/.test(s[i + 2])) {
+              oct += s[i + 2];
+              step++;
+              if (i + 3 < s.length && /[0-7]/.test(s[i + 3])) {
+                oct += s[i + 3];
+                step++;
+              }
+            }
+            bytes.push(parseInt(oct, 8) & 0xff);
+            i += step;
+            continue;
+          }
+          out += flushBytes();
+          const map = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', '\\': '\\', '"': '"' };
+          out += Object.hasOwn(map, next) ? map[next] : next;
+          i += 2;
+          continue;
+        }
+        out += flushBytes() + s[i];
+        i++;
+      }
+      out += flushBytes();
+      s = out;
+    }
+  }
+  return s.trim();
+}
+
+function expandPatchPathVariants(cleanedPath) {
+  if (!cleanedPath || cleanedPath === '/dev/null' || cleanedPath === 'dev/null') return [];
+  const variants = [cleanedPath];
+  const abMatch = /^(?:\.\/)?[ab]\/(.+)$/.exec(cleanedPath);
+  if (abMatch && abMatch[1] && abMatch[1] !== '/dev/null') {
+    variants.push(abMatch[1]);
+  }
+  return variants;
+}
+
+function splitDiffGitPaths(restLine) {
+  const s = String(restLine || '').trim();
+  if (!s) return [];
+  const tokens = [];
+  let i = 0;
+  while (i < s.length && tokens.length < 2) {
+    while (i < s.length && /\s/.test(s[i])) i++;
+    if (i >= s.length) break;
+    if (s[i] === '"' || s[i] === "'") {
+      const q = s[i];
+      let j = i + 1;
+      while (j < s.length) {
+        if (s[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (s[j] === q) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      tokens.push(s.slice(i, j));
+      i = j;
+    } else {
+      let j = i;
+      while (j < s.length && !/\s/.test(s[j])) j++;
+      tokens.push(s.slice(i, j));
+      i = j;
+    }
+  }
+  return tokens;
+}
+
 /**
- * Extracts all target file operations from a Codex / OpenCode `apply_patch` body.
- * Parses `*** Add File:`, `*** Update File:`, `*** Delete File:`, and `*** Move to:` headers.
+ * Extracts all target file operations from a Codex / OpenCode / Git `apply_patch` body.
+ * Parses V4A headers (`*** Add|Update|Delete File:`, `*** Move to:`), `diff --git`,
+ * `rename/copy from|to`, and unified diff `---` / `+++` headers, unquoting C-escaped paths
+ * and emitting both raw and `a/`/`b/`-stripped path variants (`C6` / `QA-BUG-3`).
  */
 export function extractApplyPatchPaths(rawPatchText) {
   if (typeof rawPatchText !== 'string' || !rawPatchText) return [];
   const results = [];
   const seen = new Set();
-  const headerRe = /^\*\*\*\s+(Add File|Update File|Delete File|Move to):\s*(.+?)\s*$/gm;
-  let m;
-  while ((m = headerRe.exec(rawPatchText)) !== null) {
-    const op = m[1];
-    const filePath = m[2].trim();
-    if (!filePath) continue;
-    const normalizedTool = op === 'Add File' ? 'write_file' : 'edit_file';
-    const dedupeKey = `${normalizedTool}::${filePath}`;
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-    results.push({
-      filePath,
-      toolName: normalizedTool,
-      appendMode: false,
-      patchOp: op,
-    });
+
+  const recordCandidate = (rawPath, op, normalizedTool) => {
+    const decoded = decodeQuotedOrEscapedPatchPath(rawPath);
+    for (const filePath of expandPatchPathVariants(decoded)) {
+      const dedupeKey = `${normalizedTool}::${filePath}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      results.push({
+        filePath,
+        toolName: normalizedTool,
+        appendMode: false,
+        patchOp: op,
+      });
+    }
+  };
+
+  const lines = rawPatchText.split(/\r?\n/);
+  let inHunk = false;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    if (/^@@\b/.test(line)) {
+      inHunk = true;
+      continue;
+    }
+
+    const v4a = /^\*\*\*\s+(Add File|Update File|Delete File|Move to):\s*(.+?)\s*$/.exec(line);
+    if (v4a) {
+      inHunk = false;
+      const op = v4a[1];
+      recordCandidate(v4a[2], op, op === 'Add File' ? 'write_file' : 'edit_file');
+      continue;
+    }
+
+    const diffGit = /^diff --git\s+(.+)$/.exec(line);
+    if (diffGit) {
+      inHunk = false;
+      const nextLines = lines.slice(idx + 1, idx + 6);
+      const isNewFile = nextLines.some((nl) => /^new file mode\b/.test(nl) || /^---\s+\/?dev\/null\b/.test(nl));
+      for (const tok of splitDiffGitPaths(diffGit[1])) {
+        recordCandidate(tok, isNewFile ? 'Add File' : 'Update File', isNewFile ? 'write_file' : 'edit_file');
+      }
+      continue;
+    }
+
+    if (!inHunk) {
+      const renOrCopy = /^(rename|copy)\s+(from|to)\s+(.+?)\s*$/.exec(line);
+      if (renOrCopy) {
+        recordCandidate(renOrCopy[3], `${renOrCopy[1]} ${renOrCopy[2]}`, 'edit_file');
+        continue;
+      }
+
+      const unifiedMinus = /^---\s+(.+?)\s*$/.exec(line);
+      const nextPlus = idx + 1 < lines.length ? /^\+\+\+\s+(.+?)\s*$/.exec(lines[idx + 1]) : null;
+      if (unifiedMinus && nextPlus) {
+        const oldDecoded = decodeQuotedOrEscapedPatchPath(unifiedMinus[1]);
+        const newDecoded = decodeQuotedOrEscapedPatchPath(nextPlus[1]);
+        const isAdd = oldDecoded === '/dev/null' || oldDecoded === 'dev/null';
+        if (!isAdd) recordCandidate(unifiedMinus[1], 'Update File', 'edit_file');
+        recordCandidate(nextPlus[1], isAdd ? 'Add File' : 'Update File', isAdd ? 'write_file' : 'edit_file');
+        idx++;
+      }
+    }
   }
   return results;
 }
@@ -198,6 +347,30 @@ function classifyWriteOrEditTool(rawToolName) {
   return 'write_file';
 }
 
+const EXPLICIT_WRITE_TOOL_SET = new Set([
+  'write',
+  'edit',
+  'multiedit',
+  'notebookedit',
+  'apply_patch',
+  'patch',
+  'write_file',
+  'edit_file',
+  'replace',
+  'strreplace',
+  'delete',
+  'delete_file',
+  'remove_file',
+  'create_file',
+  'replace_string_in_file',
+  'multi_replace_string_in_file',
+  'editnotebook',
+  'rename',
+  'move_file',
+  'pre_write_code',
+  'beforefileedit',
+]);
+
 /**
  * Extracts normalized Pre-Write target list `[{ filePath, toolName, appendMode }]`
  * across all 8 host protocols (including multi-file `apply_patch` and `MultiEdit`).
@@ -218,6 +391,10 @@ export function extractPreWriteTargets(payload = {}, host = 'antigravity') {
 
   // 1. Antigravity (`toolCall.args.Path`)
   if (isPlainObject(payload.toolCall)) {
+    const tcName = String(payload.toolCall.name || '').trim().toLowerCase();
+    if (tcName && !EXPLICIT_WRITE_TOOL_SET.has(tcName)) {
+      return [];
+    }
     const tcArgs = isPlainObject(payload.toolCall.args) ? payload.toolCall.args : {};
     const p = tcArgs.Path ?? tcArgs.file_path ?? tcArgs.path;
     if (typeof p === 'string' && p.trim()) {
@@ -228,6 +405,12 @@ export function extractPreWriteTargets(payload = {}, host = 'antigravity') {
       });
       return targets;
     }
+  }
+
+  // Ignore non-write tools on hosts whose hook fires without a tool-name regex filter (e.g. Cursor `preToolUse` `Read`)
+  const explicitToolField = String(payload.tool_name || payload.tool || '').trim().toLowerCase();
+  if (explicitToolField && !EXPLICIT_WRITE_TOOL_SET.has(explicitToolField)) {
+    return [];
   }
 
   const rawToolName = String(
@@ -258,7 +441,12 @@ export function extractPreWriteTargets(payload = {}, host = 'antigravity') {
     rawToolName === 'apply_patch' ||
     rawToolName === 'patch' ||
     host === 'codex' ||
-    candidatePatchStrings.some((s) => s.includes('*** ') && /(?:Add|Update|Delete) File:|Move to:/.test(s))
+    candidatePatchStrings.some(
+      (s) =>
+        (s.includes('*** ') && /(?:Add|Update|Delete) File:|Move to:/.test(s)) ||
+        /^diff --git\s+/m.test(s) ||
+        (/^---\s+\S+/m.test(s) && /^\+\+\+\s+\S+/m.test(s))
+    )
   ) {
     for (const patchStr of candidatePatchStrings) {
       for (const item of extractApplyPatchPaths(patchStr)) {
@@ -405,10 +593,11 @@ export function normalizeAgentTypeToRole(rawAgentType, slug = pluginSlug()) {
   }
 
   if (token === normSlug || token === `${normSlug}-swarm` || token === `${normSlug}-coordinator` || token === 'ers-coordinator') {
-    return { role: null, isCoordinator: true, matchedPlugin: true };
+    // Untrusted stdin `agent_type` must NEVER grant coordinator immunity (`C7`)
+    return { role: null, isCoordinator: false, matchedPlugin: false };
   }
   if (hasExplicitNamespace && (token === 'swarm' || token === 'coordinator' || token === 'orchestrator')) {
-    return { role: null, isCoordinator: true, matchedPlugin: true };
+    return { role: null, isCoordinator: false, matchedPlugin: false };
   }
 
   if (token.startsWith(`${normSlug}-`)) {
@@ -482,11 +671,12 @@ export function normalizeExplicitRoleEnv(rawRole, slug = pluginSlug()) {
  */
 export function extractHookCommonContext(payload = {}, argv = process.argv.slice(2), explicitHost = null) {
   const host = detectHostDialect(payload, argv, explicitHost);
+  // Prioritize trusted `process.env.EUREKA_SWARM_CWD` over untrusted stdin `payload.cwd` (`C7` / `QA-BUG-3`)
   const rawCwd =
+    (typeof process.env.EUREKA_SWARM_CWD === 'string' && process.env.EUREKA_SWARM_CWD.trim()) ||
     (typeof payload?.cwd === 'string' && payload.cwd.trim()) ||
     (Array.isArray(payload?.workspace_roots) && typeof payload.workspace_roots[0] === 'string' && payload.workspace_roots[0].trim()) ||
     (Array.isArray(payload?.workspacePaths) && typeof payload.workspacePaths[0] === 'string' && payload.workspacePaths[0].trim()) ||
-    process.env.EUREKA_SWARM_CWD ||
     process.cwd();
 
   const sessionId = String(

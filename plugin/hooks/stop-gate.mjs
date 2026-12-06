@@ -39,6 +39,7 @@ import {
   pluginRoot,
   pluginSlug,
   readProjectConfig,
+  readWorktreeLink,
   resolveCanonicalProjectRoot,
   resolveDeepestRealPath,
   safeOwnGet,
@@ -828,13 +829,26 @@ function evaluatePortableStopContract(payload, options, slug) {
 
   const hasExplicitCwd =
     (typeof options.cwd === 'string' && options.cwd.trim().length > 0) ||
+    Boolean(process.env.EUREKA_SWARM_CWD) ||
     (typeof payload?.cwd === 'string' && payload.cwd.trim().length > 0) ||
-    (Array.isArray(payload?.workspace_roots) && payload.workspace_roots.length > 0) ||
-    Boolean(process.env.EUREKA_SWARM_CWD);
+    (Array.isArray(payload?.workspace_roots) && payload.workspace_roots.length > 0);
   const resolvedCwd = path.resolve(options.cwd || norm.cwd || process.cwd());
 
-  const boardCtx = readPortableBoardContext(resolvedCwd, slug, candidateRole, norm.sessionId);
-  const workerRole = candidateRole || boardCtx.matchedRole;
+  let worktreeWorker = null;
+  try {
+    const wt = readWorktreeLink(resolvedCwd, slug);
+    if (wt.isWorktree && wt.worker) worktreeWorker = wt.worker;
+  } catch {
+    /* ignore */
+  }
+
+  // Priority: `EUREKA_SWARM_ROLE` -> bound `worktreeInfo.worker` -> `agent_type` -> board `roster.json`
+  const prioritizedCandidate = envRoleInfo.active
+    ? envRoleInfo.role
+    : worktreeWorker || (agentRoleInfo && agentRoleInfo.matchedPlugin ? agentRoleInfo.role : null);
+
+  const boardCtx = readPortableBoardContext(resolvedCwd, slug, prioritizedCandidate, norm.sessionId);
+  const workerRole = prioritizedCandidate || boardCtx.matchedRole;
   if (!workerRole) {
     return null; // Fall back to Priority 3 (Antigravity transcriptPath)
   }
@@ -938,14 +952,21 @@ function evaluatePortableStopContract(payload, options, slug) {
 export function evaluateStopContract(payload, options = {}) {
   const slug = pluginSlug();
 
-  // Check Priority 1 (`EUREKA_SWARM_ROLE` / `options.explicitRole`) & Priority 2 (`agent_type` / board `roster.json`)
-  const isNativeAntigravityPayload =
+  // Never let untrusted stdin `agent_type` bypass or override a genuine Antigravity `transcriptPath` payload (`C7`)
+  const hasRealTranscriptPayload =
     !options.explicitRole &&
     !process.env.EUREKA_SWARM_ROLE &&
-    !payload?.agent_type &&
-    !payload?.agent &&
-    !payload?.subagent_type &&
-    (payload?.terminationReason !== undefined || payload?.transcriptPath !== undefined);
+    typeof payload?.transcriptPath === 'string' &&
+    fs.existsSync(payload.transcriptPath);
+
+  const isNativeAntigravityPayload =
+    hasRealTranscriptPayload ||
+    (!options.explicitRole &&
+      !process.env.EUREKA_SWARM_ROLE &&
+      !payload?.agent_type &&
+      !payload?.agent &&
+      !payload?.subagent_type &&
+      (payload?.terminationReason !== undefined || payload?.transcriptPath !== undefined));
 
   if (!isNativeAntigravityPayload) {
     const portableRes = evaluatePortableStopContract(payload || {}, options, slug);
