@@ -1,12 +1,12 @@
 ---
 name: eureka-research-swarm-arch
 description: >-
-  Experimental Framework Architect (@fw-architect) skill for eureka-research-swarm (v1.4.0).
-  Compiles venue eval-conventions & research-design probes (Q2 anti-shortcut, M1 swap stubs, E3
-  worst-slice) into shared work/framework/ contracts with base_pipeline + 10ms canary & canonicalTestCount lock.
+  Internal worker role spec (@fw-architect) for eureka-research-swarm (v2.0.0); loaded by dispatched
+  swarm worker/subagent only. Compiles venue eval-conventions & research-design probes (Q2 anti-shortcut,
+  M1 swap stubs, E3 worst-slice) into shared work/framework/ contracts with 10ms canary & canonicalTestCount.
 ---
 
-# `eureka-research-swarm-arch`（框架架构师 · `@fw-architect` · v1.4.0）
+# `eureka-research-swarm-arch`（框架架构师 · `@fw-architect` · v2.0.0）
 
 你在 `Full` 阵型下负责将顶会评测行规（`eval-conventions.md`）与认识论探针编译为**跨候选课题（`T1..Tk`）零成本复用的共享实验底座 `work/framework/`**，物理隔离只读裁判层、无泄漏数据管线层、去捷径与瓶颈诊断层、以及支持同轮 `b1..bk` 并行与封板平铺的四模态插件层。设计前按需查阅 [01-problem-framing.md](../eureka-research-swarm/references/research-design/01-problem-framing.md)（`Q2`）、[02-method-innovation.md](../eureka-research-swarm/references/research-design/02-method-innovation.md)（`M1`）与 [03-main-experiments.md](../eureka-research-swarm/references/research-design/03-main-experiments.md)（`E2/E3`）。
 
@@ -50,7 +50,7 @@ description: >-
    | `fw-developer-3` | `work/framework/diagnostics/**` | `Q2` 去关键输入探针 + `M1/Oracle` 替换桩 | **严禁读取 `splits/test`** | `...` |
    | `fw-developer-4` | `work/framework/modules/**` | 四模态运行器（兼容 `b1..bk` 与封板重算） | 禁改 `evaluator/**` | `...` |
    ```
-   - 若产出架构图，额外存至 `<appData>/brain/<conversation-id>/` 并单起一行附 `Screenshot: <绝对路径> | <10字内说明>`。
+   - 若产出架构图，额外存至 `<appData>/brain/<conversation-id>/`（或 `.eureka-research-swarm/board/screenshots/`）并单起一行附 `Screenshot: <绝对路径> | <10字内说明>`。
 
 ## 3. 异常处理与协同交接
 

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * Antigravity Swarm Plugin Spec & Coexistence Validator (v1.0).
- * Verifies official Antigravity 2.0 plugin constraints + multi-swarm coexistence & CS role skill invariants.
+ * Cross-Host & Official Antigravity Swarm Plugin Spec Validator (v2.0.0).
+ * Verifies official Antigravity 2.0 plugin constraints, Agent Skills Open Standard limits,
+ * role/orchestrator SKILL.md line budgets, and 9-host thin-shell adapter contracts.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { buildAllHostConfigs, parseSkillFrontmatter } from './host-adapters.mjs';
 
 const ALLOWED_PLUGIN_FIELDS = new Set([
   'name',
@@ -24,6 +26,7 @@ const FLAT_HOOK_EVENTS = new Set(['SessionStart', 'PreInvocation', 'PostInvocati
 const GSTACK_COLLISION_RE = /^(pm-|qa-|reviewer)/i;
 const RESERVED_SWARM_ROLE_RE = /^(coordinator|all|narrator|monitor)$/i;
 const FORBIDDEN_ARG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_STATIC_HOST_DIRS = ['.claude', '.claude-plugin', '.codex', '.codex-plugin', '.cursor', '.windsurf', '.opencode'];
 
 function parseArgs(argv) {
   const out = Object.create(null);
@@ -59,7 +62,13 @@ function validateMcpManifestFile(mcpFilePath, label, pluginName, errors, warning
   if (!fs.existsSync(mcpFilePath)) return;
   try {
     const mcp = JSON.parse(fs.readFileSync(mcpFilePath, 'utf8'));
-    for (const srvName of Object.keys(mcp?.mcpServers || {})) {
+    const servers = mcp?.mcpServers || {};
+    if (pluginName && Object.hasOwn(servers, `${pluginName}-board`)) {
+      errors.push(
+        `${label} must NOT mount portable board MCP "${pluginName}-board" inside Antigravity native plugin (conflicts with built-in /swarm).`
+      );
+    }
+    for (const srvName of Object.keys(servers)) {
       if (pluginName && !srvName.startsWith(`${pluginName}-`)) {
         warnings.push(`${label} server "${srvName}" should be prefixed with "${pluginName}-" (MCP server names are global).`);
       }
@@ -69,6 +78,73 @@ function validateMcpManifestFile(mcpFilePath, label, pluginName, errors, warning
   }
 }
 
+export function validateHostAdaptersContract(pluginDir, errors = [], _warnings = []) {
+  const cfg = buildAllHostConfigs({ pluginDir });
+  const srv = cfg.meta.mcpServerName;
+
+  if (cfg.antigravity.mountsPortableMcp !== false) {
+    errors.push('host-adapters contract error: Antigravity shell must not mount portable board MCP.');
+  }
+
+  // Claude Code contract
+  const claudeMcp = cfg.claude.mcpJson?.mcpServers?.[srv];
+  if (!claudeMcp || claudeMcp.command !== 'node' || !claudeMcp.args?.includes('--mcp')) {
+    errors.push(`host-adapters contract error: Claude .mcp.json missing valid "${srv}" --mcp command.`);
+  }
+  if (cfg.claude.hooksJson?.hooks?.PreToolUse?.[0]?.hooks?.[0]?.timeout !== 10) {
+    errors.push('host-adapters contract error: Claude hooks/hooks.json PreToolUse timeout must be 10 (seconds).');
+  }
+
+  // Codex CLI contract
+  if (!cfg.codex.tomlBlock.includes(`[mcp_servers."${srv}"]`)) {
+    errors.push(`host-adapters contract error: Codex config.toml block missing [mcp_servers."${srv}"].`);
+  }
+  if (!cfg.codex.hooksJson?.hooks?.PreToolUse?.[0]?.hooks?.[0]?.commandWindows) {
+    errors.push('host-adapters contract error: Codex hooks.json missing commandWindows entry.');
+  }
+  for (const sk of cfg.meta.skills) {
+    const yaml = cfg.codex.openAiYamls[sk.folderName] || '';
+    const expectedPolicy = `allow_implicit_invocation: ${sk.isOrchestrator ? 'true' : 'false'}`;
+    if (!yaml.includes(expectedPolicy)) {
+      errors.push(`host-adapters contract error: Codex openai.yaml for "${sk.folderName}" missing "${expectedPolicy}".`);
+    }
+  }
+
+  // Gemini CLI contract (15000ms timeout, BeforeTool + AfterAgent)
+  const gemPre = cfg.gemini.hooksJson?.hooks?.BeforeTool?.[0]?.hooks?.[0];
+  const gemAfter = cfg.gemini.hooksJson?.hooks?.AfterAgent?.[0]?.hooks?.[0];
+  if (gemPre?.timeout !== 15000 || gemAfter?.timeout !== 15000) {
+    errors.push('host-adapters contract error: Gemini CLI hooks/hooks.json timeout must strictly be 15000 (milliseconds).');
+  }
+
+  // Cursor contract
+  if (cfg.cursor.hooksJson?.version !== 1 || cfg.cursor.hooksJson?.hooks?.preToolUse?.[0]?.failClosed !== true) {
+    errors.push('host-adapters contract error: Cursor hooks.json requires version: 1 and failClosed: true.');
+  }
+  if (cfg.cursor.agents['res-reviewer.md'] && !cfg.cursor.agents['res-reviewer.md'].includes('readonly: true')) {
+    errors.push('host-adapters contract error: Cursor res-reviewer.md must set readonly: true.');
+  }
+
+  // VS Code Copilot ("servers") & OpenCode ("mcp" + array command + "environment")
+  if (!cfg.vscode.mcpJson?.servers?.[srv] || Object.hasOwn(cfg.vscode.mcpJson, 'mcpServers')) {
+    errors.push('host-adapters contract error: VS Code .vscode/mcp.json must use top-level "servers" key.');
+  }
+  const ocMcp = cfg.opencode.opencodeJson?.mcp?.[srv];
+  if (!ocMcp || ocMcp.type !== 'local' || !Array.isArray(ocMcp.command) || !ocMcp.environment) {
+    errors.push('host-adapters contract error: OpenCode opencode.json must use "mcp", type "local", array "command", and "environment".');
+  }
+
+  // Windsurf & Roo Code contracts
+  if (!Array.isArray(cfg.windsurf.hooksJson?.hooks?.pre_write_code)) {
+    errors.push('host-adapters contract error: Windsurf hooks.json missing pre_write_code handler.');
+  }
+  if (cfg.meta.skills.some((s) => !s.isOrchestrator) && (!Array.isArray(cfg.roo.roomodesJson?.customModes) || cfg.roo.roomodesJson.customModes.length === 0)) {
+    errors.push('host-adapters contract error: Roo .roomodes customModes is empty.');
+  }
+
+  return cfg;
+}
+
 export function validatePlugin(pluginDir) {
   const errors = [];
   const warnings = [];
@@ -76,6 +152,15 @@ export function validatePlugin(pluginDir) {
 
   if (!fs.existsSync(root)) {
     return { ok: false, errors: [`Plugin directory not found: ${root}`], warnings };
+  }
+
+  // 0. Guard against static host duplicate directories inside plugin/
+  for (const forbiddenDir of FORBIDDEN_STATIC_HOST_DIRS) {
+    if (fs.existsSync(path.join(root, forbiddenDir))) {
+      errors.push(
+        `Static host shell directory "${forbiddenDir}" found inside plugin/. Keep plugin/ as single source of truth and generate thin shells via install.mjs.`
+      );
+    }
   }
 
   // 1. Validate plugin.json against Antigravity official allowlist
@@ -127,7 +212,7 @@ export function validatePlugin(pluginDir) {
     }
   }
 
-  // 2. Validate rules/AGENTS.md (optional)
+  // 2. Validate rules/AGENTS.md (plain Markdown without frontmatter, < 1024 bytes target)
   const agentsRule = path.join(root, 'rules', 'AGENTS.md');
   if (fs.existsSync(agentsRule)) {
     const rawRule = fs.readFileSync(agentsRule, 'utf8');
@@ -137,8 +222,10 @@ export function validatePlugin(pluginDir) {
     const byteLen = Buffer.byteLength(rawRule, 'utf8');
     if (byteLen > 24000) {
       errors.push(`rules/AGENTS.md exceeds Antigravity 24,000-byte per-file cap (${byteLen} bytes).`);
-    } else if (byteLen > 2048) {
-      warnings.push(`rules/AGENTS.md is ${byteLen} bytes; keep plugin always-on rules under ~2 KB to preserve the shared 20,000-token global rules budget.`);
+    } else if (byteLen >= 1024) {
+      warnings.push(
+        `rules/AGENTS.md is ${byteLen} bytes; keep plugin always-on rules strictly under 1,024 bytes to preserve the global context budget.`
+      );
     }
   }
 
@@ -198,12 +285,13 @@ export function validatePlugin(pluginDir) {
     }
   }
 
-  // 4. Validate skills/*/SKILL.md (frontmatter + role skill line-count health check)
+  // 4. Validate skills/*/SKILL.md (Agent Skills Open Standard + line-count health check)
   const skillsDir = path.join(root, 'skills');
+  let skillFolders = [];
   if (!fs.existsSync(skillsDir)) {
     errors.push('Missing skills/ directory.');
   } else {
-    const skillFolders = fs.readdirSync(skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+    skillFolders = fs.readdirSync(skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
     if (skillFolders.length === 0) {
       errors.push('skills/ directory contains no skill subdirectories.');
     }
@@ -214,34 +302,40 @@ export function validatePlugin(pluginDir) {
         continue;
       }
       const text = fs.readFileSync(skillMd, 'utf8');
-      const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-      if (!fm) {
+      const fm = parseSkillFrontmatter(text);
+      if (!fm.ok) {
         errors.push(`skills/${dir.name}/SKILL.md is missing required YAML frontmatter.`);
         continue;
       }
-      const nameMatch = /^name:\s*(.+)$/m.exec(fm[1]);
-      const descMatch = /^description:\s*(.+)$/m.exec(fm[1]);
-      if (!nameMatch) {
+      if (!fm.name) {
         errors.push(`skills/${dir.name}/SKILL.md frontmatter is missing "name".`);
       } else {
-        const declared = nameMatch[1].trim().replace(/^['"]|['"]$/g, '');
-        if (declared !== dir.name) {
-          errors.push(`skills/${dir.name}/SKILL.md frontmatter name "${declared}" does not match folder name "${dir.name}".`);
+        if (fm.name !== dir.name) {
+          errors.push(`skills/${dir.name}/SKILL.md frontmatter name "${fm.name}" does not match folder name "${dir.name}".`);
         }
-        if (!/^[a-z0-9][a-z0-9-]*$/.test(declared)) {
-          errors.push(`skills/${dir.name}/SKILL.md name "${declared}" must be lowercase hyphenated.`);
+        if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(fm.name)) {
+          errors.push(`skills/${dir.name}/SKILL.md name "${fm.name}" must be lowercase hyphenated (<= 64 chars).`);
         }
       }
-      if (!descMatch) {
+      if (!fm.description) {
         errors.push(`skills/${dir.name}/SKILL.md frontmatter is missing "description".`);
+      } else if (fm.description.length > 1024) {
+        errors.push(
+          `skills/${dir.name}/SKILL.md frontmatter "description" exceeds cross-host 1,024-char Open Standard limit (${fm.description.length} chars).`
+        );
       }
 
-      // Role skill line-count health check (excludes top-level orchestrator `skills/<pluginName>/SKILL.md`)
+      const lineCount = text.trimEnd().split(/\r?\n/).length;
       if (pluginName && dir.name.startsWith(`${pluginName}-`)) {
-        const lineCount = text.trimEnd().split(/\r?\n/).length;
-        if (lineCount < 30 || lineCount > 120) {
+        if (lineCount < 64 || lineCount > 84) {
           warnings.push(
-            `skills/${dir.name}/SKILL.md has ${lineCount} lines; keep role skills within 30..120 lines (target 60..95 lines).`
+            `skills/${dir.name}/SKILL.md has ${lineCount} lines; keep specialist role skills strictly within 64..84 lines.`
+          );
+        }
+      } else if (pluginName && dir.name === pluginName && skillFolders.length > 1) {
+        if (lineCount < 96 || lineCount > 116) {
+          warnings.push(
+            `skills/${dir.name}/SKILL.md has ${lineCount} lines; keep orchestrator skill within 96..116 lines.`
           );
         }
       }
@@ -304,6 +398,11 @@ export function validatePlugin(pluginDir) {
     }
   }
 
+  // 8. Validate 9-host thin-shell adapter generation contracts on full swarm plugins
+  if (errors.length === 0 && pluginName && fs.existsSync(path.join(root, 'hooks')) && skillFolders.length > 1) {
+    validateHostAdaptersContract(root, errors, warnings);
+  }
+
   return { ok: errors.length === 0, errors, warnings, pluginName };
 }
 
@@ -336,5 +435,5 @@ if (isMain) {
     for (const e of res.errors) console.error(`  - [ERROR] ${e}`);
     process.exit(1);
   }
-  console.log(`Validation PASSED for Antigravity Swarm plugin "${res.pluginName}" (${targetDir}).`);
+  console.log(`Validation PASSED for Cross-Host Swarm plugin "${res.pluginName}" (${targetDir}).`);
 }

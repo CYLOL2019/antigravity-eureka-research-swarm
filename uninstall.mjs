@@ -1,0 +1,290 @@
+#!/usr/bin/env node
+/**
+ * Lossless Receipt-Driven Uninstaller for Eureka Research Swarm (v2.0.0).
+ *
+ * Reads `<home>/.<slug>/install-receipt.json` to surgically strip ONLY Eureka's managed keys,
+ * sections, hooks, custom modes, and shell directories while preserving 100% of user settings
+ * (both pre-install and post-install edits).
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { normalizeTargetList, parseCliArgs } from './install.mjs';
+import {
+  readPluginMetadata,
+  removePathForce,
+  sanitizePlainObject,
+  stripCodexConfigToml,
+  stripHooksJson,
+  stripRoomodesJson,
+} from './scripts/host-adapters.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname);
+const PLUGIN_SRC = path.join(REPO_ROOT, 'plugin');
+
+function pruneEmptyLeafParent(filePath, stopDir) {
+  let cur = path.dirname(path.resolve(filePath));
+  const resolvedStop = stopDir ? path.resolve(stopDir) : '';
+  for (let depth = 0; depth < 4; depth++) {
+    if (!cur || cur === path.dirname(cur)) break;
+    if (resolvedStop && (cur === resolvedStop || !cur.startsWith(resolvedStop))) break;
+    try {
+      const entries = fs.readdirSync(cur);
+      if (entries.length === 0) {
+        fs.rmdirSync(cur);
+        cur = path.dirname(cur);
+      } else {
+        break;
+      }
+    } catch {
+      break;
+    }
+  }
+}
+
+function unmergeSingleConfig(entry, slug, dryRun) {
+  const filePath = path.resolve(entry.path);
+  const backupPath = entry.backupPath ? path.resolve(entry.backupPath) : `${filePath}.eureka.bak`;
+  if (!fs.existsSync(filePath)) {
+    if (!dryRun && fs.existsSync(backupPath)) removePathForce(backupPath);
+    return { path: filePath, action: 'already-absent' };
+  }
+
+  let action = 'updated';
+  if (entry.format === 'json-keys') {
+    const rawObj = sanitizePlainObject(JSON.parse(fs.readFileSync(filePath, 'utf8')));
+    const preTopSet = new Set(Array.isArray(entry.preExistingTopKeys) ? entry.preExistingTopKeys : []);
+    for (const kp of entry.keyPaths || []) {
+      if (!Array.isArray(kp) || kp.length !== 2) continue;
+      const [topKey, subKey] = kp;
+      if (rawObj[topKey] && typeof rawObj[topKey] === 'object' && !Array.isArray(rawObj[topKey])) {
+        const nextSub = { ...rawObj[topKey] };
+        delete nextSub[subKey];
+        if (Object.keys(nextSub).length === 0 && !preTopSet.has(topKey)) {
+          delete rawObj[topKey];
+        } else {
+          rawObj[topKey] = nextSub;
+        }
+      }
+    }
+    const remainingUserKeys = Object.keys(rawObj).filter((k) => k !== '$schema');
+    if (!entry.existedBefore && remainingUserKeys.length === 0) {
+      if (!dryRun) removePathForce(filePath);
+      action = 'deleted-empty';
+    } else if (!dryRun) {
+      fs.writeFileSync(filePath, JSON.stringify(rawObj, null, 2) + '\n', 'utf8');
+    }
+  } else if (entry.format === 'toml') {
+    const prevText = fs.readFileSync(filePath, 'utf8');
+    const stripped = stripCodexConfigToml(prevText, slug);
+    if (!entry.existedBefore && !stripped.trim()) {
+      if (!dryRun) removePathForce(filePath);
+      action = 'deleted-empty';
+    } else if (!dryRun) {
+      fs.writeFileSync(filePath, stripped, 'utf8');
+    }
+  } else if (entry.format === 'hooks-json') {
+    const rawObj = sanitizePlainObject(JSON.parse(fs.readFileSync(filePath, 'utf8')));
+    const stripped = stripHooksJson(rawObj, {
+      slug,
+      commands: Array.isArray(entry.hookCommands) ? entry.hookCommands : [],
+    });
+    const hasRemainingHooks = stripped.hooks && Object.keys(stripped.hooks).length > 0;
+    const otherKeys = Object.keys(stripped).filter((k) => k !== 'hooks' && k !== 'version');
+    if (!entry.existedBefore && !hasRemainingHooks && otherKeys.length === 0) {
+      if (!dryRun) removePathForce(filePath);
+      action = 'deleted-empty';
+    } else if (!dryRun) {
+      fs.writeFileSync(filePath, JSON.stringify(stripped, null, 2) + '\n', 'utf8');
+    }
+  } else if (entry.format === 'roomodes') {
+    const rawObj = sanitizePlainObject(JSON.parse(fs.readFileSync(filePath, 'utf8')));
+    const stripped = stripRoomodesJson(rawObj, {
+      modeSlugs: Array.isArray(entry.modeSlugs) ? entry.modeSlugs : [],
+      slug,
+    });
+    const otherKeys = Object.keys(stripped).filter((k) => k !== 'customModes');
+    if (!entry.existedBefore && stripped.customModes.length === 0 && otherKeys.length === 0) {
+      if (!dryRun) removePathForce(filePath);
+      action = 'deleted-empty';
+    } else if (!dryRun) {
+      fs.writeFileSync(filePath, JSON.stringify(stripped, null, 2) + '\n', 'utf8');
+    }
+  }
+
+  if (!dryRun && fs.existsSync(backupPath)) {
+    removePathForce(backupPath);
+  }
+  return { path: filePath, action };
+}
+
+export function uninstallEurekaSwarm({
+  pluginDir = PLUGIN_SRC,
+  homeDir,
+  workspaceDir = '',
+  targets: rawTargets,
+  dryRun = false,
+} = {}) {
+  const resolvedHome = path.resolve(homeDir || os.homedir());
+  const resolvedWorkspace = workspaceDir ? path.resolve(workspaceDir) : '';
+  const hasWorkspace = Boolean(resolvedWorkspace);
+  const meta = readPluginMetadata(pluginDir);
+  const targetFilter = normalizeTargetList(rawTargets, { hasWorkspace });
+  const targetSet = targetFilter ? new Set(targetFilter) : null;
+
+  const hubRoot = path.join(resolvedHome, `.${meta.slug}`);
+  const receiptPath = path.join(hubRoot, 'install-receipt.json');
+
+  const removedPaths = [];
+  const unmergedConfigs = [];
+
+  const matchesSelection = (item) => {
+    if (hasWorkspace) {
+      if (item.scope !== 'workspace') return false;
+      if (path.resolve(item.workspace || '') !== resolvedWorkspace) return false;
+    } else if (item.scope !== 'global') {
+      return false;
+    }
+    if (targetSet && !targetSet.has(item.target)) return false;
+    return true;
+  };
+
+  if (fs.existsSync(receiptPath)) {
+    const rawReceipt = sanitizePlainObject(JSON.parse(fs.readFileSync(receiptPath, 'utf8')));
+    const allOwned = Array.isArray(rawReceipt.ownedPaths) ? rawReceipt.ownedPaths : [];
+    const allMerged = Array.isArray(rawReceipt.mergedConfigs) ? rawReceipt.mergedConfigs : [];
+
+    const matchedMerged = [];
+    const remainingMerged = [];
+    for (const m of allMerged) {
+      if (matchesSelection(m)) matchedMerged.push(m);
+      else remainingMerged.push(m);
+    }
+
+    // Deduplicate file unmerges by resolved path while combining keyPaths/hookCommands/modeSlugs if needed
+    for (const m of matchedMerged) {
+      const stillReferenced = remainingMerged.some((r) => path.resolve(r.path) === path.resolve(m.path));
+      if (!stillReferenced) {
+        unmergedConfigs.push(unmergeSingleConfig(m, meta.slug, dryRun));
+      }
+    }
+
+    const matchedOwned = [];
+    const remainingOwned = [];
+    for (const o of allOwned) {
+      if (matchesSelection(o)) matchedOwned.push(o);
+      else remainingOwned.push(o);
+    }
+
+    const remainingPathSet = new Set(remainingOwned.map((o) => path.resolve(o.path)));
+    for (const o of matchedOwned) {
+      const absPath = path.resolve(o.path);
+      if (remainingPathSet.has(absPath)) continue;
+      if (fs.existsSync(absPath) || (() => { try { fs.lstatSync(absPath); return true; } catch { return false; } })()) {
+        if (!dryRun) {
+          removePathForce(absPath);
+          pruneEmptyLeafParent(absPath, hasWorkspace ? resolvedWorkspace : resolvedHome);
+        }
+        removedPaths.push(absPath);
+      }
+    }
+
+    // Update or remove receipt & central runtime hub when nothing remains
+    if (remainingOwned.length === 0 && remainingMerged.length === 0) {
+      if (!dryRun) {
+        removePathForce(path.join(hubRoot, 'runtime'));
+        removePathForce(path.join(hubRoot, 'hosts'));
+        removePathForce(receiptPath);
+        try {
+          if (fs.existsSync(hubRoot) && fs.readdirSync(hubRoot).length === 0) {
+            fs.rmdirSync(hubRoot);
+          }
+        } catch {
+          /* keep hubRoot if runtime state files exist */
+        }
+      }
+      removedPaths.push(path.join(hubRoot, 'runtime'));
+    } else if (!dryRun) {
+      const nextReceipt = {
+        schemaVersion: 1,
+        slug: meta.slug,
+        version: meta.version,
+        updatedAt: new Date().toISOString(),
+        ownedPaths: remainingOwned,
+        mergedConfigs: remainingMerged,
+      };
+      fs.writeFileSync(receiptPath, JSON.stringify(nextReceipt, null, 2) + '\n', 'utf8');
+    }
+  } else {
+    // Legacy v1.4.0 fallback when no install-receipt.json exists yet
+    const legacyDest = hasWorkspace
+      ? path.join(resolvedWorkspace, '.agents', 'plugins', meta.slug)
+      : path.join(resolvedHome, '.gemini', 'config', 'plugins', meta.slug);
+    if ((!targetSet || targetSet.has('antigravity')) && fs.existsSync(legacyDest)) {
+      if (!dryRun) removePathForce(legacyDest);
+      removedPaths.push(legacyDest);
+    }
+  }
+
+  return {
+    ok: true,
+    dryRun,
+    slug: meta.slug,
+    scope: hasWorkspace ? 'workspace' : 'global',
+    homeDir: resolvedHome,
+    workspaceDir: resolvedWorkspace || null,
+    removedPaths,
+    unmergedConfigs,
+  };
+}
+
+function printHelp() {
+  console.log(`Eureka Research Swarm Lossless Uninstaller (v2.0.0)
+
+Usage:
+  node uninstall.mjs [options]
+
+Options:
+  --target <all|csv>      Uninstall only specified target hosts
+  --workspace <dir>       Uninstall workspace-scoped configs from <dir>
+  --home <dir>            Override $HOME directory (for isolated testing/sandboxes)
+  --dry-run               Preview removals without mutating disk
+  --json                  Emit structured JSON output
+  --help, -h              Show this help message`);
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+if (isMain) {
+  const args = parseCliArgs(process.argv.slice(2));
+  if (args.help) {
+    printHelp();
+    process.exit(0);
+  }
+  try {
+    const res = uninstallEurekaSwarm({
+      homeDir: typeof args.home === 'string' ? args.home : undefined,
+      workspaceDir: typeof args.workspace === 'string' ? args.workspace : '',
+      targets: args.target,
+      dryRun: Boolean(args['dry-run']),
+    });
+    if (args.json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      const modeTag = res.dryRun ? '[DRY-RUN] ' : '';
+      if (res.removedPaths.length === 0 && res.unmergedConfigs.length === 0) {
+        console.log(`${modeTag}Nothing to remove for '${res.slug}' (${res.scope}).`);
+      } else {
+        console.log(
+          `${modeTag}Removed '${res.slug}' (${res.scope}): ${res.removedPaths.length} path(s) deleted, ${res.unmergedConfigs.length} config(s) cleanly unmerged.`
+        );
+      }
+    }
+  } catch (err) {
+    if (args.json) {
+      console.log(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }, null, 2));
+    } else {
+      console.error(`ERROR: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    process.exit(1);
+  }
+}

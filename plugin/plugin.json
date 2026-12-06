@@ -1,8 +1,8 @@
 {
   "name": "eureka-research-swarm",
   "displayName": "Eureka Research Swarm",
-  "version": "1.4.0",
-  "description": "Autonomous zero-trust multi-agent /swarm plugin for full-spectrum Computer Science research on Google Antigravity 2.0 (v1.4.0), uniting Phase 0 literature & brainstorm kickoff gates (living-hypothesis anti-lock-in), evidence-backed worker whistleblowing, Coordinator 4-question objective self-reflection & verified early dead-end stop, built-in research-design epistemology, adaptive k=auto(1..3) multi-branch evolution, round-end clean pruning, and focused paper-kit deliverables.",
+  "version": "2.0.0",
+  "description": "Autonomous zero-trust multi-agent CS research swarm (v2.0.0) across Google Antigravity 2.0 native /swarm, Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code Copilot, Windsurf, OpenCode, and Roo Code—uniting Phase 0 kickoff gates, living-route whistleblowing, 4-question self-reflection, cross-CLI mixed squads, and clean-room paper-kit deliverables.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "cxbrucewayen",
