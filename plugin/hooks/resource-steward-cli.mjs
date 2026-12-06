@@ -26,6 +26,7 @@ import {
   atomicWriteJson,
   freezeSessionsDir,
   hasWindowsAdsStream,
+  isDirectExecution,
   isPlainObject,
   locksDir,
   normalizePosix,
@@ -2991,7 +2992,7 @@ function parseCliArgs(argv) {
   return { positionals, flags: parseSafeFlags(flagTokens), tailCommand };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+const isMain = isDirectExecution(import.meta.filename);
 if (isMain) {
   const { positionals, flags, tailCommand } = parseCliArgs(process.argv.slice(2));
   const [cmd] = positionals;

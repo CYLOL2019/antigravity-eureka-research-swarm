@@ -27,6 +27,7 @@ import {
   atomicWriteJson,
   baseShardRole,
   checkSwarmOwnership,
+  isDirectExecution,
   isPlainObject,
   parseSafeFlags,
   pluginRoot,
@@ -2684,7 +2685,7 @@ function parseSwarmCliArgs(argv) {
   return { positionals, flags: parseSafeFlags(flagTokens) };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+const isMain = isDirectExecution(import.meta.filename);
 if (isMain) {
   const { positionals, flags } = parseSwarmCliArgs(process.argv.slice(2));
   const sub = positionals[0] ? positionals[0].toLowerCase() : '';

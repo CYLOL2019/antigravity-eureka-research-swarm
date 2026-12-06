@@ -17,6 +17,7 @@ import {
   FORBIDDEN_OBJECT_KEYS,
   atomicWriteJson,
   hasWindowsAdsStream,
+  isDirectExecution,
   isPlainObject,
   ownershipFilePath,
   parseSafeFlags,
@@ -618,7 +619,7 @@ function parseForgeCliArgs(argv) {
   return { positionals, flags: parseSafeFlags(flagTokens) };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+const isMain = isDirectExecution(import.meta.filename);
 if (isMain) {
   const { positionals, flags } = parseForgeCliArgs(process.argv.slice(2));
   const [cmd] = positionals;

@@ -1133,7 +1133,18 @@ Options:
   --help, -h              Show this help message`);
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+const isMain =
+  process.argv[1] &&
+  (() => {
+    const a = path.resolve(process.argv[1]);
+    const b = path.resolve(import.meta.filename);
+    if (a === b) return true;
+    try {
+      return fs.realpathSync(a) === fs.realpathSync(b);
+    } catch {
+      return false;
+    }
+  })();
 if (isMain) {
   const args = parseCliArgs(process.argv.slice(2));
   if (args.help) {

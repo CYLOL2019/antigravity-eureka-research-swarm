@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { installEurekaSwarm, runEurekaDoctor } from '../install.mjs';
 import {
   SUPPORTED_HOSTS,
@@ -138,7 +139,7 @@ test('T124. [v2.0 Auto-Scan Installer] Default install auto-detects sandbox host
   }
 });
 
-test('T125. [v2.0 Side-by-Side Invariant] Every installed host shell preserves skills/ & hooks/ side-by-side so ../../hooks/ resolves 100%', () => {
+test('T125. [v2.0 Side-by-Side Invariant] Every installed host shell preserves skills/ & hooks/ side-by-side so ../../hooks/ resolves 100%', async () => {
   const tmpHome = makeTmpDir('eureka-t125-home-');
   const tmpWs = makeTmpDir('eureka-t125-ws-');
   try {
@@ -177,6 +178,37 @@ test('T125. [v2.0 Side-by-Side Invariant] Every installed host shell preserves s
         true,
         `../../hooks/research-ledger-cli.mjs failed from ${leadSkillMd}`
       );
+    }
+
+    // Real cross-lane execution across Claude shell (.claude-plugin/plugin.json) & junctioned .agents/hooks/
+    const claudeSwarmCli = path.join(tmpHome, `.${SLUG}`, 'hosts', 'claude', 'hooks', 'swarm-mcp-server.mjs');
+    const claudeStatus = runNodeScript(claudeSwarmCli, ['status', '--cwd', tmpWs], { cwd: tmpWs });
+    assert.equal(claudeStatus.status, 0, claudeStatus.stderr || claudeStatus.stdout);
+    assert.equal(JSON.parse(claudeStatus.stdout).open_board, `[Eureka Swarm Board] .${SLUG}/board/messages.jsonl`);
+
+    const agentsLedgerCli = path.join(tmpWs, '.agents', 'hooks', 'research-ledger-cli.mjs');
+    const wsInit = runNodeScript(
+      agentsLedgerCli,
+      ['project-init', '--cwd', tmpWs, '--mode', 'greenfield', '--domain', 'ai-ml', '--preset', 'lite', '--topic', 'T1', '--title', 'T125', '--auto-approve-kickoff', '--json'],
+      { cwd: tmpWs }
+    );
+    assert.equal(wsInit.status, 0, wsInit.stderr || wsInit.stdout);
+    assert.equal(JSON.parse(wsInit.stdout).ok, true);
+
+    // Real dynamic import & execution of generated OpenCode eureka-guard.js plugin
+    const guardUrl = pathToFileURL(path.join(tmpWs, '.opencode', 'plugins', 'eureka-guard.js')).href;
+    const guardMod = await import(guardUrl);
+    const prevRole = process.env.EUREKA_SWARM_ROLE;
+    process.env.EUREKA_SWARM_ROLE = 'res-reviewer';
+    try {
+      const guardInstance = await guardMod.default({ directory: tmpWs });
+      await assert.rejects(
+        () => guardInstance['tool.execute.before']({ tool: 'write' }, { args: { filePath: path.join(tmpWs, 'work', 'deliverables', 'bad.md') } }),
+        /Zero-Trust Verifier Guard/
+      );
+    } finally {
+      if (prevRole === undefined) delete process.env.EUREKA_SWARM_ROLE;
+      else process.env.EUREKA_SWARM_ROLE = prevRole;
     }
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });

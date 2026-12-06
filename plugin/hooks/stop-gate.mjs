@@ -31,6 +31,7 @@ import {
   FORBIDDEN_OBJECT_KEYS,
   baseShardRole,
   detectSwarmWorkerRole,
+  isDirectExecution,
   isPlainObject,
   isReproducerRole,
   isVerifierRole,
@@ -1213,7 +1214,7 @@ export function evaluateStopContract(payload, options = {}) {
   };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+const isMain = isDirectExecution(import.meta.filename);
 if (isMain) {
   let raw = '';
   const argv = process.argv.slice(2);

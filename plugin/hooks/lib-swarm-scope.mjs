@@ -21,6 +21,18 @@ export function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+export function isDirectExecution(metaFilename) {
+  if (!process.argv[1] || !metaFilename) return false;
+  const argvAbs = path.resolve(process.argv[1]);
+  const metaAbs = path.resolve(metaFilename);
+  if (argvAbs === metaAbs) return true;
+  try {
+    return fs.realpathSync(argvAbs) === fs.realpathSync(metaAbs);
+  } catch {
+    return false;
+  }
+}
+
 export function safeOwnGet(obj, key) {
   if (!isPlainObject(obj) || typeof key !== 'string' || FORBIDDEN_OBJECT_KEYS.has(key)) {
     return undefined;
@@ -168,19 +180,67 @@ export function pluginSlug() {
   if (process.env.SWARM_PLUGIN_SLUG) return process.env.SWARM_PLUGIN_SLUG.trim();
   const root = pluginRoot();
   if (cachedPluginSlug && cachedPluginSlugRoot === root) return cachedPluginSlug;
+
+  const candidateManifests = [
+    path.join(root, 'plugin.json'),
+    path.join(root, '.claude-plugin', 'plugin.json'),
+    path.join(root, 'gemini-extension.json'),
+  ];
+  for (const manifestPath of candidateManifests) {
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (typeof manifest?.name === 'string' && manifest.name.trim()) {
+        cachedPluginSlugRoot = root;
+        cachedPluginSlug = manifest.name.trim();
+        return cachedPluginSlug;
+      }
+    } catch {
+      /* try next manifest candidate */
+    }
+  }
+
   try {
-    const manifestPath = path.join(root, 'plugin.json');
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    if (typeof manifest?.name === 'string' && manifest.name.trim()) {
-      cachedPluginSlugRoot = root;
-      cachedPluginSlug = manifest.name.trim();
-      return cachedPluginSlug;
+    const skillsDir = path.join(root, 'skills');
+    if (fs.existsSync(skillsDir)) {
+      const dirs = fs
+        .readdirSync(skillsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort((a, b) => a.length - b.length);
+      const dirSet = new Set(dirs);
+      for (const d of dirs) {
+        if (dirSet.has(`${d}-reviewer`) || dirSet.has(`${d}-lead`)) {
+          cachedPluginSlugRoot = root;
+          cachedPluginSlug = d;
+          return cachedPluginSlug;
+        }
+      }
     }
   } catch {
-    /* fallback below */
+    /* ignore */
   }
+
   cachedPluginSlugRoot = root;
-  cachedPluginSlug = path.basename(root) || 'eureka-research-swarm';
+  const base = path.basename(root);
+  const genericHostNames = new Set([
+    'plugin',
+    'runtime',
+    'claude',
+    'codex',
+    'gemini',
+    'cursor',
+    'vscode',
+    'windsurf',
+    'opencode',
+    'roo',
+    'agents',
+    '.agents',
+    '.cursor',
+    '.codex',
+    '.copilot',
+    '.roo',
+  ]);
+  cachedPluginSlug = base && !genericHostNames.has(base.toLowerCase()) ? base : 'eureka-research-swarm';
   return cachedPluginSlug;
 }
 

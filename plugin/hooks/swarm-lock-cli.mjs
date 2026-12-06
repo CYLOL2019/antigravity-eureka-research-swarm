@@ -10,6 +10,7 @@ import {
   atomicWriteJson,
   checkSwarmOwnership,
   freezeSessionsDir,
+  isDirectExecution,
   isPlainObject,
   locksDir,
   parseSafeFlags,
@@ -88,7 +89,7 @@ export function cleanupSessionState({ sessionId = '', all = false } = {}) {
   return { ok: true, scope: cleanId, removed };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+const isMain = isDirectExecution(import.meta.filename);
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   const flags = parseSafeFlags(rest);
