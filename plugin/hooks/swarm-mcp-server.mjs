@@ -1,0 +1,2796 @@
+#!/usr/bin/env node
+/**
+ * Portable Multi-Agent `/swarm` Board Stdio MCP Server, CLI & Heterogeneous Worker Reactor (v2.0).
+ *
+ * Zero external npm dependencies (Node.js >= 20 built-ins only).
+ * Capabilities:
+ *   1. Dual-Framing Stdio MCP Server (`--mcp` | `mcp` | non-TTY default):
+ *      Auto-detects and replies in either `Content-Length` (LSP-style) or NDJSON framing,
+ *      exposing 100% compatible `swarm`, `post_message`, `read_board`, and `swarm_wait` tools.
+ *   2. Equivalent CLI (`title | status | models | add | model | kill | merge | post | read | wait | watch`).
+ *   3. Smart Dual-Mode Auto-Switch & Cross-CLI Heterogeneous Mixing:
+ *      - Mode A (`executionMode: "cli"`): On-demand `0MB`-idle CLI worker reactor supporting
+ *        `claude`, `codex`, `gemini`, and `EUREKA_MOCK_RUNNERS_JSON`, session resume, stdin/task-file
+ *        injection-safe prompt delivery, and pre/post-turn TCB snapshot rollback + Stop contract gates.
+ *      - Mode B (`executionMode: "subagent"`): Seamless fallback for GUI-only IDEs with transactional
+ *        `verifyAndRollbackPostTurn` + `evaluateStopContract` enforcement on `post_message` and `merge`.
+ *   4. Real `git worktree` Isolation (`workspace: "share" | "branch"`):
+ *      Lazy `git init` baseline in non-Git folders, plain JSON `worktree-link.json` (zero symlinks),
+ *      and per-file `checkSwarmOwnership` filtering before merging back into main workspace.
+ */
+import { execFileSync, spawn } from 'node:child_process';
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  FORBIDDEN_OBJECT_KEYS,
+  atomicWriteJson,
+  baseShardRole,
+  checkSwarmOwnership,
+  isPlainObject,
+  parseSafeFlags,
+  pluginRoot,
+  pluginSlug,
+  resolveCanonicalProjectRoot,
+  stateRoot,
+} from './lib-swarm-scope.mjs';
+import {
+  capturePreTurnSnapshot,
+  guardsDir,
+  scanGuardedWorkspaceTree,
+  verifyAndRollbackPostTurn,
+} from './lib-worktree-guard.mjs';
+import { evaluateStopContract } from './stop-gate.mjs';
+
+const SUPPORTED_CLI_RUNNERS = ['claude', 'codex', 'gemini'];
+const RESERVED_WORKER_NAMES = new Set(['all', 'coordinator', 'narrator', 'monitor']);
+const WORKER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
+
+const DEFAULT_MODEL_SUGGESTIONS = {
+  claude: ['claude:claude-sonnet-4-6', 'claude:claude-opus-4-6'],
+  codex: ['codex:gpt-5.4', 'codex:o3'],
+  gemini: ['gemini:gemini-2.5-pro', 'gemini:gemini-2.5-flash'],
+  subagent: ['subagent'],
+};
+
+function makeError(code, message) {
+  const err = new Error(`${code}: ${message}`);
+  err.code = code;
+  return err;
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sleepSyncMs(ms) {
+  const wait = Math.max(1, Math.floor(Number(ms) || 1));
+  try {
+    const sab = new SharedArrayBuffer(4);
+    Atomics.wait(new Int32Array(sab), 0, 0, wait);
+  } catch {
+    const end = Date.now() + wait;
+    while (Date.now() < end) {
+      /* spin fallback */
+    }
+  }
+}
+
+function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 1) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function boardDirPath(mainRoot, slug = pluginSlug()) {
+  return path.join(mainRoot, `.${slug}`, 'board');
+}
+
+function worktreesDirPath(mainRoot, slug = pluginSlug()) {
+  return path.join(mainRoot, `.${slug}`, 'worktrees');
+}
+
+function worktreeBaseRecordPath(swarmId, workerName) {
+  const dir = path.join(guardsDir(), 'worktree-bases');
+  fs.mkdirSync(dir, { recursive: true });
+  const safeKey = `${swarmId}-${workerName}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(dir, `${safeKey}.json`);
+}
+
+/**
+ * Cross-platform `mkdir` atomic mutex lock with dead-PID stale lock recovery.
+ */
+export function withBoardLock(boardDir, fn, timeoutMs = 8000) {
+  fs.mkdirSync(boardDir, { recursive: true });
+  const lockDir = path.join(boardDir, '.lock');
+  const ownerFile = path.join(lockDir, 'owner.json');
+  const deadline = Date.now() + timeoutMs;
+  let delay = 6;
+
+  while (true) {
+    try {
+      fs.mkdirSync(lockDir);
+      try {
+        fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, ts: Date.now() }), 'utf8');
+      } catch {
+        /* ignore */
+      }
+      break;
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err;
+      try {
+        if (fs.existsSync(ownerFile)) {
+          const owner = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
+          const age = Date.now() - Number(owner?.ts || 0);
+          if ((owner?.pid && !isPidAlive(owner.pid)) || age > 10_000) {
+            fs.rmSync(lockDir, { recursive: true, force: true });
+            continue;
+          }
+        } else {
+          const st = fs.statSync(lockDir);
+          if (Date.now() - st.mtimeMs > 10_000) {
+            fs.rmSync(lockDir, { recursive: true, force: true });
+            continue;
+          }
+        }
+      } catch {
+        /* retry */
+      }
+      if (Date.now() >= deadline) {
+        throw makeError('BOARD_LOCK_TIMEOUT', `Timed out acquiring swarm board lock at "${lockDir}".`);
+      }
+      sleepSyncMs(delay);
+      delay = Math.min(60, Math.ceil(delay * 1.6));
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      fs.rmSync(lockDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function readBoardMeta(boardDir) {
+  const p = path.join(boardDir, 'meta.json');
+  if (fs.existsSync(p)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (isPlainObject(parsed)) return parsed;
+    } catch {
+      /* re-init below */
+    }
+  }
+  const now = new Date().toISOString();
+  return {
+    schemaVersion: '2.0',
+    swarmId: `swarm-${crypto.randomBytes(4).toString('hex')}`,
+    title: '',
+    headSeq: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function readBoardRoster(boardDir) {
+  const p = path.join(boardDir, 'roster.json');
+  if (fs.existsSync(p)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (isPlainObject(parsed) && isPlainObject(parsed.members)) {
+        const cleanMembers = Object.create(null);
+        for (const [k, v] of Object.entries(parsed.members)) {
+          if (!FORBIDDEN_OBJECT_KEYS.has(k) && isPlainObject(v)) cleanMembers[k] = v;
+        }
+        return { schemaVersion: '2.0', members: cleanMembers };
+      }
+    } catch {
+      /* re-init below */
+    }
+  }
+  return { schemaVersion: '2.0', members: Object.create(null) };
+}
+
+function writeBoardRoster(boardDir, roster) {
+  atomicWriteJson(path.join(boardDir, 'roster.json'), {
+    schemaVersion: '2.0',
+    members: roster.members,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+function readAllMessages(boardDir) {
+  const p = path.join(boardDir, 'messages.jsonl');
+  if (!fs.existsSync(p)) return [];
+  const raw = fs.readFileSync(p, 'utf8').trim();
+  if (!raw) return [];
+  const out = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const obj = JSON.parse(trimmed);
+      if (isPlainObject(obj)) out.push(obj);
+    } catch {
+      /* skip malformed line */
+    }
+  }
+  return out;
+}
+
+export function extractMentions(text) {
+  if (typeof text !== 'string' || !text) return [];
+  const found = new Set();
+  const re = /(?:^|[^a-zA-Z0-9._-])@([a-z0-9][a-z0-9_-]{0,23})\b/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    found.add(m[1].toLowerCase());
+  }
+  return [...found];
+}
+
+function appendBoardMessageUnlocked(boardDir, meta, { agent, text, kind = 'post' }) {
+  const cleanText = String(text ?? '');
+  const nextSeq = Math.max(Number(meta.headSeq || 0), readAllMessages(boardDir).length) + 1;
+  const mentions = extractMentions(cleanText);
+  const done = /(?:^|\s)\[done\]/i.test(cleanText);
+  const escalate = /\[escalate\]/i.test(cleanText);
+  const msg = {
+    seq: nextSeq,
+    agent: String(agent || 'coordinator'),
+    text: cleanText,
+    mentions,
+    done,
+    ...(escalate ? { escalate: true } : {}),
+    ...(kind && kind !== 'post' ? { kind } : {}),
+    time: new Date().toISOString(),
+  };
+
+  fs.mkdirSync(boardDir, { recursive: true });
+  fs.appendFileSync(path.join(boardDir, 'messages.jsonl'), JSON.stringify(msg) + '\n', 'utf8');
+  meta.headSeq = nextSeq;
+  meta.updatedAt = msg.time;
+  atomicWriteJson(path.join(boardDir, 'meta.json'), meta);
+  fs.writeFileSync(path.join(boardDir, 'wakeup.seq'), `${nextSeq}\n`, 'utf8');
+  return msg;
+}
+
+function messageWakesTarget(msg, targetRole, groupPrefix = null, mentionsOnly = true) {
+  if (!isPlainObject(msg)) return false;
+  const target = String(targetRole || 'coordinator').toLowerCase();
+  if (String(msg.agent || '').toLowerCase() === target) return false;
+  if (!mentionsOnly) return true;
+
+  const mentions = Array.isArray(msg.mentions) ? msg.mentions.map((x) => String(x).toLowerCase()) : extractMentions(msg.text);
+  if (mentions.includes(target) || mentions.includes('all')) return true;
+  if (groupPrefix && mentions.includes(String(groupPrefix).toLowerCase())) return true;
+  const shardBase = baseShardRole(target);
+  if (shardBase && shardBase !== target && mentions.includes(shardBase)) return true;
+  return false;
+}
+
+// ============================================================================
+// Runner Discovery, Windows npm Shim Unwrapping & Smart Dual-Mode Resolution
+// ============================================================================
+
+function tryUnwrapWindowsNpmCmdShim(cmdFilePath) {
+  try {
+    const content = fs.readFileSync(cmdFilePath, 'utf8');
+    const dir = path.dirname(cmdFilePath);
+    const re = /%(?:~dp0|dp0%)\\([^\r\n"%]+?\.(?:mjs|cjs|js))\b/gi;
+    let m;
+    while ((m = re.exec(content)) !== null) {
+      const candidate = path.resolve(dir, m[1].replace(/\\/g, path.sep));
+      if (fs.existsSync(candidate)) {
+        return { command: process.execPath, prefixArgs: [candidate], shimPath: cmdFilePath };
+      }
+    }
+  } catch {
+    /* fallback to ComSpec */
+  }
+  return {
+    command: process.env.ComSpec || 'cmd.exe',
+    prefixArgs: ['/d', '/s', '/c', cmdFilePath],
+    shimPath: cmdFilePath,
+  };
+}
+
+function probeBinaryOnPath(binName, envPath = process.env.PATH || '') {
+  const pathSep = process.platform === 'win32' ? ';' : ':';
+  const dirs = String(envPath)
+    .split(pathSep)
+    .map((d) => d.trim().replace(/^"+|"+$/g, ''))
+    .filter(Boolean);
+
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const full = path.join(dir, `${binName}${ext}`);
+      try {
+        const st = fs.statSync(full);
+        if (!st.isFile()) continue;
+        if (process.platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {
+          return { available: true, binaryPath: full, ...tryUnwrapWindowsNpmCmdShim(full) };
+        }
+        return { available: true, binaryPath: full, command: full, prefixArgs: [] };
+      } catch {
+        /* continue */
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Detects available CLI runners (`claude`, `codex`, `gemini`) from `EUREKA_MOCK_RUNNERS_JSON` or `PATH`.
+ * When `EUREKA_MOCK_RUNNERS_JSON` is set, strictly honors the mock map without probing host `PATH`
+ * so tests can deterministically simulate both multi-CLI mixing and zero-CLI Mode B fallback.
+ */
+export function detectAvailableRunners({ env = process.env, override = null } = {}) {
+  const rawMock = override !== null && override !== undefined ? override : env.EUREKA_MOCK_RUNNERS_JSON;
+  const runners = Object.create(null);
+
+  if (rawMock !== undefined && rawMock !== null && String(rawMock).trim() !== '') {
+    let parsed = rawMock;
+    if (typeof rawMock === 'string') {
+      try {
+        parsed = JSON.parse(rawMock);
+      } catch (err) {
+        throw makeError(
+          'INVALID_MOCK_RUNNERS_JSON',
+          `Failed to parse EUREKA_MOCK_RUNNERS_JSON: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+    if (!isPlainObject(parsed)) {
+      throw makeError('INVALID_MOCK_RUNNERS_JSON', 'EUREKA_MOCK_RUNNERS_JSON must be a JSON object.');
+    }
+
+    for (const name of SUPPORTED_CLI_RUNNERS) {
+      const spec = parsed[name];
+      if (!spec || (isPlainObject(spec) && spec.available === false)) continue;
+      if (typeof spec === 'string') {
+        const isJs = /\.(?:mjs|cjs|js)$/i.test(spec);
+        runners[name] = {
+          name,
+          mocked: true,
+          available: true,
+          command: isJs ? process.execPath : spec,
+          prefixArgs: isJs ? [spec] : [],
+          env: {},
+        };
+      } else if (spec === true) {
+        runners[name] = {
+          name,
+          mocked: true,
+          available: true,
+          command: process.execPath,
+          prefixArgs: ['-e', 'process.exit(0)'],
+          env: {},
+        };
+      } else if (isPlainObject(spec)) {
+        const script = typeof spec.script === 'string' ? spec.script : '';
+        const cmd = typeof spec.command === 'string' && spec.command ? spec.command : process.execPath;
+        const args = Array.isArray(spec.args) ? spec.args.map(String) : script ? [script] : [];
+        runners[name] = {
+          name,
+          mocked: true,
+          available: true,
+          command: cmd,
+          prefixArgs: args,
+          env: isPlainObject(spec.env) ? spec.env : {},
+        };
+      }
+    }
+    return runners;
+  }
+
+  for (const name of SUPPORTED_CLI_RUNNERS) {
+    const probed = probeBinaryOnPath(name, env.PATH || '');
+    if (probed) {
+      runners[name] = {
+        name,
+        mocked: false,
+        ...probed,
+        env: {},
+      };
+    }
+  }
+  return runners;
+}
+
+function readDriverRoutingPreset(mainRoot, slug) {
+  const routingFile = path.join(boardDirPath(mainRoot, slug), 'driver-routing.json');
+  if (!fs.existsSync(routingFile)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(routingFile, 'utf8'));
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveWorkerRunnerAndMode({
+  roleName = '',
+  runner = '',
+  model = '',
+  executionMode = '',
+  availableRunners = null,
+  cwd = process.cwd(),
+  env = process.env,
+} = {}) {
+  const runners = availableRunners || detectAvailableRunners({ env });
+  const availableNames = SUPPORTED_CLI_RUNNERS.filter((r) => Boolean(runners[r]?.available));
+
+  const rawExecMode = String(
+    executionMode || env.EUREKA_EXECUTION_MODE || env.EUREKA_SWARM_EXECUTION_MODE || env.EUREKA_SWARM_DRIVER || 'auto'
+  )
+    .trim()
+    .toLowerCase();
+
+  let requestedRunner = typeof runner === 'string' ? runner.trim().toLowerCase() : '';
+  let cleanModel = typeof model === 'string' ? model.trim() : '';
+
+  const modelPrefixMatch = /^(claude|codex|gemini|subagent):(.+)$/i.exec(cleanModel);
+  if (modelPrefixMatch) {
+    if (!requestedRunner) requestedRunner = modelPrefixMatch[1].toLowerCase();
+    cleanModel = modelPrefixMatch[2].trim();
+  } else if (cleanModel.toLowerCase() === 'subagent') {
+    requestedRunner = 'subagent';
+    cleanModel = '';
+  }
+
+  // Mode B forced explicitly or zero CLI runners available on machine
+  if (rawExecMode === 'subagent' || requestedRunner === 'subagent' || availableNames.length === 0) {
+    if (
+      rawExecMode === 'cli' &&
+      availableNames.length === 0
+    ) {
+      throw makeError('NO_CLI_RUNNER_AVAILABLE', 'Execution mode "cli" requested, but no supported CLI (claude/codex/gemini) is installed.');
+    }
+    return {
+      executionMode: 'subagent',
+      runner: 'subagent',
+      model: cleanModel || 'host-subagent',
+      runnerSpec: null,
+      availableRunners: availableNames,
+    };
+  }
+
+  // Mode A: resolve specific runner (explicit `runner` -> `model` prefix -> `driver-routing.json` -> `EUREKA_HOST_CLI` -> first available)
+  if (!requestedRunner && roleName) {
+    const slug = pluginSlug();
+    const routing = readDriverRoutingPreset(resolveCanonicalProjectRoot(cwd, slug), slug);
+    const base = baseShardRole(roleName);
+    const presetVal = routing ? routing[roleName] ?? routing[`@${roleName}`] ?? routing[base] ?? routing[`@${base}`] : null;
+    if (typeof presetVal === 'string' && presetVal.trim()) {
+      const pm = /^(claude|codex|gemini)(?::(.+))?$/i.exec(presetVal.trim());
+      if (pm && runners[pm[1].toLowerCase()]?.available) {
+        requestedRunner = pm[1].toLowerCase();
+        if (!cleanModel && pm[2]) cleanModel = pm[2].trim();
+      }
+    }
+  }
+
+  if (requestedRunner) {
+    if (!SUPPORTED_CLI_RUNNERS.includes(requestedRunner)) {
+      throw makeError(
+        'UNSUPPORTED_RUNNER',
+        `Unsupported runner "${requestedRunner}" (expected claude, codex, gemini, or subagent).`
+      );
+    }
+    if (!runners[requestedRunner]?.available) {
+      throw makeError(
+        'RUNNER_NOT_INSTALLED',
+        `Requested CLI runner "${requestedRunner}" is not available on this machine (available: [${availableNames.join(', ')}]).`
+      );
+    }
+    return {
+      executionMode: 'cli',
+      runner: requestedRunner,
+      model: cleanModel,
+      runnerSpec: runners[requestedRunner],
+      availableRunners: availableNames,
+    };
+  }
+
+  const hostHint = String(env.EUREKA_HOST_CLI || env.EUREKA_HOST || '').trim().toLowerCase();
+  const normalizedHostCli = hostHint.startsWith('claude')
+    ? 'claude'
+    : hostHint.startsWith('codex')
+      ? 'codex'
+      : hostHint.startsWith('gemini')
+        ? 'gemini'
+        : '';
+
+  const chosenRunner =
+    normalizedHostCli && runners[normalizedHostCli]?.available ? normalizedHostCli : availableNames[0];
+
+  return {
+    executionMode: 'cli',
+    runner: chosenRunner,
+    model: cleanModel,
+    runnerSpec: runners[chosenRunner],
+    availableRunners: availableNames,
+  };
+}
+
+// ============================================================================
+// Real `git worktree` Isolation (`workspace: "share" | "branch"`) & Ownership-Filtered Merge
+// ============================================================================
+
+function execGit(cwd, args, allowFailure = false) {
+  try {
+    return execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 15_000,
+    }).trim();
+  } catch (err) {
+    if (allowFailure) return null;
+    const stderr = err?.stderr ? String(err.stderr).trim() : err instanceof Error ? err.message : String(err);
+    throw makeError('GIT_WORKTREE_ERROR', `git ${args[0]} failed in "${cwd}": ${stderr}`);
+  }
+}
+
+function ensureGitExcludeEntries(mainRoot, slug) {
+  const gitField = path.join(mainRoot, '.git');
+  if (!fs.existsSync(gitField) || !fs.statSync(gitField).isDirectory()) return;
+  const infoDir = path.join(gitField, 'info');
+  fs.mkdirSync(infoDir, { recursive: true });
+  const excludeFile = path.join(infoDir, 'exclude');
+  const existing = fs.existsSync(excludeFile) ? fs.readFileSync(excludeFile, 'utf8') : '';
+  const needed = [
+    `.${slug}/board/`,
+    `.${slug}/worktrees/`,
+    'work/experiments/**/artifacts/',
+  ];
+  const toAppend = needed.filter((line) => !existing.includes(line));
+  if (toAppend.length > 0) {
+    const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
+    fs.appendFileSync(excludeFile, `${prefix}${toAppend.join('\n')}\n`, 'utf8');
+  }
+}
+
+export function ensureGitBaseline(mainRoot, slug = pluginSlug()) {
+  const resolvedMain = path.resolve(mainRoot);
+  fs.mkdirSync(resolvedMain, { recursive: true });
+
+  const insideWorkTree = execGit(resolvedMain, ['rev-parse', '--is-inside-work-tree'], true);
+  if (insideWorkTree !== 'true') {
+    execGit(resolvedMain, ['init', '-q']);
+  }
+  ensureGitExcludeEntries(resolvedMain, slug);
+
+  let headSha = execGit(resolvedMain, ['rev-parse', '--verify', 'HEAD'], true);
+  if (!headSha) {
+    execGit(resolvedMain, ['add', '-A'], true);
+    execGit(resolvedMain, [
+      '-c',
+      'user.name=Eureka Swarm',
+      '-c',
+      'user.email=swarm@eureka.local',
+      '-c',
+      'core.autocrlf=false',
+      'commit',
+      '--allow-empty',
+      '-q',
+      '-m',
+      'eureka-swarm-baseline',
+    ]);
+    headSha = execGit(resolvedMain, ['rev-parse', '--verify', 'HEAD']);
+  }
+  return headSha;
+}
+
+function syncUncommittedWorkDirToWorktree(mainRoot, worktreePath) {
+  const srcWork = path.join(mainRoot, 'work');
+  if (!fs.existsSync(srcWork)) return;
+
+  const copyTreeFiltered = (srcDir, dstDir, relPrefix) => {
+    const lst = fs.lstatSync(srcDir);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) return;
+    fs.mkdirSync(dstDir, { recursive: true });
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (/^experiments\/[^/]+\/[^/]+\/artifacts(?:\/|$)/i.test(rel)) continue;
+      const s = path.join(srcDir, entry.name);
+      const d = path.join(dstDir, entry.name);
+      if (entry.isDirectory()) {
+        copyTreeFiltered(s, d, rel);
+      } else if (entry.isFile()) {
+        fs.copyFileSync(s, d);
+      }
+    }
+  };
+  copyTreeFiltered(srcWork, path.join(worktreePath, 'work'), '');
+}
+
+function createIsolatedWorktree({ mainRoot, swarmId, workerName, workspaceKind, slug }) {
+  const baseCommit = ensureGitBaseline(mainRoot, slug);
+  const wtRoot = worktreesDirPath(mainRoot, slug);
+  fs.mkdirSync(wtRoot, { recursive: true });
+  const worktreePath = path.join(wtRoot, workerName);
+  const branchName = `eureka-swarm/${workerName}-${swarmId.slice(-6)}`;
+
+  if (fs.existsSync(worktreePath)) {
+    execGit(mainRoot, ['worktree', 'remove', '--force', worktreePath], true);
+    fs.rmSync(worktreePath, { recursive: true, force: true });
+    execGit(mainRoot, ['worktree', 'prune'], true);
+  }
+
+  execGit(mainRoot, ['worktree', 'add', '--force', '-B', branchName, worktreePath, baseCommit]);
+  syncUncommittedWorkDirToWorktree(mainRoot, worktreePath);
+
+  // Write plain JSON `worktree-link.json` (strictly zero symlinks!)
+  const wtCtrlDir = path.join(worktreePath, `.${slug}`);
+  fs.mkdirSync(wtCtrlDir, { recursive: true });
+  atomicWriteJson(path.join(wtCtrlDir, 'worktree-link.json'), {
+    schemaVersion: '2.0',
+    mainRoot,
+    worker: workerName,
+    workspace: workspaceKind,
+    worktreeBranch: branchName,
+    baseCommit,
+    createdAt: new Date().toISOString(),
+  });
+
+  // Record initial worktree file hashes in external TCB store for exact merge diffing
+  const initialTree = scanGuardedWorkspaceTree(worktreePath, slug, true);
+  atomicWriteJson(worktreeBaseRecordPath(swarmId, workerName), {
+    swarmId,
+    workerName,
+    mainRoot,
+    worktreePath,
+    baseCommit,
+    files: initialTree.files,
+    createdAt: new Date().toISOString(),
+  });
+
+  return {
+    worktreePath,
+    worktreeBranch: branchName,
+    baseCommit,
+  };
+}
+
+function removeIsolatedWorktree(mainRoot, member) {
+  if (!member?.worktreePath) return;
+  const wtPath = member.worktreePath;
+  execGit(mainRoot, ['worktree', 'remove', '--force', wtPath], true);
+  if (fs.existsSync(wtPath)) {
+    try {
+      fs.rmSync(wtPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 80 });
+    } catch {
+      /* ignore */
+    }
+  }
+  execGit(mainRoot, ['worktree', 'prune'], true);
+  if (member.worktreeBranch) {
+    execGit(mainRoot, ['branch', '-D', member.worktreeBranch], true);
+  }
+}
+
+function readPrefixHash(absPath, byteLen) {
+  if (byteLen <= 0) return crypto.createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+  const fd = fs.openSync(absPath, 'r');
+  try {
+    const buf = Buffer.alloc(byteLen);
+    const n = fs.readSync(fd, buf, 0, byteLen, 0);
+    return crypto.createHash('sha256').update(buf.subarray(0, n)).digest('hex');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Harvests changes from a worker's `share` / `branch` git worktree into `<mainRoot>`,
+ * validating EVERY changed file through `checkSwarmOwnership` and rejecting out-of-scope edits.
+ */
+export function mergeWorktreeToMain({
+  cwd = process.cwd(),
+  name,
+  cleanup = false,
+} = {}) {
+  const slug = pluginSlug();
+  const mainRoot = resolveCanonicalProjectRoot(cwd, slug);
+  const boardDir = boardDirPath(mainRoot, slug);
+  const workerName = String(name || '').trim().toLowerCase();
+  if (!workerName) {
+    throw makeError('MISSING_WORKER_NAME', 'Worker "name" is required for merge.');
+  }
+
+  return withBoardLock(boardDir, () => {
+    const meta = readBoardMeta(boardDir);
+    const roster = readBoardRoster(boardDir);
+    const member = roster.members[workerName];
+    if (!member) {
+      throw makeError('UNKNOWN_WORKER', `Worker "${workerName}" is not registered on the swarm board.`);
+    }
+    if (!member.worktreePath || member.workspace === 'inherit') {
+      return {
+        ok: true,
+        worker: workerName,
+        workspace: member.workspace || 'inherit',
+        mergedFiles: [],
+        rejectedFiles: [],
+        rolledBackFiles: [],
+      };
+    }
+    const wtPath = member.worktreePath;
+    if (!fs.existsSync(wtPath)) {
+      throw makeError('WORKTREE_MISSING', `Worktree directory "${wtPath}" does not exist on disk.`);
+    }
+
+    // 1. Mode B / active snapshot post-turn rollback check first
+    let rolledBackFromSnapshot = [];
+    if (member.activeSnapshotId) {
+      try {
+        const snapRes = verifyAndRollbackPostTurn({
+          snapshotId: member.activeSnapshotId,
+          cwd: wtPath,
+          role: workerName,
+          cleanupSnapshot: Boolean(cleanup),
+        });
+        rolledBackFromSnapshot = snapRes.rolledBackFiles;
+        if (!cleanup) {
+          member.activeSnapshotId = capturePreTurnSnapshot({
+            cwd: wtPath,
+            role: workerName,
+            sessionId: `${meta.swarmId}:${workerName}`,
+          }).snapshotId;
+        } else {
+          member.activeSnapshotId = null;
+        }
+      } catch {
+        /* continue to base diff filtering */
+      }
+    }
+
+    // 2. Compare current worktree files against initial `worktreeBaseRecord`
+    const baseRecFile = worktreeBaseRecordPath(meta.swarmId, workerName);
+    let baseFiles = Object.create(null);
+    if (fs.existsSync(baseRecFile)) {
+      try {
+        const parsedBase = JSON.parse(fs.readFileSync(baseRecFile, 'utf8'));
+        if (isPlainObject(parsedBase?.files)) baseFiles = parsedBase.files;
+      } catch {
+        baseFiles = Object.create(null);
+      }
+    }
+
+    const currentWt = scanGuardedWorkspaceTree(wtPath, slug, false);
+    const curFiles = currentWt.files;
+    const mergedFiles = [];
+    const rejectedFiles = [...rolledBackFromSnapshot];
+    const rejectionDetails = [];
+
+    // Reject any symlinks inside worktree
+    for (const symRel of Object.keys(currentWt.symlinks)) {
+      if (!rejectedFiles.includes(symRel)) rejectedFiles.push(symRel);
+      rejectionDetails.push({
+        filePath: symRel,
+        reason: `[${slug}-merge] Symbolic link "${symRel}" cannot be merged into main workspace.`,
+      });
+    }
+
+    const allCandidates = new Set([...Object.keys(baseFiles), ...Object.keys(curFiles)]);
+    for (const relPosix of [...allCandidates].sort()) {
+      if (FORBIDDEN_OBJECT_KEYS.has(relPosix)) continue;
+      if (relPosix === `.${slug}/worktree-link.json` || relPosix.startsWith(`.${slug}/board/`)) continue;
+
+      const baseEntry = Object.hasOwn(baseFiles, relPosix) ? baseFiles[relPosix] : null;
+      const curEntry = Object.hasOwn(curFiles, relPosix) ? curFiles[relPosix] : null;
+
+      let op = null;
+      if (!baseEntry && curEntry) op = 'created';
+      else if (baseEntry && !curEntry) op = 'deleted';
+      else if (baseEntry && curEntry && baseEntry.sha256 !== curEntry.sha256) op = 'modified';
+      if (!op) continue;
+
+      const mainTargetAbs = path.join(mainRoot, ...relPosix.split('/'));
+      const wtSourceAbs = path.join(wtPath, ...relPosix.split('/'));
+      const isRawPath = /^work\/experiments\/[^/]+\/[^/]+\/raw\/.+$/i.test(relPosix);
+
+      let toolName = op === 'created' ? 'write_file' : 'edit_file';
+      let appendMode = false;
+      let skipDiskRawExistCheck = false;
+
+      if (isRawPath && op !== 'deleted') {
+        if (fs.existsSync(mainTargetAbs)) {
+          const mainStat = fs.statSync(mainTargetAbs);
+          if (mainStat.size > 0 && curEntry.size >= mainStat.size) {
+            const mainSha = crypto.createHash('sha256').update(fs.readFileSync(mainTargetAbs)).digest('hex');
+            const wtPrefixSha = readPrefixHash(wtSourceAbs, mainStat.size);
+            if (wtPrefixSha === mainSha) {
+              toolName = 'write_file';
+              appendMode = true;
+              skipDiskRawExistCheck = true;
+            } else {
+              toolName = 'edit_file';
+              appendMode = false;
+            }
+          } else if (mainStat.size === 0) {
+            toolName = 'write_file';
+            appendMode = false;
+            skipDiskRawExistCheck = true;
+          } else {
+            toolName = 'edit_file';
+            appendMode = false;
+          }
+        } else {
+          toolName = 'write_file';
+          appendMode = false;
+          skipDiskRawExistCheck = true;
+        }
+      }
+
+      const ownCheck = checkSwarmOwnership({
+        filePath: relPosix,
+        cwd: mainRoot,
+        toolName,
+        appendMode,
+        explicitRole: workerName,
+        _skipDiskRawExistCheck: skipDiskRawExistCheck,
+      });
+
+      if (!ownCheck.allowed) {
+        if (!rejectedFiles.includes(relPosix)) rejectedFiles.push(relPosix);
+        rejectionDetails.push({ filePath: relPosix, reason: ownCheck.reason });
+        continue;
+      }
+
+      if (op === 'deleted') {
+        if (fs.existsSync(mainTargetAbs)) {
+          fs.rmSync(mainTargetAbs, { force: true });
+          mergedFiles.push(relPosix);
+        }
+      } else {
+        fs.mkdirSync(path.dirname(mainTargetAbs), { recursive: true });
+        const tmp = `${mainTargetAbs}.merge.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+        fs.copyFileSync(wtSourceAbs, tmp);
+        try {
+          fs.renameSync(tmp, mainTargetAbs);
+        } catch {
+          fs.copyFileSync(tmp, mainTargetAbs);
+          try {
+            fs.unlinkSync(tmp);
+          } catch {
+            /* ignore */
+          }
+        }
+        mergedFiles.push(relPosix);
+      }
+    }
+
+    if (rejectionDetails.length > 0) {
+      const auditPath = path.join(boardDir, 'security-events.jsonl');
+      fs.appendFileSync(
+        auditPath,
+        JSON.stringify({
+          event: 'WORKTREE_MERGE_FILTERED',
+          worker: workerName,
+          rejectedFiles,
+          rejectionDetails,
+          timestamp: new Date().toISOString(),
+        }) + '\n',
+        'utf8'
+      );
+    }
+
+    if (cleanup) {
+      removeIsolatedWorktree(mainRoot, member);
+      member.state = 'killed';
+      member.worktreePath = null;
+    } else {
+      // Update base record after clean merge so repeated merges are idempotent
+      const refreshedTree = scanGuardedWorkspaceTree(wtPath, slug, true);
+      atomicWriteJson(baseRecFile, {
+        swarmId: meta.swarmId,
+        workerName,
+        mainRoot,
+        worktreePath: wtPath,
+        baseCommit: member.baseCommit,
+        files: refreshedTree.files,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    writeBoardRoster(boardDir, roster);
+
+    return {
+      ok: true,
+      worker: workerName,
+      workspace: member.workspace,
+      mergedFiles,
+      rejectedFiles,
+      rolledBackFiles: rolledBackFromSnapshot,
+      rejectionDetails,
+      cleanedUp: Boolean(cleanup),
+    };
+  });
+}
+
+// ============================================================================
+// Mode A On-Demand Worker Reactor (`0MB` Idle Sleep + Session Continuity)
+// ============================================================================
+
+function roleToSkillFolderName(workerName, slug) {
+  const base = baseShardRole(workerName);
+  if (base.startsWith('ext-')) return null;
+  const map = {
+    'res-lead': 'lead',
+    'res-librarian': 'librarian',
+    'res-methodologist': 'methodologist',
+    'res-specialist': 'specialist',
+    'res-synthesizer': 'synthesizer',
+    'res-reviewer': 'reviewer',
+    'res-evolver': 'evolver',
+    'res-scheduler': 'scheduler',
+    'fw-architect': 'arch',
+    'fw-developer': 'dev',
+    'fw-integrator': 'integrator',
+    'fw-reproducer': 'reproducer',
+    'role-foundry': 'foundry',
+    'lead-planner': 'planner',
+    planner: 'planner',
+    producer: 'producer',
+    auditor: 'verifier',
+    verifier: 'verifier',
+  };
+  const suffix = map[base];
+  return suffix ? `${slug}-${suffix}` : null;
+}
+
+function buildWorkerTurnPrompt({
+  slug,
+  mainRoot,
+  member,
+  unreadMessages,
+  isResume,
+  retryFeedback = '',
+}) {
+  const skillFolder = roleToSkillFolderName(member.name, slug);
+  const skillHint = member.name.startsWith('ext-')
+    ? path.join(mainRoot, `.${slug}`, 'custom-skills', baseShardRole(member.name), 'SKILL.md')
+    : skillFolder
+      ? path.join(pluginRoot(), 'skills', skillFolder, 'SKILL.md')
+      : '';
+
+  const boardLines = unreadMessages.map((m) => `[#${m.seq}] ${m.agent}: ${m.text}`).join('\n\n');
+  const mcpCliPath = path.join(pluginRoot(), 'hooks', 'swarm-mcp-server.mjs');
+
+  if (retryFeedback) {
+    return [
+      `[Eureka Swarm Guard Retry for @${member.name}]`,
+      retryFeedback,
+      '',
+      'Fix the issue above in your assigned workspace, verify required artifacts exist on disk, and post your updated status via `post_message` (or `node "' +
+        mcpCliPath +
+        '" post --cwd "' +
+        member.cwd +
+        '" --text "@..."`).',
+    ].join('\n');
+  }
+
+  if (isResume) {
+    return [
+      `New Swarm Board wakeup for @${member.name} (workspace: ${member.cwd}):`,
+      '',
+      boardLines,
+      '',
+      `Reply on the board via \`post_message\` (or \`node "${mcpCliPath}" post --cwd "${member.cwd}" --text "@..."\`) when your turn's deliverable is complete.`,
+    ].join('\n');
+  }
+
+  return [
+    `You are @${member.name} in Eureka Research Swarm (${slug}).`,
+    `Assigned workspace: ${member.cwd}`,
+    ...(skillHint ? [`Required role skill: ${skillHint}`] : []),
+    `Board CLI fallback (if MCP tools are not bound): node "${mcpCliPath}" <read|post> --cwd "${member.cwd}"`,
+    '',
+    '=== Unread Swarm Board Messages ===',
+    boardLines,
+  ].join('\n');
+}
+
+function buildCliInvocationArgs(runner, model, workerCwd, sessionId, mockRunner, workerName, taskFilePath) {
+  if (mockRunner) {
+    const args = ['--role', workerName, '--cwd', workerCwd, '--task-file', taskFilePath];
+    if (model) args.push('--model', model);
+    if (sessionId) args.push('--resume', sessionId);
+    return args;
+  }
+
+  if (runner === 'claude') {
+    const args = ['-p', '--permission-mode', 'bypassPermissions', '--output-format', 'json'];
+    if (sessionId) args.push('--resume', sessionId);
+    if (model) args.push('--model', model);
+    return args;
+  }
+
+  if (runner === 'codex') {
+    if (sessionId) {
+      return ['exec', 'resume', sessionId, '--json', '-'];
+    }
+    const args = ['exec', '-C', workerCwd, '-s', 'workspace-write', '--json'];
+    if (model) args.push('-m', model);
+    args.push('-');
+    return args;
+  }
+
+  // `gemini`
+  const shortKick = sessionId
+    ? 'Process the Eureka Swarm board wakeup provided on stdin.'
+    : 'Execute the Eureka Research Swarm assignment provided on stdin.';
+  const args = ['-p', shortKick, '--approval-mode', 'yolo', '-o', 'json'];
+  if (sessionId) args.push('--resume', sessionId);
+  if (model) args.push('-m', model);
+  return args;
+}
+
+function parseRunnerStdout(runner, rawStdout) {
+  const trimmed = String(rawStdout || '').trim();
+  if (!trimmed) return { sessionId: null, assistantText: '' };
+
+  if (runner === 'codex') {
+    let threadId = null;
+    const textParts = [];
+    for (const line of trimmed.split(/\r?\n/)) {
+      const l = line.trim();
+      if (!l) continue;
+      if (l.startsWith('{')) {
+        try {
+          const ev = JSON.parse(l);
+          if (typeof ev.thread_id === 'string' && ev.thread_id) threadId = ev.thread_id;
+          if (typeof ev.session_id === 'string' && ev.session_id) threadId = ev.session_id;
+          if (typeof ev.result === 'string') textParts.push(ev.result);
+          else if (typeof ev.text === 'string') textParts.push(ev.text);
+          else if (typeof ev.item?.text === 'string') textParts.push(ev.item.text);
+        } catch {
+          textParts.push(l);
+        }
+      } else {
+        textParts.push(l);
+      }
+    }
+    return { sessionId: threadId, assistantText: textParts.join('\n').trim() };
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (isPlainObject(parsed)) {
+      const sessionId =
+        typeof parsed.session_id === 'string' && parsed.session_id
+          ? parsed.session_id
+          : typeof parsed.sessionId === 'string' && parsed.sessionId
+            ? parsed.sessionId
+            : null;
+      const assistantText =
+        typeof parsed.result === 'string'
+          ? parsed.result
+          : typeof parsed.response === 'string'
+            ? parsed.response
+            : typeof parsed.text === 'string'
+              ? parsed.text
+              : '';
+      return { sessionId, assistantText };
+    }
+  } catch {
+    /* plain text fallback */
+  }
+  return { sessionId: null, assistantText: trimmed };
+}
+
+function spawnCliAttempt({
+  mainRoot,
+  boardDir,
+  swarmId,
+  member,
+  runnerSpec,
+  promptText,
+  taskFilePath,
+  sessionId,
+}) {
+  return new Promise((resolve) => {
+    const cliArgs = buildCliInvocationArgs(
+      member.runner,
+      member.model,
+      member.cwd,
+      sessionId,
+      Boolean(runnerSpec.mocked),
+      member.name,
+      taskFilePath
+    );
+    const fullArgs = [...(runnerSpec.prefixArgs || []), ...cliArgs];
+
+    const childEnv = {
+      ...process.env,
+      ...(isPlainObject(runnerSpec.env) ? runnerSpec.env : {}),
+      EUREKA_SWARM_ACTIVE: '1',
+      EUREKA_SWARM_ROLE: member.name,
+      EUREKA_SWARM_RUNNER: member.runner,
+      EUREKA_SWARM_SESSION_ID: `${swarmId}:${member.name}`,
+      EUREKA_SWARM_MAIN_ROOT: mainRoot,
+      EUREKA_SWARM_CWD: member.cwd,
+      EUREKA_SWARM_BOARD_DIR: boardDir,
+      EUREKA_SWARM_WORKER_MODE: 'cli',
+      PLUGIN_ROOT: pluginRoot(),
+      SWARM_STATE_ROOT: stateRoot(),
+    };
+
+    const logsDir = path.join(boardDir, 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const logFile = path.join(logsDir, `${member.name}.log`);
+
+    let stdout = '';
+    let stderr = '';
+    let child;
+    try {
+      child = spawn(runnerSpec.command, fullArgs, {
+        cwd: member.cwd,
+        env: childEnv,
+        shell: false,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      resolve({
+        exitCode: 1,
+        stdout: '',
+        stderr: err instanceof Error ? err.message : String(err),
+        sessionId: null,
+        assistantText: '',
+      });
+      return;
+    }
+
+    if (child.pid) {
+      try {
+        withBoardLock(boardDir, () => {
+          const r = readBoardRoster(boardDir);
+          if (r.members[member.name] && r.members[member.name].state !== 'killed') {
+            r.members[member.name].pid = child.pid;
+            writeBoardRoster(boardDir, r);
+          }
+        });
+      } catch {
+        /* non-fatal */
+      }
+    }
+
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (c) => {
+      stdout += c;
+    });
+    child.stderr.on('data', (c) => {
+      stderr += c;
+    });
+    child.stdin.on('error', () => {
+      /* ignore EPIPE if runner exits early */
+    });
+    try {
+      child.stdin.end(promptText, 'utf8');
+    } catch {
+      /* ignore */
+    }
+
+    child.once('error', (err) => {
+      stderr += `\n${err instanceof Error ? err.message : String(err)}`;
+    });
+
+    child.once('close', (code) => {
+      try {
+        if (stderr.trim()) {
+          fs.appendFileSync(logFile, `[${new Date().toISOString()}] exit=${code}\n${stderr}\n`, 'utf8');
+        }
+      } catch {
+        /* ignore */
+      }
+      const parsed = parseRunnerStdout(member.runner, stdout);
+      resolve({
+        exitCode: code ?? 1,
+        stdout,
+        stderr,
+        sessionId: parsed.sessionId,
+        assistantText: parsed.assistantText,
+      });
+    });
+  });
+}
+
+async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
+  const slug = pluginSlug();
+  const boardDir = boardDirPath(mainRoot, slug);
+
+  // Atomically inspect unread queue and claim worker turn
+  const claimed = withBoardLock(boardDir, () => {
+    const meta = readBoardMeta(boardDir);
+    const roster = readBoardRoster(boardDir);
+    const member = roster.members[workerName];
+    if (!member || member.executionMode !== 'cli' || member.state !== 'waiting') {
+      return null;
+    }
+
+    const allMsgs = readAllMessages(boardDir);
+    const sinceSeq = Number(member.lastReadSeq || 0);
+    const unreadWakeups = allMsgs.filter(
+      (m) => Number(m.seq || 0) > sinceSeq && messageWakesTarget(m, workerName, member.groupPrefix, true)
+    );
+    if (unreadWakeups.length === 0) {
+      return null;
+    }
+
+    const unreadSlice = allMsgs.filter((m) => Number(m.seq || 0) > sinceSeq && m.agent !== workerName);
+    const headAtClaim = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || meta.headSeq) : meta.headSeq;
+
+    member.state = 'working';
+    member.turnStartSeq = headAtClaim;
+    member.wakeCount = Number(member.wakeCount || 0) + 1;
+    member.updatedAt = new Date().toISOString();
+    writeBoardRoster(boardDir, roster);
+
+    return {
+      swarmId: meta.swarmId,
+      member: { ...member },
+      unreadSlice,
+      headAtClaim,
+    };
+  });
+
+  if (!claimed) return false;
+
+  const availableRunners = detectAvailableRunners();
+  const runnerSpec = availableRunners[claimed.member.runner];
+  if (!runnerSpec) {
+    withBoardLock(boardDir, () => {
+      const roster = readBoardRoster(boardDir);
+      if (roster.members[workerName] && roster.members[workerName].state !== 'killed') {
+        roster.members[workerName].state = 'stopped';
+        roster.members[workerName].pid = null;
+        writeBoardRoster(boardDir, roster);
+      }
+    });
+    return false;
+  }
+
+  let activeSessionId = claimed.member.cliSessionId || null;
+  let retryFeedback = '';
+  const tasksDir = path.join(boardDir, 'tasks');
+  fs.mkdirSync(tasksDir, { recursive: true });
+
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const snap = capturePreTurnSnapshot({
+        cwd: claimed.member.cwd,
+        role: workerName,
+        sessionId: `${claimed.swarmId}:${workerName}`,
+      });
+
+      const promptText = buildWorkerTurnPrompt({
+        slug,
+        mainRoot,
+        member: claimed.member,
+        unreadMessages: claimed.unreadSlice,
+        isResume: Boolean(activeSessionId),
+        retryFeedback,
+      });
+      const taskFilePath = path.join(tasksDir, `${workerName}-w${claimed.member.wakeCount}-a${attempt}.md`);
+      fs.writeFileSync(taskFilePath, promptText, 'utf8');
+
+      const runRes = await spawnCliAttempt({
+        mainRoot,
+        boardDir,
+        swarmId: claimed.swarmId,
+        member: claimed.member,
+        runnerSpec,
+        promptText,
+        taskFilePath,
+        sessionId: activeSessionId,
+      });
+
+      if (runRes.sessionId) {
+        activeSessionId = runRes.sessionId;
+      }
+
+      // Immediately enforce TCB post-turn rollback BEFORE evaluating delivery contract
+      const guardRes = verifyAndRollbackPostTurn({
+        snapshotId: snap.snapshotId,
+        cwd: claimed.member.cwd,
+        role: workerName,
+        cleanupSnapshot: true,
+      });
+
+      const stopRes = evaluateStopContract(
+        {
+          cwd: claimed.member.cwd,
+          turn_id: `w${claimed.member.wakeCount}-a${attempt}`,
+        },
+        {
+          explicitRole: workerName,
+          cwd: claimed.member.cwd,
+          assistantText: runRes.assistantText,
+          turnId: `w${claimed.member.wakeCount}-a${attempt}`,
+          stateless: true,
+        }
+      );
+
+      if (guardRes.rolledBackFiles.length === 0 && !stopRes.decision) {
+        // Auto-relay assistant summary to board if the CLI runner did not call `post_message` directly
+        withBoardLock(boardDir, () => {
+          const msgs = readAllMessages(boardDir);
+          const postedThisTurn = msgs.some(
+            (m) => m.agent === workerName && Number(m.seq || 0) > claimed.headAtClaim
+          );
+          if (!postedThisTurn && runRes.assistantText && runRes.assistantText.trim()) {
+            const meta = readBoardMeta(boardDir);
+            const textOut = /@[a-z0-9]/i.test(runRes.assistantText)
+              ? runRes.assistantText.trim()
+              : `@coordinator ${runRes.assistantText.trim()}`;
+            appendBoardMessageUnlocked(boardDir, meta, {
+              agent: workerName,
+              text: textOut,
+              kind: 'post',
+            });
+          }
+        });
+        break;
+      }
+
+      if (attempt === 0) {
+        const parts = [];
+        if (guardRes.rolledBackFiles.length > 0) {
+          parts.push(
+            `[OWNERSHIP_VIOLATION_ROLLED_BACK] Unauthorized file modifications were automatically reverted: ${guardRes.rolledBackFiles.join(', ')}. ${guardRes.violations.map((v) => v.reason).join(' ')}`
+          );
+        }
+        if (stopRes.decision && stopRes.reason) {
+          parts.push(stopRes.reason);
+        }
+        retryFeedback = parts.join('\n');
+      }
+    }
+  } finally {
+    withBoardLock(boardDir, () => {
+      const roster = readBoardRoster(boardDir);
+      const m = roster.members[workerName];
+      if (m && m.state !== 'killed') {
+        m.state = 'waiting';
+        m.pid = null;
+        if (activeSessionId) m.cliSessionId = activeSessionId;
+        m.lastReadSeq = Math.max(Number(m.lastReadSeq || 0), claimed.headAtClaim);
+        m.updatedAt = new Date().toISOString();
+        writeBoardRoster(boardDir, roster);
+      }
+    });
+  }
+
+  return true;
+}
+
+const activeReactorState = new Map();
+
+/**
+ * Drains all pending Mode A CLI worker `@mention` turns concurrently across the roster.
+ * Safe to await in tests or trigger fire-and-forget from MCP / daemon.
+ */
+export async function drainReactorPendingTurns({ cwd = process.cwd() } = {}) {
+  const slug = pluginSlug();
+  const mainRoot = resolveCanonicalProjectRoot(cwd, slug);
+  const key = process.platform === 'win32' ? mainRoot.toLowerCase() : mainRoot;
+
+  const existing = activeReactorState.get(key);
+  if (existing) {
+    existing.nudged = true;
+    return existing.promise;
+  }
+
+  const stateObj = { nudged: false, promise: null };
+  stateObj.promise = (async () => {
+    const boardDir = boardDirPath(mainRoot, slug);
+    do {
+      stateObj.nudged = false;
+      for (let wave = 0; wave < 32; wave++) {
+        if (!fs.existsSync(path.join(boardDir, 'roster.json'))) break;
+        const candidateNames = withBoardLock(boardDir, () => {
+          const roster = readBoardRoster(boardDir);
+          const allMsgs = readAllMessages(boardDir);
+          const names = [];
+          for (const [wName, m] of Object.entries(roster.members)) {
+            if (m.executionMode !== 'cli' || m.state !== 'waiting') continue;
+            const since = Number(m.lastReadSeq || 0);
+            const hasWake = allMsgs.some(
+              (msg) => Number(msg.seq || 0) > since && messageWakesTarget(msg, wName, m.groupPrefix, true)
+            );
+            if (hasWake) names.push(wName);
+          }
+          return names;
+        });
+
+        if (candidateNames.length === 0) break;
+        const ran = await Promise.all(candidateNames.map((wName) => executeSingleWorkerTurnIfPending(mainRoot, wName)));
+        if (!ran.some(Boolean)) break;
+      }
+    } while (stateObj.nudged);
+  })().finally(() => {
+    activeReactorState.delete(key);
+  });
+
+  activeReactorState.set(key, stateObj);
+  return stateObj.promise;
+}
+
+function ensureDetachedReactorDaemon(mainRoot) {
+  const slug = pluginSlug();
+  const boardDir = boardDirPath(mainRoot, slug);
+  const daemonFile = path.join(boardDir, 'daemon.json');
+  if (fs.existsSync(daemonFile)) {
+    try {
+      const info = JSON.parse(fs.readFileSync(daemonFile, 'utf8'));
+      if (info?.pid && isPidAlive(info.pid)) {
+        return;
+      }
+    } catch {
+      /* stale daemon.json */
+    }
+  }
+
+  try {
+    const child = spawn(process.execPath, [import.meta.filename, 'daemon', '--cwd', mainRoot], {
+      cwd: mainRoot,
+      env: process.env,
+      detached: true,
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+  } catch {
+    // Fallback to in-process drain if detached spawn is restricted
+    void drainReactorPendingTurns({ cwd: mainRoot });
+  }
+}
+
+async function runEphemeralReactorDaemon(mainRoot) {
+  const slug = pluginSlug();
+  const boardDir = boardDirPath(mainRoot, slug);
+  fs.mkdirSync(boardDir, { recursive: true });
+  const daemonFile = path.join(boardDir, 'daemon.json');
+  atomicWriteJson(daemonFile, {
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    heartbeatAt: new Date().toISOString(),
+  });
+
+  let watcher = null;
+  let wakeSignal = null;
+  try {
+    watcher = fs.watch(boardDir, (_ev, filename) => {
+      if (!filename || filename === 'wakeup.seq' || filename === 'messages.jsonl') {
+        if (wakeSignal) wakeSignal();
+      }
+    });
+  } catch {
+    watcher = null;
+  }
+
+  try {
+    let idleTicks = 0;
+    while (idleTicks < 6) {
+      await drainReactorPendingTurns({ cwd: mainRoot });
+      const stillWorking = withBoardLock(boardDir, () => {
+        const roster = readBoardRoster(boardDir);
+        return Object.values(roster.members).some((m) => m.executionMode === 'cli' && m.state === 'working');
+      });
+      if (stillWorking) {
+        idleTicks = 0;
+      } else {
+        idleTicks++;
+      }
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, 120);
+        wakeSignal = () => {
+          clearTimeout(t);
+          idleTicks = 0;
+          resolve();
+        };
+      });
+    }
+  } finally {
+    if (watcher) {
+      try {
+        watcher.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      const cur = JSON.parse(fs.readFileSync(daemonFile, 'utf8'));
+      if (cur?.pid === process.pid) fs.rmSync(daemonFile, { force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+// ============================================================================
+// Core 4 MCP/CLI Tool Implementations (`swarm`, `post_message`, `read_board`, `swarm_wait`)
+// ============================================================================
+
+function validateWorkerBaseName(rawName) {
+  const clean = String(rawName || '').trim().toLowerCase();
+  if (!clean || !WORKER_NAME_RE.test(clean)) {
+    throw makeError(
+      'INVALID_WORKER_NAME',
+      `Invalid worker name "${rawName}" (must match ^[a-z0-9][a-z0-9_-]{0,23}$).`
+    );
+  }
+  if (RESERVED_WORKER_NAMES.has(clean) || clean.startsWith('coordinator-')) {
+    throw makeError('RESERVED_WORKER_NAME', `Worker name "${clean}" is reserved.`);
+  }
+  return clean;
+}
+
+export function handleSwarmAction({
+  cwd = process.cwd(),
+  action,
+  name = '',
+  brief = '',
+  model = '',
+  runner = '',
+  workspace = 'inherit',
+  tasks = null,
+  n = 1,
+  fork = '',
+  all = false,
+  title = '',
+  cleanup = false,
+  harvest = false,
+  executionMode = '',
+  callerRole = '',
+  spawnReactorInProcess = false,
+} = {}) {
+  const slug = pluginSlug();
+  const mainRoot = resolveCanonicalProjectRoot(cwd, slug);
+  const boardDir = boardDirPath(mainRoot, slug);
+  const act = String(action || '').trim().toLowerCase();
+
+  if (act === 'title') {
+    const cleanTitle = String(title || '').trim();
+    return withBoardLock(boardDir, () => {
+      const meta = readBoardMeta(boardDir);
+      meta.title = cleanTitle;
+      meta.updatedAt = new Date().toISOString();
+      atomicWriteJson(path.join(boardDir, 'meta.json'), meta);
+      return {
+        ok: true,
+        action: 'title',
+        title: cleanTitle,
+        swarmId: meta.swarmId,
+        open_board: `[Eureka Swarm Board] .${slug}/board/messages.jsonl`,
+      };
+    });
+  }
+
+  if (act === 'models') {
+    const runners = detectAvailableRunners();
+    const availableCli = SUPPORTED_CLI_RUNNERS.filter((r) => Boolean(runners[r]?.available));
+    const models = [];
+    for (const r of availableCli) {
+      for (const m of DEFAULT_MODEL_SUGGESTIONS[r]) models.push(m);
+    }
+    if (Boolean(all) || models.length === 0) {
+      models.push('subagent');
+    }
+    return {
+      ok: true,
+      action: 'models',
+      executionMode: availableCli.length > 0 && executionMode !== 'subagent' ? 'cli' : 'subagent',
+      availableRunners: availableCli,
+      models,
+    };
+  }
+
+  if (act === 'status') {
+    return withBoardLock(boardDir, () => {
+      const meta = readBoardMeta(boardDir);
+      const roster = readBoardRoster(boardDir);
+      const runners = detectAvailableRunners();
+      const availableCli = SUPPORTED_CLI_RUNNERS.filter((r) => Boolean(runners[r]?.available));
+      const members = Object.values(roster.members).map((m) => ({
+        name: m.name,
+        state: m.state,
+        runner: m.runner,
+        model: m.model || m.runner,
+        executionMode: m.executionMode,
+        workspace: m.workspace,
+        cwd: m.cwd,
+        pid: m.pid || null,
+        lastReadSeq: m.lastReadSeq ?? 0,
+      }));
+      return {
+        ok: true,
+        action: 'status',
+        swarmId: meta.swarmId,
+        title: meta.title || '',
+        head: meta.headSeq || 0,
+        executionMode: availableCli.length > 0 && executionMode !== 'subagent' ? 'cli' : 'subagent',
+        availableRunners: availableCli,
+        open_board: `[Eureka Swarm Board] .${slug}/board/messages.jsonl`,
+        members,
+      };
+    });
+  }
+
+  if (act === 'merge') {
+    return mergeWorktreeToMain({ cwd: mainRoot, name, cleanup: Boolean(cleanup) });
+  }
+
+  if (act === 'model') {
+    const targetName = String(name || callerRole || process.env.EUREKA_SWARM_ROLE || '').trim().toLowerCase();
+    if (!targetName || targetName === 'coordinator') {
+      return { ok: true, action: 'model', target: 'coordinator', model: String(model || '') };
+    }
+    return withBoardLock(boardDir, () => {
+      const roster = readBoardRoster(boardDir);
+      const m = roster.members[targetName];
+      if (!m) throw makeError('UNKNOWN_WORKER', `Worker "${targetName}" not found in roster.`);
+      if (m.state === 'working') {
+        throw makeError('WORKER_BUSY', `Worker "${targetName}" is currently working; switch model when waiting.`);
+      }
+      const resolved = resolveWorkerRunnerAndMode({
+        roleName: targetName,
+        runner,
+        model,
+        executionMode,
+        cwd: mainRoot,
+      });
+      m.runner = resolved.runner;
+      m.model = resolved.model;
+      m.executionMode = resolved.executionMode;
+      m.updatedAt = new Date().toISOString();
+      writeBoardRoster(boardDir, roster);
+      return {
+        ok: true,
+        action: 'model',
+        name: targetName,
+        runner: m.runner,
+        model: m.model,
+        executionMode: m.executionMode,
+      };
+    });
+  }
+
+  if (act === 'kill') {
+    const targetName = String(name || '').trim().toLowerCase();
+    if (!targetName) throw makeError('MISSING_WORKER_NAME', 'Worker "name" is required for kill.');
+
+    let harvestResult = null;
+    if (Boolean(harvest)) {
+      harvestResult = mergeWorktreeToMain({ cwd: mainRoot, name: targetName, cleanup: false });
+    }
+
+    return withBoardLock(boardDir, () => {
+      const roster = readBoardRoster(boardDir);
+      const m = roster.members[targetName];
+      if (!m) throw makeError('UNKNOWN_WORKER', `Worker "${targetName}" not found in roster.`);
+      if (m.pid && isPidAlive(m.pid)) {
+        try {
+          process.kill(m.pid, 'SIGTERM');
+        } catch {
+          /* ignore */
+        }
+      }
+      if (m.worktreePath) {
+        removeIsolatedWorktree(mainRoot, m);
+      }
+      m.state = 'killed';
+      m.pid = null;
+      m.worktreePath = null;
+      m.updatedAt = new Date().toISOString();
+      writeBoardRoster(boardDir, roster);
+      return {
+        ok: true,
+        action: 'kill',
+        name: targetName,
+        state: 'killed',
+        ...(harvestResult ? { harvest: harvestResult } : {}),
+      };
+    });
+  }
+
+  if (act === 'add') {
+    const baseName = validateWorkerBaseName(name);
+    const wsKind = String(workspace || 'inherit').trim().toLowerCase();
+    if (!['inherit', 'share', 'branch'].includes(wsKind)) {
+      throw makeError('INVALID_WORKSPACE_MODE', `Invalid workspace "${workspace}" (expected inherit, share, or branch).`);
+    }
+    const briefText = String(brief || '').trim();
+    if (!briefText) {
+      throw makeError('MISSING_BRIEF', 'A non-empty "brief" is required when adding a swarm worker.');
+    }
+
+    let taskSlices = [];
+    if (Array.isArray(tasks) && tasks.length > 0) {
+      taskSlices = tasks.map((t) => String(t ?? '').trim());
+    } else if (typeof tasks === 'string' && tasks.trim()) {
+      try {
+        const parsedTasks = JSON.parse(tasks);
+        if (Array.isArray(parsedTasks)) taskSlices = parsedTasks.map((t) => String(t ?? '').trim());
+        else taskSlices = tasks.split(',').map((s) => s.trim()).filter(Boolean);
+      } catch {
+        taskSlices = tasks.split(',').map((s) => s.trim()).filter(Boolean);
+      }
+    }
+
+    const numCopies = taskSlices.length > 0 ? taskSlices.length : Math.max(1, Math.floor(Number(n) || 1));
+    const specsToSpawn = [];
+    if (taskSlices.length > 0 || numCopies > 1) {
+      for (let i = 0; i < numCopies; i++) {
+        const wName = validateWorkerBaseName(`${baseName}-${i + 1}`);
+        const sliceBrief = taskSlices[i] ? `[Assigned Task Slice ${i + 1}/${numCopies}: ${taskSlices[i]}]\n${briefText}` : briefText;
+        specsToSpawn.push({ workerName: wName, groupPrefix: baseName, workerBrief: sliceBrief });
+      }
+    } else {
+      const shardPrefix = baseShardRole(baseName) !== baseName ? baseShardRole(baseName) : null;
+      specsToSpawn.push({ workerName: baseName, groupPrefix: shardPrefix, workerBrief: briefText });
+    }
+
+    const addResult = withBoardLock(boardDir, () => {
+      const meta = readBoardMeta(boardDir);
+      const roster = readBoardRoster(boardDir);
+      const availableRunners = detectAvailableRunners();
+
+      const added = [];
+      const subagentDispatch = [];
+      let latestSeq = meta.headSeq || 0;
+      let resolvedMode = 'cli';
+
+      for (const item of specsToSpawn) {
+        const existing = roster.members[item.workerName];
+        if (existing && existing.state !== 'killed') {
+          throw makeError(
+            'DUPLICATE_WORKER_NAME',
+            `Worker "${item.workerName}" is already active in the swarm (state="${existing.state}").`
+          );
+        }
+
+        const resolved = resolveWorkerRunnerAndMode({
+          roleName: item.workerName,
+          runner,
+          model,
+          executionMode,
+          availableRunners,
+          cwd: mainRoot,
+        });
+        resolvedMode = resolved.executionMode;
+
+        let workerCwd = mainRoot;
+        let worktreePath = null;
+        let worktreeBranch = null;
+        let baseCommit = null;
+
+        if (wsKind === 'share' || wsKind === 'branch') {
+          const wt = createIsolatedWorktree({
+            mainRoot,
+            swarmId: meta.swarmId,
+            workerName: item.workerName,
+            workspaceKind: wsKind,
+            slug,
+          });
+          workerCwd = wt.worktreePath;
+          worktreePath = wt.worktreePath;
+          worktreeBranch = wt.worktreeBranch;
+          baseCommit = wt.baseCommit;
+        }
+
+        const preBriefSeq = meta.headSeq || 0;
+        const taggedBrief = item.workerBrief.includes(`[swarm:${slug}]`)
+          ? `@${item.workerName} ${item.workerBrief}`
+          : `@${item.workerName} [swarm:${slug}] ${item.workerBrief}`;
+
+        const msg = appendBoardMessageUnlocked(boardDir, meta, {
+          agent: callerRole || process.env.EUREKA_SWARM_ROLE || 'coordinator',
+          text: taggedBrief,
+          kind: 'brief',
+        });
+        latestSeq = msg.seq;
+
+        let activeSnapshotId = null;
+        if (resolved.executionMode === 'subagent') {
+          activeSnapshotId = capturePreTurnSnapshot({
+            cwd: workerCwd,
+            role: item.workerName,
+            sessionId: `${meta.swarmId}:${item.workerName}`,
+          }).snapshotId;
+        }
+
+        const memberRecord = {
+          name: item.workerName,
+          groupPrefix: item.groupPrefix,
+          runner: resolved.runner,
+          model: resolved.model,
+          executionMode: resolved.executionMode,
+          state: 'waiting',
+          workspace: wsKind,
+          cwd: workerCwd,
+          worktreePath,
+          worktreeBranch,
+          baseCommit,
+          fork: fork ? String(fork) : null,
+          addedBy: callerRole || process.env.EUREKA_SWARM_ROLE || 'coordinator',
+          cliSessionId: null,
+          pid: null,
+          lastReadSeq: preBriefSeq,
+          turnStartSeq: preBriefSeq,
+          wakeCount: 0,
+          activeSnapshotId,
+          createdAt: msg.time,
+          updatedAt: msg.time,
+        };
+        roster.members[item.workerName] = memberRecord;
+        added.push({
+          name: item.workerName,
+          runner: resolved.runner,
+          model: resolved.model || resolved.runner,
+          executionMode: resolved.executionMode,
+          workspace: wsKind,
+          cwd: workerCwd,
+          seq: msg.seq,
+        });
+
+        if (resolved.executionMode === 'subagent') {
+          const skillFolder = roleToSkillFolderName(item.workerName, slug);
+          subagentDispatch.push({
+            worker: item.workerName,
+            cwd: workerCwd,
+            seq: msg.seq,
+            skillPath: skillFolder ? path.join(pluginRoot(), 'skills', skillFolder, 'SKILL.md') : null,
+            brief: taggedBrief,
+            instruction: `Dispatch your host's built-in subagent for @${item.workerName} in cwd="${workerCwd}". When done, call post_message({ as: "${item.workerName}", text: "@..." }) on ${slug}-board.`,
+          });
+        }
+      }
+
+      writeBoardRoster(boardDir, roster);
+
+      return {
+        ok: true,
+        action: 'add',
+        executionMode: resolvedMode,
+        added,
+        seq: latestSeq,
+        open_board: `[Eureka Swarm Board] .${slug}/board/messages.jsonl`,
+        ...(subagentDispatch.length > 0
+          ? {
+              subagentDispatch,
+              dispatchHint:
+                'No external CLI runner active (Mode B subagent mode): invoke your host native Subagent/Task tool for each entry in subagentDispatch.',
+            }
+          : {}),
+      };
+    });
+
+    if (addResult.executionMode === 'cli') {
+      if (spawnReactorInProcess) {
+        void drainReactorPendingTurns({ cwd: mainRoot });
+      } else {
+        ensureDetachedReactorDaemon(mainRoot);
+      }
+    }
+    return addResult;
+  }
+
+  throw makeError('UNKNOWN_SWARM_ACTION', `Unknown swarm action "${action}" (expected title, status, models, add, model, kill, or merge).`);
+}
+
+export function handlePostMessage({
+  cwd = process.cwd(),
+  text,
+  as = '',
+  spawnReactorInProcess = false,
+} = {}) {
+  const slug = pluginSlug();
+  const mainRoot = resolveCanonicalProjectRoot(cwd, slug);
+  const boardDir = boardDirPath(mainRoot, slug);
+  const msgText = String(text ?? '').trim();
+  if (!msgText) {
+    throw makeError('EMPTY_BOARD_MESSAGE', 'post_message requires non-empty "text".');
+  }
+
+  // Mode A CLI workers have deterministic `EUREKA_SWARM_ROLE` identity that cannot be spoofed via `as`
+  const sender =
+    process.env.EUREKA_SWARM_WORKER_MODE === 'cli' && process.env.EUREKA_SWARM_ROLE
+      ? process.env.EUREKA_SWARM_ROLE.trim().toLowerCase()
+      : String(as || process.env.EUREKA_SWARM_ROLE || 'coordinator')
+          .trim()
+          .replace(/^@+/, '')
+          .toLowerCase();
+
+  const postRes = withBoardLock(boardDir, () => {
+    const meta = readBoardMeta(boardDir);
+    const roster = readBoardRoster(boardDir);
+    const member = sender !== 'coordinator' ? roster.members[sender] : null;
+
+    // Mode B Transactional Gate: enforce TCB snapshot rollback + Stop contract BEFORE accepting worker board post!
+    if (member && member.executionMode === 'subagent') {
+      const workerCwd = member.cwd || mainRoot;
+      if (member.activeSnapshotId) {
+        const guardRes = verifyAndRollbackPostTurn({
+          snapshotId: member.activeSnapshotId,
+          cwd: workerCwd,
+          role: sender,
+          cleanupSnapshot: true,
+        });
+        member.activeSnapshotId = capturePreTurnSnapshot({
+          cwd: workerCwd,
+          role: sender,
+          sessionId: `${meta.swarmId}:${sender}`,
+        }).snapshotId;
+        writeBoardRoster(boardDir, roster);
+
+        if (guardRes.rolledBackFiles.length > 0) {
+          return {
+            ok: false,
+            code: 'OWNERSHIP_VIOLATION_ROLLED_BACK',
+            sender,
+            rolledBackFiles: guardRes.rolledBackFiles,
+            violations: guardRes.violations,
+            error: `OWNERSHIP_VIOLATION_ROLLED_BACK: Reverted unauthorized edits [${guardRes.rolledBackFiles.join(', ')}] before board handoff.`,
+          };
+        }
+      }
+
+      const postMentions = extractMentions(msgText);
+      const isHandoffOrFinalPost =
+        postMentions.length > 0 || /\[done\]|(?:_STATUS|VERDICT|EVOLVE_DECISION)\s*:/i.test(msgText);
+
+      if (isHandoffOrFinalPost) {
+        const stopCheck = evaluateStopContract(
+          { cwd: workerCwd },
+          {
+            explicitRole: sender,
+            cwd: workerCwd,
+            assistantText: msgText,
+            turnId: `subagent-post-${meta.headSeq || 0}`,
+            stateless: true,
+          }
+        );
+        if (stopCheck.decision === 'continue') {
+          return {
+            ok: false,
+            code: 'DELIVERY_CONTRACT_UNMET',
+            sender,
+            error: stopCheck.reason,
+          };
+        }
+      }
+    }
+
+    const msg = appendBoardMessageUnlocked(boardDir, meta, {
+      agent: sender,
+      text: msgText,
+      kind: 'post',
+    });
+
+    const hasCliTarget = Object.entries(roster.members).some(
+      ([wName, m]) =>
+        m.executionMode === 'cli' &&
+        m.state !== 'killed' &&
+        messageWakesTarget(msg, wName, m.groupPrefix, true)
+    );
+
+    // Refresh Mode B snapshot for any Mode B worker woken by this message
+    let rosterDirty = false;
+    for (const [wName, m] of Object.entries(roster.members)) {
+      if (m.executionMode === 'subagent' && m.state !== 'killed' && messageWakesTarget(msg, wName, m.groupPrefix, true)) {
+        if (!m.activeSnapshotId) {
+          m.activeSnapshotId = capturePreTurnSnapshot({
+            cwd: m.cwd || mainRoot,
+            role: wName,
+            sessionId: `${meta.swarmId}:${wName}`,
+          }).snapshotId;
+        }
+        m.turnStartSeq = msg.seq;
+        rosterDirty = true;
+      }
+    }
+    if (rosterDirty) {
+      writeBoardRoster(boardDir, roster);
+    }
+
+    return {
+      ok: true,
+      seq: msg.seq,
+      agent: msg.agent,
+      mentions: msg.mentions,
+      head: meta.headSeq,
+      _hasCliTarget: hasCliTarget,
+    };
+  });
+
+  if (!postRes.ok) {
+    const err = makeError(postRes.code || 'POST_REJECTED', postRes.error || 'Board post rejected.');
+    err.details = postRes;
+    throw err;
+  }
+
+  const { _hasCliTarget, ...publicRes } = postRes;
+  if (_hasCliTarget) {
+    if (spawnReactorInProcess) {
+      void drainReactorPendingTurns({ cwd: mainRoot });
+    } else {
+      ensureDetachedReactorDaemon(mainRoot);
+    }
+  }
+  return publicRes;
+}
+
+export function handleReadBoard({
+  cwd = process.cwd(),
+  since,
+  limit = 20,
+  seqs,
+  status = false,
+} = {}) {
+  const slug = pluginSlug();
+  const mainRoot = resolveCanonicalProjectRoot(cwd, slug);
+  const boardDir = boardDirPath(mainRoot, slug);
+  const meta = readBoardMeta(boardDir);
+  const allMsgs = readAllMessages(boardDir);
+  const head = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || meta.headSeq || 0) : Number(meta.headSeq || 0);
+
+  if (Boolean(status)) {
+    const roster = readBoardRoster(boardDir);
+    const members = Object.values(roster.members).map((m) => {
+      const lastPost = [...allMsgs].reverse().find((msg) => msg.agent === m.name) || null;
+      return {
+        name: m.name,
+        state: m.state,
+        runner: m.runner,
+        model: m.model || m.runner,
+        parkedSince: m.parkedSince ?? m.lastReadSeq ?? 0,
+        lastPost: lastPost ? { seq: lastPost.seq, time: lastPost.time, text: lastPost.text.slice(0, 160) } : null,
+      };
+    });
+    return { roster: members, head };
+  }
+
+  const maxLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 20)));
+
+  if (seqs !== undefined && seqs !== null && seqs !== '') {
+    const rawArr = Array.isArray(seqs)
+      ? seqs
+      : String(seqs)
+          .replace(/^\[|\]$/g, '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+    const wanted = new Set(rawArr.map(Number).filter((n) => Number.isInteger(n) && n > 0));
+    const filtered = allMsgs.filter((m) => wanted.has(Number(m.seq)));
+    return { messages: filtered, head };
+  }
+
+  if (since !== undefined && since !== null && since !== '') {
+    const sinceNum = Number(since);
+    const after = allMsgs.filter((m) => Number(m.seq || 0) > sinceNum).slice(0, maxLimit);
+    return { messages: after, head };
+  }
+
+  return { messages: allMsgs.slice(-maxLimit), head };
+}
+
+export async function handleSwarmWait({
+  cwd = process.cwd(),
+  since,
+  mentions_only = true,
+  timeout_sec,
+  timeoutMs,
+  as = '',
+} = {}) {
+  if (since === undefined || since === null || since === '') {
+    throw makeError('MISSING_SINCE_SEQ', 'swarm_wait requires "since" sequence number.');
+  }
+  const sinceNum = Number(since);
+  if (!Number.isFinite(sinceNum) || sinceNum < 0) {
+    throw makeError('INVALID_SINCE_SEQ', `Invalid "since" sequence number "${since}".`);
+  }
+  const mentionsOnly =
+    typeof mentions_only === 'boolean' ? mentions_only : !/^(?:false|0|no)$/i.test(String(mentions_only ?? 'true'));
+
+  const slug = pluginSlug();
+  const mainRoot = resolveCanonicalProjectRoot(cwd, slug);
+  const boardDir = boardDirPath(mainRoot, slug);
+  fs.mkdirSync(boardDir, { recursive: true });
+
+  const caller = String(as || process.env.EUREKA_SWARM_ROLE || 'coordinator')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+
+  const checkHit = () => {
+    const allMsgs = readAllMessages(boardDir);
+    const head = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || 0) : 0;
+    const after = allMsgs.filter((m) => Number(m.seq || 0) > sinceNum);
+    if (after.length === 0) return { hit: false, messages: [], head };
+
+    const roster = readBoardRoster(boardDir);
+    const groupPrefix = roster.members[caller]?.groupPrefix || null;
+    const woke = after.some((m) => messageWakesTarget(m, caller, groupPrefix, mentionsOnly));
+    return { hit: woke, messages: after, head };
+  };
+
+  // Step 1: 0ms synchronous fast-check BEFORE registering watchers (prevents sleeping through arrived messages!)
+  const initial = checkHit();
+  if (initial.hit) {
+    return {
+      messages: initial.messages,
+      head: initial.head,
+      woke: true,
+      elapsedMs: 0,
+    };
+  }
+
+  // Step 2: Mode A background CLI workers park immediately (`0MB` idle memory) instead of holding open a process
+  if (process.env.EUREKA_SWARM_WORKER_MODE === 'cli' && caller !== 'coordinator') {
+    withBoardLock(boardDir, () => {
+      const roster = readBoardRoster(boardDir);
+      if (roster.members[caller]) {
+        roster.members[caller].parkedSince = sinceNum;
+        roster.members[caller].lastReadSeq = Math.max(Number(roster.members[caller].lastReadSeq || 0), sinceNum);
+        writeBoardRoster(boardDir, roster);
+      }
+    });
+    return {
+      messages: [],
+      head: initial.head,
+      woke: false,
+      parked: true,
+      instruction: 'Unread queue is empty. End your turn now; the Swarm Reactor will resume you on the next @mention.',
+    };
+  }
+
+  // Step 3: Event-driven `fs.watch` + stat fallback + 55s anti-timeout heartbeat
+  const effectiveTimeoutMs =
+    timeoutMs !== undefined && timeoutMs !== null
+      ? Math.max(20, Number(timeoutMs))
+      : timeout_sec !== undefined && timeout_sec !== null
+        ? Math.max(20, Number(timeout_sec) * 1000)
+        : process.env.EUREKA_SWARM_WAIT_MS
+          ? Math.max(20, Number(process.env.EUREKA_SWARM_WAIT_MS))
+          : 55_000;
+
+  const startedAt = Date.now();
+  const wakeupFile = path.join(boardDir, 'wakeup.seq');
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let watcher = null;
+    let pollTimer = null;
+    let deadlineTimer = null;
+
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      if (watcher) {
+        try {
+          watcher.close();
+        } catch {
+          /* ignore */
+        }
+      }
+      if (pollTimer) clearInterval(pollTimer);
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      resolve(payload);
+    };
+
+    const probeNow = () => {
+      if (settled) return;
+      const cur = checkHit();
+      if (cur.hit) {
+        finish({
+          messages: cur.messages,
+          head: cur.head,
+          woke: true,
+          elapsedMs: Date.now() - startedAt,
+        });
+      }
+    };
+
+    try {
+      watcher = fs.watch(boardDir, (_eventType, filename) => {
+        if (!filename || filename === 'wakeup.seq' || filename === 'messages.jsonl') {
+          probeNow();
+        }
+      });
+    } catch {
+      watcher = null;
+    }
+
+    // Immediate post-watch re-check closes the microsecond registration window
+    probeNow();
+    if (settled) return;
+
+    let lastSeenMtime = fs.existsSync(wakeupFile) ? fs.statSync(wakeupFile).mtimeMs : 0;
+    pollTimer = setInterval(() => {
+      try {
+        const mtime = fs.existsSync(wakeupFile) ? fs.statSync(wakeupFile).mtimeMs : 0;
+        if (mtime !== lastSeenMtime) {
+          lastSeenMtime = mtime;
+          probeNow();
+        }
+      } catch {
+        /* ignore */
+      }
+    }, 120);
+
+    deadlineTimer = setTimeout(() => {
+      const cur = checkHit();
+      if (cur.hit) {
+        finish({
+          messages: cur.messages,
+          head: cur.head,
+          woke: true,
+          elapsedMs: Date.now() - startedAt,
+        });
+        return;
+      }
+      const roster = readBoardRoster(boardDir);
+      const activeWorkers = Object.values(roster.members)
+        .filter((m) => m.state === 'working')
+        .map((m) => ({ name: m.name, runner: m.runner, pid: m.pid || null }));
+      finish({
+        messages: cur.messages,
+        head: cur.head,
+        woke: false,
+        heartbeat: true,
+        status: activeWorkers.length > 0 ? 'still_running' : 'idle_heartbeat',
+        active_workers: activeWorkers,
+        next_call: {
+          tool: 'swarm_wait',
+          arguments: { since: cur.head, mentions_only: mentionsOnly },
+        },
+      });
+    }, effectiveTimeoutMs);
+  });
+}
+
+// ============================================================================
+// Stdio MCP Server (Adaptive `Content-Length` + `NDJSON` JSON-RPC 2.0)
+// ============================================================================
+
+const MCP_TOOLS_MANIFEST = [
+  {
+    name: 'swarm',
+    description:
+      'Manage the Eureka Research Swarm roster, shared/isolated git worktrees, and cross-CLI runners (actions: status, models, add, model, kill, title, merge).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'models', 'add', 'model', 'kill', 'title', 'merge'],
+          description: 'What to do: status, models, add, model, kill, title, or merge.',
+        },
+        name: { type: 'string', description: 'Worker roster name (e.g. res-lead, res-specialist, res-reviewer).' },
+        brief: { type: 'string', description: 'Worker assignment brief posted publicly on the board.' },
+        model: {
+          type: 'string',
+          description: 'Optional model or runner:model (e.g. codex:gpt-5.4, claude:claude-sonnet-4-6, gemini:gemini-2.5-pro).',
+        },
+        runner: {
+          type: 'string',
+          enum: ['claude', 'codex', 'gemini', 'subagent'],
+          description: 'Optional CLI runner for heterogeneous cross-CLI team mixing.',
+        },
+        workspace: {
+          type: 'string',
+          enum: ['inherit', 'share', 'branch'],
+          description: 'Workspace isolation mode; share/branch creates an isolated git worktree.',
+        },
+        tasks: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional per-worker slice targets when spawning a sharded group (<name>-1..k).',
+        },
+        n: { type: 'integer', description: 'Optional number of homogeneous copies to spawn.' },
+        fork: { type: 'string', description: 'Optional member to fork from.' },
+        all: { type: 'boolean', description: 'For models: include all fallback entries.' },
+        title: { type: 'string', description: 'Short title for the swarm.' },
+        cleanup: { type: 'boolean', description: 'For merge: remove worktree after clean merge.' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'post_message',
+    description: 'Post a message to the shared Eureka Swarm message board (@mention target workers or @coordinator).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'The message text to post.' },
+        as: { type: 'string', description: 'Optional sender role identity in Mode B subagent mode.' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'read_board',
+    description: 'Read messages from the shared Eureka Swarm board, oldest first.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        since: { type: 'integer', description: 'Return oldest messages strictly after this sequence number.' },
+        limit: { type: 'integer', description: 'Maximum messages to return (default 20).' },
+        seqs: { type: 'array', items: { type: 'integer' }, description: 'Return exact sequence numbers.' },
+        status: { type: 'boolean', description: 'Return member roster summary instead of messages.' },
+      },
+    },
+  },
+  {
+    name: 'swarm_wait',
+    description: 'Sleep with zero token cost until a matching message arrives on the Swarm board after `since`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        since: { type: 'integer', description: 'Highest sequence number already read.' },
+        mentions_only: { type: 'boolean', description: 'Wake only on @your-name, @group-prefix, or @all (default true).' },
+        timeout_sec: { type: 'number', description: 'Optional maximum wait window before returning a heartbeat.' },
+        as: { type: 'string', description: 'Optional caller role identity.' },
+      },
+      required: ['since'],
+    },
+  },
+];
+
+export function startMcpStdioServer({ cwd = process.cwd(), executionMode = '' } = {}) {
+  const slug = pluginSlug();
+  const baseCwd = path.resolve(cwd);
+  let rxBuf = Buffer.alloc(0);
+  let defaultFraming = 'ndjson';
+  let inFlightCount = 0;
+  let stdinEnded = false;
+
+  const sendFrame = (obj, framing) => {
+    const serialized = JSON.stringify(obj);
+    if (framing === 'content-length') {
+      const byteLen = Buffer.byteLength(serialized, 'utf8');
+      process.stdout.write(`Content-Length: ${byteLen}\r\n\r\n${serialized}`);
+    } else {
+      process.stdout.write(`${serialized}\n`);
+    }
+  };
+
+  const maybeFinishOnEof = () => {
+    if (stdinEnded && inFlightCount === 0 && activeReactorState.size === 0) {
+      // Allow event loop to drain naturally once stdout flushes
+      process.stdin.removeAllListeners();
+    }
+  };
+
+  const dispatchRpcObject = async (req, framing) => {
+    if (!isPlainObject(req)) {
+      sendFrame({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, framing);
+      return;
+    }
+    const hasId = Object.hasOwn(req, 'id') && req.id !== undefined;
+    const id = req.id;
+    const method = String(req.method || '');
+    const params = isPlainObject(req.params) ? req.params : {};
+
+    // JSON-RPC notifications (`notifications/initialized`, `notifications/cancelled`, etc.) have no `id`
+    if (!hasId) {
+      return;
+    }
+
+    if (method === 'initialize') {
+      const clientProto = typeof params.protocolVersion === 'string' && params.protocolVersion.trim()
+        ? params.protocolVersion.trim()
+        : '2024-11-05';
+      sendFrame(
+        {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion: clientProto,
+            capabilities: {
+              tools: { listChanged: false },
+            },
+            serverInfo: {
+              name: `${slug}-board`,
+              version: '2.0.0',
+            },
+          },
+        },
+        framing
+      );
+      return;
+    }
+
+    if (method === 'ping') {
+      sendFrame({ jsonrpc: '2.0', id, result: {} }, framing);
+      return;
+    }
+
+    if (method === 'tools/list') {
+      sendFrame({ jsonrpc: '2.0', id, result: { tools: MCP_TOOLS_MANIFEST } }, framing);
+      return;
+    }
+
+    if (method === 'resources/list') {
+      sendFrame({ jsonrpc: '2.0', id, result: { resources: [] } }, framing);
+      return;
+    }
+
+    if (method === 'prompts/list') {
+      sendFrame({ jsonrpc: '2.0', id, result: { prompts: [] } }, framing);
+      return;
+    }
+
+    if (method === 'tools/call') {
+      const toolName = String(params.name || '');
+      const args = isPlainObject(params.arguments) ? params.arguments : {};
+      const effectiveCwd = typeof args.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd) : baseCwd;
+
+      try {
+        let out;
+        if (toolName === 'swarm') {
+          out = handleSwarmAction({
+            ...args,
+            cwd: effectiveCwd,
+            executionMode: args.executionMode || executionMode,
+            spawnReactorInProcess: true,
+          });
+        } else if (toolName === 'post_message') {
+          out = handlePostMessage({
+            ...args,
+            cwd: effectiveCwd,
+            spawnReactorInProcess: true,
+          });
+        } else if (toolName === 'read_board') {
+          out = handleReadBoard({
+            ...args,
+            cwd: effectiveCwd,
+          });
+        } else if (toolName === 'swarm_wait') {
+          out = await handleSwarmWait({
+            ...args,
+            cwd: effectiveCwd,
+          });
+        } else {
+          sendFrame(
+            {
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32602, message: `Unknown tool "${toolName}".` },
+            },
+            framing
+          );
+          return;
+        }
+
+        sendFrame(
+          {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(out) }],
+              structuredContent: out,
+              isError: false,
+            },
+          },
+          framing
+        );
+      } catch (err) {
+        const errPayload = err?.details || {
+          ok: false,
+          code: err?.code || 'SWARM_TOOL_ERROR',
+          error: err instanceof Error ? err.message : String(err),
+        };
+        sendFrame(
+          {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(errPayload) }],
+              structuredContent: errPayload,
+              isError: true,
+            },
+          },
+          framing
+        );
+      }
+      return;
+    }
+
+    sendFrame(
+      {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Method not found: ${method}` },
+      },
+      framing
+    );
+  };
+
+  const enqueueRawMessage = (jsonText, framing) => {
+    let parsed;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch {
+      sendFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, framing);
+      return;
+    }
+    inFlightCount++;
+    Promise.resolve(dispatchRpcObject(parsed, framing))
+      .catch(() => {})
+      .finally(() => {
+        inFlightCount--;
+        maybeFinishOnEof();
+      });
+  };
+
+  const drainBuffer = (flushRemainder = false) => {
+    while (rxBuf.length > 0) {
+      let lead = 0;
+      while (lead < rxBuf.length && (rxBuf[lead] === 0x0d || rxBuf[lead] === 0x0a)) {
+        lead++;
+      }
+      if (lead > 0) rxBuf = rxBuf.subarray(lead);
+      if (rxBuf.length === 0) break;
+
+      const probeAscii = rxBuf.subarray(0, Math.min(rxBuf.length, 32)).toString('ascii');
+      if (/^content-length\s*:/i.test(probeAscii)) {
+        let sepIdx = rxBuf.indexOf('\r\n\r\n');
+        let sepLen = 4;
+        if (sepIdx === -1) {
+          sepIdx = rxBuf.indexOf('\n\n');
+          sepLen = 2;
+        }
+        if (sepIdx === -1) break;
+        const headerText = rxBuf.subarray(0, sepIdx).toString('ascii');
+        const m = /content-length\s*:\s*(\d+)/i.exec(headerText);
+        if (!m) {
+          rxBuf = rxBuf.subarray(sepIdx + sepLen);
+          continue;
+        }
+        const contentLen = parseInt(m[1], 10);
+        const bodyStart = sepIdx + sepLen;
+        if (rxBuf.length < bodyStart + contentLen) break;
+        const bodyText = rxBuf.subarray(bodyStart, bodyStart + contentLen).toString('utf8');
+        rxBuf = rxBuf.subarray(bodyStart + contentLen);
+        defaultFraming = 'content-length';
+        enqueueRawMessage(bodyText, 'content-length');
+      } else {
+        const nlIdx = rxBuf.indexOf(0x0a);
+        if (nlIdx === -1) {
+          if (flushRemainder) {
+            const tail = rxBuf.toString('utf8').trim();
+            rxBuf = Buffer.alloc(0);
+            if (tail) enqueueRawMessage(tail, defaultFraming);
+          }
+          break;
+        }
+        const line = rxBuf.subarray(0, nlIdx).toString('utf8').trim();
+        rxBuf = rxBuf.subarray(nlIdx + 1);
+        if (!line) continue;
+        defaultFraming = 'ndjson';
+        enqueueRawMessage(line, 'ndjson');
+      }
+    }
+  };
+
+  process.stdin.on('data', (chunk) => {
+    const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    rxBuf = rxBuf.length === 0 ? bufChunk : Buffer.concat([rxBuf, bufChunk]);
+    drainBuffer(false);
+  });
+
+  process.stdin.on('end', () => {
+    stdinEnded = true;
+    drainBuffer(true);
+    maybeFinishOnEof();
+  });
+}
+
+// ============================================================================
+// Live Terminal Watch Dashboard (`watch`) & CLI Entrypoint
+// ============================================================================
+
+function renderWatchSnapshot(mainRoot, slug) {
+  const statusRes = handleSwarmAction({ cwd: mainRoot, action: 'status' });
+  const boardRes = handleReadBoard({ cwd: mainRoot, limit: 12 });
+  const lines = [
+    `=== Eureka Swarm Live Board${statusRes.title ? `: ${statusRes.title}` : ''} (head=#${statusRes.head}, mode=${statusRes.executionMode}) ===`,
+    `Main Workspace: ${mainRoot}`,
+    '--- Roster ---',
+  ];
+  if (statusRes.members.length === 0) {
+    lines.push('  (no workers spawned yet)');
+  } else {
+    for (const m of statusRes.members) {
+      lines.push(`  @${m.name.padEnd(20)} [${m.state.padEnd(7)}] runner=${m.runner} workspace=${m.workspace}`);
+    }
+  }
+  lines.push('--- Recent Messages ---');
+  if (boardRes.messages.length === 0) {
+    lines.push('  (board empty)');
+  } else {
+    for (const msg of boardRes.messages) {
+      const preview = String(msg.text || '').replace(/\r?\n+/g, ' ').slice(0, 110);
+      lines.push(`  #${String(msg.seq).padEnd(3)} @${msg.agent}: ${preview}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+const KNOWN_SWARM_SUBCOMMANDS = new Set([
+  'mcp',
+  'title',
+  'status',
+  'models',
+  'add',
+  'model',
+  'kill',
+  'merge',
+  'post',
+  'read',
+  'wait',
+  'watch',
+  'daemon',
+]);
+
+const CLI_BOOLEAN_FLAGS = new Set(['mcp', 'json', 'all', 'status', 'cleanup', 'harvest', 'once', 'help']);
+
+function parseSwarmCliArgs(argv) {
+  const positionals = [];
+  const flagTokens = [];
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (typeof tok === 'string' && tok.startsWith('--')) {
+      const eq = tok.indexOf('=');
+      if (eq > 2) {
+        flagTokens.push(tok.slice(0, eq), tok.slice(eq + 1));
+        continue;
+      }
+      const key = tok.slice(2);
+      const next = argv[i + 1];
+      flagTokens.push(tok);
+      const nextIsSubcommand = positionals.length === 0 && next !== undefined && KNOWN_SWARM_SUBCOMMANDS.has(next);
+      if (
+        next !== undefined &&
+        !next.startsWith('--') &&
+        (!CLI_BOOLEAN_FLAGS.has(key) || /^(?:true|false|1|0|yes|no)$/i.test(next)) &&
+        !nextIsSubcommand
+      ) {
+        flagTokens.push(next);
+        i++;
+      }
+    } else if (typeof tok === 'string') {
+      positionals.push(tok);
+    }
+  }
+  return { positionals, flags: parseSafeFlags(flagTokens) };
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+if (isMain) {
+  const { positionals, flags } = parseSwarmCliArgs(process.argv.slice(2));
+  const sub = positionals[0] ? positionals[0].toLowerCase() : '';
+  const cwd = typeof flags.cwd === 'string' && flags.cwd.trim() ? flags.cwd.trim() : process.env.EUREKA_SWARM_CWD || process.cwd();
+  const executionMode = typeof flags['execution-mode'] === 'string' ? flags['execution-mode'] : '';
+
+  if (flags.help) {
+    console.log(
+      'Usage: swarm-mcp-server.mjs [--mcp | mcp | title | status | models | add | model | kill | merge | post | read | wait | watch] [--cwd <dir>] [--execution-mode <auto|cli|subagent>] [--json]'
+    );
+    process.exit(0);
+  }
+
+  // Launch Stdio MCP Server when `--mcp`, `mcp`, or invoked without subcommand on non-TTY stdio
+  if (flags.mcp === true || sub === 'mcp' || (!sub && !process.stdin.isTTY)) {
+    startMcpStdioServer({ cwd, executionMode });
+  } else if (sub === 'daemon') {
+    const mainRoot = resolveCanonicalProjectRoot(cwd);
+    runEphemeralReactorDaemon(mainRoot).catch((err) => {
+      process.stderr.write(`[swarm-daemon] ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    });
+  } else {
+    (async () => {
+      try {
+        let out;
+        if (sub === 'title' || sub === 'status' || sub === 'models' || sub === 'add' || sub === 'model' || sub === 'kill' || sub === 'merge') {
+          const briefText =
+            typeof flags['brief-file'] === 'string' && fs.existsSync(flags['brief-file'])
+              ? fs.readFileSync(flags['brief-file'], 'utf8')
+              : flags.brief || positionals.slice(1).join(' ');
+          out = handleSwarmAction({
+            cwd,
+            action: sub,
+            name: flags.name || '',
+            brief: briefText,
+            model: flags.model || '',
+            runner: flags.runner || '',
+            workspace: flags.workspace || 'inherit',
+            tasks: flags.tasks,
+            n: flags.n ?? 1,
+            fork: flags.fork || '',
+            all: Boolean(flags.all),
+            title: flags.title || positionals.slice(1).join(' '),
+            cleanup: Boolean(flags.cleanup),
+            harvest: Boolean(flags.harvest || flags.merge),
+            executionMode,
+          });
+        } else if (sub === 'post') {
+          out = handlePostMessage({
+            cwd,
+            text: flags.text ?? flags.message ?? positionals.slice(1).join(' '),
+            as: flags.as || '',
+          });
+        } else if (sub === 'read') {
+          out = handleReadBoard({
+            cwd,
+            since: flags.since,
+            limit: flags.limit ?? 20,
+            seqs: flags.seqs,
+            status: Boolean(flags.status),
+          });
+        } else if (sub === 'wait') {
+          out = await handleSwarmWait({
+            cwd,
+            since: flags.since ?? 0,
+            mentions_only: flags['mentions-only'],
+            timeout_sec: flags.timeout ?? flags['timeout-sec'],
+            timeoutMs: flags['timeout-ms'],
+            as: flags.as || '',
+          });
+        } else if (sub === 'watch') {
+          const slug = pluginSlug();
+          const mainRoot = resolveCanonicalProjectRoot(cwd, slug);
+          if (flags.once || !process.stdout.isTTY) {
+            console.log(renderWatchSnapshot(mainRoot, slug));
+            return;
+          }
+          const intervalMs = Math.max(250, Number(flags['interval-ms'] || 1000));
+          const printLoop = () => {
+            process.stdout.write('\x1Bc' + renderWatchSnapshot(mainRoot, slug) + '\n');
+          };
+          printLoop();
+          setInterval(printLoop, intervalMs);
+          return;
+        } else {
+          console.log(
+            'Commands: mcp | title | status | models | add | model | kill | merge | post | read | wait | watch'
+          );
+          process.exit(sub ? 2 : 0);
+        }
+
+        console.log(JSON.stringify(out, null, 2));
+      } catch (err) {
+        const payload = err?.details || {
+          ok: false,
+          code: err?.code || 'SWARM_CLI_ERROR',
+          error: err instanceof Error ? err.message : String(err),
+        };
+        if (flags.json) {
+          console.log(JSON.stringify(payload, null, 2));
+        } else {
+          console.error(payload.error || String(err));
+        }
+        process.exit(2);
+      }
+    })();
+  }
+}

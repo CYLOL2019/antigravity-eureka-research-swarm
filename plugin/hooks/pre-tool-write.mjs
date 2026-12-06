@@ -1,13 +1,63 @@
 #!/usr/bin/env node
 /**
- * Antigravity `PreToolUse` hook (`write_file|edit_file`):
+ * Universal 8-Host Pre-Write Ownership Hook (`pre-tool-write.mjs` v2.0).
+ *
+ * Supports explicit `--host <antigravity|claude|codex|gemini|cursor|vscode|windsurf|opencode>`
+ * plus automatic stdin JSON protocol sniffing (defaulting to native Antigravity when omitted).
  * Enforces coexistence-safe Swarm file-ownership boundaries, Hard Kernel Invariants,
- * raw experimental evidence immutability, and session-scoped freeze strictly for
- * sessions belonging to THIS plugin.
+ * multi-file `apply_patch` / `MultiEdit` validation, raw experimental evidence immutability,
+ * and session-scoped freeze strictly for sessions belonging to THIS plugin.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { checkSwarmOwnership, ownershipFilePath, projectFilePath, sanitizeId, stateRoot } from './lib-swarm-scope.mjs';
+import {
+  detectHostDialect,
+  encodePreWriteDecision,
+  extractHookCommonContext,
+  extractPreWriteTargets,
+  parseHostFlag,
+} from './lib-hook-adapter.mjs';
+import {
+  checkSwarmOwnership,
+  ownershipFilePath,
+  pluginSlug,
+  projectFilePath,
+  sanitizeId,
+  stateRoot,
+} from './lib-swarm-scope.mjs';
+
+function emitDecisionAndExit(host, decision) {
+  const encoded = encodePreWriteDecision(host, decision);
+  if (encoded.stderr) {
+    process.stderr.write(encoded.stderr);
+  }
+  if (encoded.stdout) {
+    process.stdout.write(encoded.stdout);
+  }
+  if (encoded.exitCode !== 0) {
+    process.exit(encoded.exitCode);
+  }
+}
+
+function safeHasActiveWorkspaceGuard(cwd, sessionId) {
+  if (process.env.EUREKA_SWARM_ACTIVE === '1' || process.env.EUREKA_SWARM_ROLE) {
+    return true;
+  }
+  const slug = pluginSlug();
+  try {
+    if (fs.existsSync(path.join(cwd, `.${slug}`, 'worktree-link.json'))) return true;
+    if (fs.existsSync(ownershipFilePath(cwd))) return true;
+    if (fs.existsSync(projectFilePath(cwd))) return true;
+  } catch {
+    return true;
+  }
+  if (sessionId) {
+    const cleanId = sanitizeId(sessionId);
+    if (fs.existsSync(path.join(stateRoot(), 'locks', `${cleanId}.json`))) return true;
+    if (fs.existsSync(path.join(stateRoot(), 'freeze-sessions', `${cleanId}.txt`))) return true;
+  }
+  return false;
+}
 
 let raw = '';
 process.stdin.setEncoding('utf8');
@@ -16,52 +66,52 @@ process.stdin.on('data', (chunk) => {
 });
 process.stdin.on('end', () => {
   let payload = {};
+  const explicitHost = parseHostFlag(process.argv.slice(2));
   try {
     payload = JSON.parse(raw || '{}');
-    const filePath = payload?.toolCall?.args?.Path;
-    if (typeof filePath !== 'string' || !filePath) {
-      process.stdout.write('{"decision":"allow"}\n');
+    const ctx = extractHookCommonContext(payload, process.argv.slice(2), explicitHost);
+    const targets = extractPreWriteTargets(payload, ctx.host);
+
+    if (targets.length === 0) {
+      if (payload?.tool_name === 'apply_patch' && safeHasActiveWorkspaceGuard(ctx.cwd, ctx.sessionId)) {
+        emitDecisionAndExit(ctx.host, {
+          allowed: false,
+          reason: `[${pluginSlug()}-lock] Malformed or unparseable apply_patch payload rejected while active guard is present (fail closed).`,
+        });
+        return;
+      }
+      emitDecisionAndExit(ctx.host, { allowed: true });
       return;
     }
 
-    const cwd = payload?.cwd || process.cwd();
-    const conversationId = payload?.conversationId || '';
-    const transcriptPath = payload?.transcriptPath || '';
-    const toolName = String(payload?.toolCall?.name || '');
-    const appendMode = Boolean(payload?.toolCall?.args?.Append);
-
-    const res = checkSwarmOwnership({
-      conversationId,
-      transcriptPath,
-      filePath,
-      cwd,
-      toolName,
-      appendMode,
-    });
-    if (!res.allowed) {
-      process.stdout.write(JSON.stringify({ decision: 'deny', reason: res.reason }) + '\n');
-      return;
+    for (const target of targets) {
+      const res = checkSwarmOwnership({
+        conversationId: ctx.sessionId,
+        transcriptPath: ctx.transcriptPath,
+        filePath: target.filePath,
+        cwd: ctx.cwd,
+        toolName: target.toolName,
+        appendMode: target.appendMode,
+        agentType: ctx.agentType,
+      });
+      if (!res.allowed) {
+        emitDecisionAndExit(ctx.host, { allowed: false, reason: res.reason });
+        return;
+      }
     }
-    process.stdout.write('{"decision":"allow"}\n');
+
+    emitDecisionAndExit(ctx.host, { allowed: true });
   } catch (err) {
-    // Fail-closed ONLY if a lock/freeze/ownership file for THIS plugin is actually active
+    const fallbackHost = explicitHost || detectHostDialect(payload, process.argv.slice(2)) || 'antigravity';
     const cwd = payload?.cwd || process.cwd();
-    const convId = payload?.conversationId || '';
-    const hasActiveGuard =
-      fs.existsSync(ownershipFilePath(cwd)) ||
-      fs.existsSync(projectFilePath(cwd)) ||
-      (convId && fs.existsSync(path.join(stateRoot(), 'locks', `${sanitizeId(convId)}.json`))) ||
-      (convId && fs.existsSync(path.join(stateRoot(), 'freeze-sessions', `${sanitizeId(convId)}.txt`)));
-
-    if (hasActiveGuard) {
-      process.stdout.write(
-        JSON.stringify({
-          decision: 'deny',
-          reason: `[swarm-hook] Hook error while active guard is present (fail closed): ${err instanceof Error ? err.message : String(err)}`,
-        }) + '\n'
-      );
+    const convId = String(payload?.conversationId || payload?.session_id || payload?.conversation_id || '');
+    if (safeHasActiveWorkspaceGuard(cwd, convId)) {
+      emitDecisionAndExit(fallbackHost, {
+        allowed: false,
+        reason: `[swarm-hook] Hook error while active guard is present (fail closed): ${err instanceof Error ? err.message : String(err)}`,
+      });
     } else {
-      process.stdout.write('{"decision":"allow"}\n');
+      emitDecisionAndExit(fallbackHost, { allowed: true });
     }
   }
 });

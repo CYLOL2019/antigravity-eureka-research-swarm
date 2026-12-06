@@ -20,6 +20,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  detectHostDialect,
+  encodeStopDecision,
+  normalizeAgentTypeToRole,
+  normalizeExplicitRoleEnv,
+  normalizeStopInput,
+  parseHostFlag,
+} from './lib-hook-adapter.mjs';
+import {
   FORBIDDEN_OBJECT_KEYS,
   baseShardRole,
   detectSwarmWorkerRole,
@@ -30,6 +38,7 @@ import {
   pluginRoot,
   pluginSlug,
   readProjectConfig,
+  resolveCanonicalProjectRoot,
   resolveDeepestRealPath,
   safeOwnGet,
   sanitizeId,
@@ -88,8 +97,17 @@ function hasPluginExtSkill(slug) {
   return false;
 }
 
+function safeControlRoot(cwd, slug) {
+  try {
+    return resolveCanonicalProjectRoot(cwd, slug);
+  } catch {
+    return cwd;
+  }
+}
+
 function hasNonEmptyMemoryRounds(cwd, slug) {
-  const topicsDir = path.join(cwd, `.${slug}`, 'memory', 'topics');
+  const root = safeControlRoot(cwd, slug);
+  const topicsDir = path.join(root, `.${slug}`, 'memory', 'topics');
   if (!fs.existsSync(topicsDir) || !fs.statSync(topicsDir).isDirectory()) return false;
   for (const entry of fs.readdirSync(topicsDir, { withFileTypes: true })) {
     if (entry.isDirectory() && hasNonEmptyFile(path.join(topicsDir, entry.name, 'rounds.jsonl'))) {
@@ -255,8 +273,9 @@ export const ROLE_CONTRACTS = {
             };
           }
         } else if (status === 'CONCLUDE') {
+          const ctrlRoot = safeControlRoot(ctx.cwd, ctx.slug);
           const hasPlan = hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'plan'));
-          const hasLedger = fs.existsSync(path.join(ctx.cwd, `.${ctx.slug}`, 'ledger.jsonl'));
+          const hasLedger = fs.existsSync(path.join(ctrlRoot, `.${ctx.slug}`, 'ledger.jsonl'));
           if (!hasPlan && !hasLedger) {
             return {
               ok: false,
@@ -410,7 +429,8 @@ export const ROLE_CONTRACTS = {
         };
       }
       if (ctx.hasExplicitCwd) {
-        const hasLedger = hasNonEmptyFile(path.join(ctx.cwd, `.${ctx.slug}`, 'ledger.jsonl'));
+        const ctrlRoot = safeControlRoot(ctx.cwd, ctx.slug);
+        const hasLedger = hasNonEmptyFile(path.join(ctrlRoot, `.${ctx.slug}`, 'ledger.jsonl'));
         const hasEvoDoc = hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'plan', 'evolution'));
         const hasMemRounds = hasNonEmptyMemoryRounds(ctx.cwd, ctx.slug);
         if (!hasLedger && !hasEvoDoc && !hasMemRounds) {
@@ -443,6 +463,7 @@ export const ROLE_CONTRACTS = {
       if (status === 'BLOCKED') return { ok: true };
       if (status === 'CLEANUP_DONE') {
         if (ctx.hasExplicitCwd) {
+          const ctrlRoot = safeControlRoot(ctx.cwd, ctx.slug);
           const reportFile = path.join(ctx.cwd, 'work', 'plan', 'schedule', 'cleanup-report.md');
           if (!hasNonEmptyFile(reportFile)) {
             return {
@@ -450,7 +471,7 @@ export const ROLE_CONTRACTS = {
               detail: 'declared SCHEDULE_STATUS: CLEANUP_DONE, but non-empty "work/plan/schedule/cleanup-report.md" does not exist on disk',
             };
           }
-          const resStateFile = path.join(ctx.cwd, `.${ctx.slug}`, 'resource-state.json');
+          const resStateFile = path.join(ctrlRoot, `.${ctx.slug}`, 'resource-state.json');
           if (!hasNonEmptyFile(resStateFile)) {
             return {
               ok: false,
@@ -460,7 +481,7 @@ export const ROLE_CONTRACTS = {
         }
         return { ok: true };
       }
-      if (ctx.hasExplicitCwd && !fs.existsSync(path.join(ctx.cwd, `.${ctx.slug}`, 'budget.json'))) {
+      if (ctx.hasExplicitCwd && !fs.existsSync(path.join(safeControlRoot(ctx.cwd, ctx.slug), `.${ctx.slug}`, 'budget.json'))) {
         return {
           ok: false,
           detail: `declared SCHEDULE_STATUS, but ".${ctx.slug}/budget.json" does not exist on disk`,
@@ -570,7 +591,8 @@ export const ROLE_CONTRACTS = {
             detail: `claimed FOUNDRY_STATUS: FORGED, but "${ownPath}" was not found on disk — run forge-agent-cli.mjs to register ownership`,
           };
         }
-        const hasWorkspaceSkill = hasNonEmptyFileIn(path.join(ctx.cwd, `.${ctx.slug}`, 'custom-skills'));
+        const ctrlRoot = safeControlRoot(ctx.cwd, ctx.slug);
+        const hasWorkspaceSkill = hasNonEmptyFileIn(path.join(ctrlRoot, `.${ctx.slug}`, 'custom-skills'));
         const hasPkgSkill = hasPluginExtSkill(ctx.slug);
         if (!hasWorkspaceSkill && !hasPkgSkill) {
           return {
@@ -694,7 +716,244 @@ function expectedSuffixesForWorkerRole(workerRole) {
   return [];
 }
 
-export function evaluateStopContract(payload) {
+function readPortableBoardContext(cwd, slug, workerRole, sessionId) {
+  const ctrlRoot = safeControlRoot(cwd, slug);
+  const boardDir = path.join(ctrlRoot, `.${slug}`, 'board');
+  const rosterPath = path.join(boardDir, 'roster.json');
+  const messagesPath = path.join(boardDir, 'messages.jsonl');
+
+  let rosterMembers = null;
+  if (fs.existsSync(rosterPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(rosterPath, 'utf8'));
+      if (isPlainObject(parsed?.members)) rosterMembers = parsed.members;
+      else if (isPlainObject(parsed)) rosterMembers = parsed;
+    } catch {
+      rosterMembers = null;
+    }
+  }
+
+  let matchedRole = workerRole || null;
+  let memberEntry = null;
+  if (rosterMembers) {
+    if (matchedRole && Object.hasOwn(rosterMembers, matchedRole) && isPlainObject(rosterMembers[matchedRole])) {
+      memberEntry = rosterMembers[matchedRole];
+    } else if (!matchedRole && sessionId) {
+      for (const [mName, mVal] of Object.entries(rosterMembers)) {
+        if (FORBIDDEN_OBJECT_KEYS.has(mName) || !isPlainObject(mVal)) continue;
+        if (mVal.cliSessionId === sessionId || mVal.sessionId === sessionId) {
+          matchedRole = mName;
+          memberEntry = mVal;
+          break;
+        }
+      }
+    }
+  }
+
+  const turnTexts = [];
+  let lastWakeSeq = Number.isFinite(Number(memberEntry?.turnStartSeq)) ? Number(memberEntry.turnStartSeq) : -1;
+  if (matchedRole && fs.existsSync(messagesPath)) {
+    try {
+      const rawLines = fs.readFileSync(messagesPath, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+      const parsedMsgs = [];
+      for (const line of rawLines) {
+        try {
+          parsedMsgs.push(JSON.parse(line));
+        } catch {
+          /* skip malformed line */
+        }
+      }
+      if (lastWakeSeq < 0) {
+        const base = baseShardRole(matchedRole);
+        for (const m of parsedMsgs) {
+          if (!isPlainObject(m) || m.agent === matchedRole) continue;
+          const mentions = Array.isArray(m.mentions) ? m.mentions : [];
+          const txt = typeof m.text === 'string' ? m.text : '';
+          const hit =
+            mentions.includes(matchedRole) ||
+            mentions.includes(base) ||
+            mentions.includes('all') ||
+            new RegExp(`@(?:${escapeRegExp(matchedRole)}|${escapeRegExp(base)}|all)\\b`, 'i').test(txt);
+          if (hit && Number.isFinite(Number(m.seq))) {
+            lastWakeSeq = Math.max(lastWakeSeq, Number(m.seq));
+          }
+        }
+      }
+      for (const m of parsedMsgs) {
+        if (!isPlainObject(m) || m.agent !== matchedRole) continue;
+        const seqNum = Number(m.seq ?? 0);
+        if (lastWakeSeq < 0 || seqNum > lastWakeSeq) {
+          if (typeof m.text === 'string' && m.text.trim()) {
+            turnTexts.push(m.text);
+          }
+        }
+      }
+    } catch {
+      /* ignore board read errors */
+    }
+  }
+
+  return {
+    matchedRole,
+    memberEntry,
+    lastWakeSeq,
+    turnTexts,
+  };
+}
+
+function evaluatePortableStopContract(payload, options, slug) {
+  const norm = normalizeStopInput(payload, options.argv || [], options.host || null);
+  if (norm.reentered) {
+    return {};
+  }
+
+  // Priority 1: `options.explicitRole` or `process.env.EUREKA_SWARM_ROLE` (Mode A O(1))
+  const envRoleInfo = normalizeExplicitRoleEnv(options.explicitRole ?? process.env.EUREKA_SWARM_ROLE ?? '', slug);
+  if (envRoleInfo.active && envRoleInfo.isCoordinator) {
+    return {};
+  }
+
+  // Priority 2: Host `agent_type` (`eureka-research-swarm-reviewer` -> `res-reviewer`)
+  const agentRoleInfo = !envRoleInfo.active ? normalizeAgentTypeToRole(norm.agentType, slug) : null;
+  if (agentRoleInfo && agentRoleInfo.isCoordinator) {
+    return {};
+  }
+
+  const candidateRole = envRoleInfo.active
+    ? envRoleInfo.role
+    : agentRoleInfo && agentRoleInfo.matchedPlugin
+      ? agentRoleInfo.role
+      : null;
+
+  const hasExplicitCwd =
+    (typeof options.cwd === 'string' && options.cwd.trim().length > 0) ||
+    (typeof payload?.cwd === 'string' && payload.cwd.trim().length > 0) ||
+    (Array.isArray(payload?.workspace_roots) && payload.workspace_roots.length > 0) ||
+    Boolean(process.env.EUREKA_SWARM_CWD);
+  const resolvedCwd = path.resolve(options.cwd || norm.cwd || process.cwd());
+
+  const boardCtx = readPortableBoardContext(resolvedCwd, slug, candidateRole, norm.sessionId);
+  const workerRole = candidateRole || boardCtx.matchedRole;
+  if (!workerRole) {
+    return null; // Fall back to Priority 3 (Antigravity transcriptPath)
+  }
+
+  const expectedSuffixes = expectedSuffixesForWorkerRole(workerRole);
+  if (expectedSuffixes.length === 0) {
+    return {};
+  }
+  const loadedRoleSuffix = expectedSuffixes[0];
+  const loadedSkill = loadedRoleSuffix.startsWith('ext-') ? loadedRoleSuffix : `${slug}-${loadedRoleSuffix}`;
+  const contract = loadedRoleSuffix.startsWith('ext-')
+    ? buildExtRoleContract(loadedRoleSuffix)
+    : Object.hasOwn(ROLE_CONTRACTS, loadedRoleSuffix)
+      ? ROLE_CONTRACTS[loadedRoleSuffix]
+      : null;
+  if (!contract) {
+    return {};
+  }
+
+  const assistantText =
+    typeof options.assistantText === 'string' ? options.assistantText : norm.lastAssistantMessage;
+  const combinedParts = [];
+  if (assistantText && assistantText.trim()) combinedParts.push(assistantText);
+  for (const bt of boardCtx.turnTexts) combinedParts.push(bt);
+  const combined = combinedParts.join('\n');
+  const trimmedAssistant = (assistantText || boardCtx.turnTexts[boardCtx.turnTexts.length - 1] || '').trim();
+
+  if (
+    trimmedAssistant.endsWith('?') ||
+    trimmedAssistant.endsWith('？') ||
+    /NEEDS_INPUT|STATUS:\s*BLOCKED|\[escalate\]/i.test(combined)
+  ) {
+    return {};
+  }
+
+  const sessionKey = norm.sessionId || `${workerRole}-${path.basename(resolvedCwd)}`;
+  const turnMarker =
+    options.turnId ||
+    norm.turnId ||
+    (boardCtx.lastWakeSeq >= 0 ? `seq${boardCtx.lastWakeSeq}` : `w${boardCtx.memberEntry?.wakeCount ?? 0}`);
+  const turnKey = `${turnMarker}:${loadedSkill}`;
+
+  let rec = null;
+  let recordFile = '';
+  if (!options.stateless) {
+    const gateDir = path.join(stateRoot(), 'stop-gate');
+    fs.mkdirSync(gateDir, { recursive: true });
+    recordFile = path.join(gateDir, `${sanitizeId(sessionKey)}.json`);
+    rec = Object.create(null);
+    if (fs.existsSync(recordFile)) {
+      try {
+        const parsedRec = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
+        if (isPlainObject(parsedRec)) {
+          for (const [k, v] of Object.entries(parsedRec)) {
+            if (!FORBIDDEN_OBJECT_KEYS.has(k) && typeof v === 'string') {
+              rec[k] = v;
+            }
+          }
+        }
+      } catch {
+        for (const k of Object.keys(rec)) delete rec[k];
+      }
+    }
+    if (Object.hasOwn(rec, turnKey) && rec[turnKey]) {
+      return {};
+    }
+  }
+
+  const effectiveWorkerCwd =
+    typeof boardCtx.memberEntry?.cwd === 'string' && fs.existsSync(boardCtx.memberEntry.cwd)
+      ? path.resolve(boardCtx.memberEntry.cwd)
+      : resolvedCwd;
+
+  const ctx = {
+    cwd: effectiveWorkerCwd,
+    hasExplicitCwd,
+    slug,
+  };
+
+  const rawEval = contract.check(combined, ctx);
+  const normalized = typeof rawEval === 'boolean' ? { ok: rawEval } : rawEval;
+
+  if (normalized?.ok) {
+    if (rec && recordFile) {
+      rec[turnKey] = 'met';
+      fs.writeFileSync(recordFile, JSON.stringify(rec, null, 2));
+    }
+    return {};
+  }
+
+  if (rec && recordFile) {
+    rec[turnKey] = 'blocked_once';
+    fs.writeFileSync(recordFile, JSON.stringify(rec, null, 2));
+  }
+  return {
+    decision: 'continue',
+    reason: `${contract.missingReason(loadedSkill, normalized?.detail)} (This gate blocks at most once per turn.)`,
+  };
+}
+
+export function evaluateStopContract(payload, options = {}) {
+  const slug = pluginSlug();
+
+  // Check Priority 1 (`EUREKA_SWARM_ROLE` / `options.explicitRole`) & Priority 2 (`agent_type` / board `roster.json`)
+  const isNativeAntigravityPayload =
+    !options.explicitRole &&
+    !process.env.EUREKA_SWARM_ROLE &&
+    !payload?.agent_type &&
+    !payload?.agent &&
+    !payload?.subagent_type &&
+    (payload?.terminationReason !== undefined || payload?.transcriptPath !== undefined);
+
+  if (!isNativeAntigravityPayload) {
+    const portableRes = evaluatePortableStopContract(payload || {}, options, slug);
+    if (portableRes !== null) {
+      return portableRes;
+    }
+  }
+
+  // Priority 3: Native Antigravity `transcriptPath` JSONL evaluation (100% preserved)
   if (
     payload?.continuationActive === true ||
     payload?.terminationReason !== 'NO_TOOL_CALL' ||
@@ -730,7 +989,6 @@ export function evaluateStopContract(payload) {
   }
   if (steps.length === 0) return {};
 
-  const slug = pluginSlug();
   const escapedSlug = escapeRegExp(slug);
   const skillPathRe = new RegExp(`[/\\\\]skills[/\\\\](${escapedSlug}-([a-z0-9-]+))[/\\\\]SKILL\\.md$`, 'i');
   const customExtSkillRe = new RegExp(
@@ -958,17 +1216,26 @@ export function evaluateStopContract(payload) {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 if (isMain) {
   let raw = '';
+  const argv = process.argv.slice(2);
+  const explicitHost = parseHostFlag(argv);
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
     raw += chunk;
   });
   process.stdin.on('end', () => {
+    let payload = {};
     try {
-      const payload = JSON.parse(raw || '{}');
-      const result = evaluateStopContract(payload);
-      process.stdout.write(JSON.stringify(result) + '\n');
+      payload = JSON.parse(raw || '{}');
+      const host = detectHostDialect(payload, argv, explicitHost);
+      const result = evaluateStopContract(payload, { argv, host });
+      const encoded = encodeStopDecision(host, result);
+      if (encoded.stderr) process.stderr.write(encoded.stderr);
+      if (encoded.stdout) process.stdout.write(encoded.stdout);
+      if (encoded.exitCode !== 0) process.exit(encoded.exitCode);
     } catch {
-      process.stdout.write('{}\n');
+      const host = explicitHost || detectHostDialect(payload, argv) || 'antigravity';
+      const encoded = encodeStopDecision(host, {});
+      if (encoded.stdout) process.stdout.write(encoded.stdout);
     }
   });
 }

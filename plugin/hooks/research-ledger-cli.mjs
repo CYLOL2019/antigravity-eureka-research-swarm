@@ -21,6 +21,7 @@ import {
   pluginSlug,
   projectFilePath,
   readProjectConfig,
+  resolveCanonicalProjectRoot,
   resolveDeepestRealPath,
   safeOwnGet,
   validateProjectManifestObject,
@@ -33,26 +34,26 @@ import {
   VALID_V13_MODALITIES,
   assertKickoffApproved,
   assertVerifiedEarlyStop,
-  candidatesFilePath,
-  challengesFilePath,
+  candidatesFilePath as candidatesFilePathCore,
+  challengesFilePath as challengesFilePathCore,
   checkRoundCleanroomViolations,
   deriveCostTier,
-  donorsRootDirPath,
+  donorsRootDirPath as donorsRootDirPathCore,
   evaluateAdaptiveChecklist,
-  eventsFilePath,
-  evolutionAuditChallenge,
-  evolutionChallenge,
+  eventsFilePath as eventsFilePathCore,
+  evolutionAuditChallenge as evolutionAuditChallengeCore,
+  evolutionChallenge as evolutionChallengeCore,
   evolutionFreezeMatrix,
   evolutionPropose,
-  experienceBoardFilePath,
+  experienceBoardFilePath as experienceBoardFilePathCore,
   harvestRoundBranchesSnapshot,
   hasForbiddenEnvelopeFlag,
   hasUnfairGainFlag,
   inspectSingleHumanMarkdown,
   kickoffApprove as kickoffApproveCore,
-  kickoffStatus,
-  memoryExportLineage,
-  memoryReplay,
+  kickoffStatus as kickoffStatusCore,
+  memoryExportLineage as memoryExportLineageCore,
+  memoryReplay as memoryReplayCore,
   normalizeContributionType,
   normalizeRoundMode,
   parseCommonMarkFenceLine,
@@ -60,38 +61,93 @@ import {
   parseRationalBigInt,
   pruneRoundCore,
   publishExperienceBoard,
-  readOpenChallenges,
-  readTopicChallenges,
+  readOpenChallenges as readOpenChallengesCore,
+  readTopicChallenges as readTopicChallengesCore,
   validateBranchId,
   validateExperienceItemsPreWrite,
 } from './lib-evolution-core.mjs';
 
 export function kickoffApprove({ cwd = process.cwd(), note = '' } = {}) {
+  const canonical = resolveCanonicalProjectRoot(cwd);
   return kickoffApproveCore({
-    cwd,
+    cwd: canonical,
     note,
     extraDocCheck: (resolvedDir) =>
       checkHumanDocs({ cwd: resolvedDir, requireTopicDoc: false, checkDeliverables: false }),
   });
 }
 
+export function kickoffStatus({ cwd = process.cwd(), ...rest } = {}) {
+  return kickoffStatusCore({ cwd: resolveCanonicalProjectRoot(cwd), ...rest });
+}
+
+export function candidatesFilePath(cwd, topicId) {
+  return candidatesFilePathCore(resolveCanonicalProjectRoot(cwd), topicId);
+}
+
+export function challengesFilePath(cwd, topicId) {
+  return challengesFilePathCore(resolveCanonicalProjectRoot(cwd), topicId);
+}
+
+export function donorsRootDirPath(cwd, topicId) {
+  return donorsRootDirPathCore(resolveCanonicalProjectRoot(cwd), topicId);
+}
+
+export function eventsFilePath(cwd, topicId) {
+  return eventsFilePathCore(resolveCanonicalProjectRoot(cwd), topicId);
+}
+
+export function experienceBoardFilePath(cwd, topicId) {
+  return experienceBoardFilePathCore(resolveCanonicalProjectRoot(cwd), topicId);
+}
+
+export function readOpenChallenges(cwd, topicId) {
+  return readOpenChallengesCore(resolveCanonicalProjectRoot(cwd), topicId);
+}
+
+export function readTopicChallenges(cwd, topicId) {
+  return readTopicChallengesCore(resolveCanonicalProjectRoot(cwd), topicId);
+}
+
+export function evolutionChallenge({ cwd = process.cwd(), ...rest } = {}) {
+  const resolvedLocal = path.resolve(cwd);
+  const canonical = resolveCanonicalProjectRoot(resolvedLocal);
+  if (canonical !== resolvedLocal) {
+    // Sync only missing verified raw evidence files referenced by whistleblowing challenge into mainRoot
+    const rawRefs = parseCsvList(rest.evidenceRefs ?? rest.evidence);
+    for (const ref of rawRefs) {
+      try {
+        const localSafe = resolveInsideWorkspace(resolvedLocal, ref, 'evidenceRef');
+        const mainTarget = path.join(canonical, ...localSafe.relPosix.split('/'));
+        if (fs.existsSync(localSafe.absPath) && !fs.existsSync(mainTarget)) {
+          fs.mkdirSync(path.dirname(mainTarget), { recursive: true });
+          fs.copyFileSync(localSafe.absPath, mainTarget);
+        }
+      } catch {
+        /* let evolutionChallengeCore validate and reject bad refs */
+      }
+    }
+  }
+  return evolutionChallengeCore({ cwd: canonical, ...rest });
+}
+
+export function evolutionAuditChallenge({ cwd = process.cwd(), ...rest } = {}) {
+  return evolutionAuditChallengeCore({ cwd: resolveCanonicalProjectRoot(cwd), ...rest });
+}
+
+export function memoryReplay({ cwd = process.cwd(), ...rest } = {}) {
+  return memoryReplayCore({ cwd: resolveCanonicalProjectRoot(cwd), ...rest });
+}
+
+export function memoryExportLineage({ cwd = process.cwd(), ...rest } = {}) {
+  return memoryExportLineageCore({ cwd: resolveCanonicalProjectRoot(cwd), ...rest });
+}
+
 export {
   BANNED_DOC_JARGON_PATTERNS,
-  candidatesFilePath,
-  challengesFilePath,
-  donorsRootDirPath,
-  eventsFilePath,
-  evolutionAuditChallenge,
-  evolutionChallenge,
   evolutionFreezeMatrix,
   evolutionPropose,
-  experienceBoardFilePath,
-  kickoffStatus,
-  memoryExportLineage,
-  memoryReplay,
   projectFilePath,
-  readOpenChallenges,
-  readTopicChallenges,
 };
 
 export const VALID_OUTCOME_TYPES = new Set([
@@ -121,7 +177,7 @@ function makeError(code, message) {
 }
 
 function controlDir(cwd) {
-  return path.join(path.resolve(cwd || process.cwd()), `.${pluginSlug()}`);
+  return path.join(resolveCanonicalProjectRoot(cwd || process.cwd()), `.${pluginSlug()}`);
 }
 
 export function budgetFilePath(cwd) {
@@ -536,11 +592,19 @@ export function lookupCache({ cwd = process.cwd(), fingerprint } = {}) {
   }
 
   let absArtifact = '';
+  const canonicalCwd = resolveCanonicalProjectRoot(resolvedCwd);
   if (typeof entry.artifactDir === 'string' && entry.artifactDir.trim()) {
     try {
       absArtifact = resolveInsideWorkspace(resolvedCwd, entry.artifactDir, 'cache artifactDir').absPath;
     } catch {
       absArtifact = '';
+    }
+    if ((!absArtifact || !hasNonEmptyArtifact(absArtifact)) && canonicalCwd !== resolvedCwd) {
+      try {
+        absArtifact = resolveInsideWorkspace(canonicalCwd, entry.artifactDir, 'cache artifactDir').absPath;
+      } catch {
+        absArtifact = '';
+      }
     }
   }
   if (!absArtifact || !hasNonEmptyArtifact(absArtifact)) {
@@ -880,12 +944,20 @@ export function approveSchedule({
 
   // 3. Enforce ARIS Smoke-Test Gate (`round:route` passed + non-empty in-workspace artifact on disk)
   const gate = safeOwnGet(bStatus.budget?.smokeGates, key);
+  const canonicalCwd = resolveCanonicalProjectRoot(resolvedCwd);
   let artifactAbs = '';
   if (isPlainObject(gate) && typeof gate.artifact === 'string' && gate.artifact.trim()) {
     try {
       artifactAbs = resolveInsideWorkspace(resolvedCwd, gate.artifact, 'smoke-gate artifact').absPath;
     } catch {
       artifactAbs = '';
+    }
+    if ((!artifactAbs || !hasNonEmptyArtifact(artifactAbs)) && canonicalCwd !== resolvedCwd) {
+      try {
+        artifactAbs = resolveInsideWorkspace(canonicalCwd, gate.artifact, 'smoke-gate artifact').absPath;
+      } catch {
+        artifactAbs = '';
+      }
     }
   }
   if (!isPlainObject(gate) || gate.passed !== true || !artifactAbs || !hasNonEmptyArtifact(artifactAbs)) {
@@ -2003,6 +2075,10 @@ export function initProjectWorkspace({
     'Thumbs.db',
     'PROJECT_STRUCTURE.md',
     'node_modules',
+    'opencode.json',
+    'AGENTS.md',
+    'CLAUDE.md',
+    'GEMINI.md',
   ]);
   const detectedUserPaths = [];
   for (const entry of fs.readdirSync(resolvedCwd, { withFileTypes: true })) {
@@ -2464,9 +2540,31 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
   }
 
   // 2. Junk filename sprawl & symlink check across workspace root and managed `work/` subtrees
+  const hostRootExemptNames = new Set([
+    `.${slug}`,
+    '.git',
+    'node_modules',
+    'work',
+    '.claude',
+    '.codex',
+    '.gemini',
+    '.cursor',
+    '.agents',
+    '.agent',
+    '.vscode',
+    '.windsurf',
+    '.opencode',
+    '.roo',
+    '.github',
+    '.clinerules',
+    '.cline',
+    '.mcp.json',
+    'opencode.json',
+    '.roomodes',
+  ]);
   if (fs.existsSync(resolvedCwd)) {
     for (const entry of fs.readdirSync(resolvedCwd, { withFileTypes: true })) {
-      if (entry.name === `.${slug}` || entry.name === '.git' || entry.name === 'node_modules' || entry.name === 'work') {
+      if (hostRootExemptNames.has(entry.name)) {
         continue;
       }
       if (isInsideMounted(entry.name)) continue;

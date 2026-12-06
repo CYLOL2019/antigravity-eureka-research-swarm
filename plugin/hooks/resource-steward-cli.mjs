@@ -32,6 +32,7 @@ import {
   parseSafeFlags,
   pluginSlug,
   readProjectConfig,
+  resolveCanonicalProjectRoot,
   resolveDeepestRealPath,
   safeOwnGet,
   stateRoot,
@@ -181,7 +182,8 @@ function validateTopicToken(rawTopic) {
 }
 
 export function computeWorkspaceHash(cwd = process.cwd()) {
-  const realCwd = resolveDeepestRealPath(path.resolve(cwd)).replace(/\\/g, '/');
+  const canonical = resolveCanonicalProjectRoot(cwd);
+  const realCwd = resolveDeepestRealPath(path.resolve(canonical)).replace(/\\/g, '/');
   const norm = process.platform === 'win32' ? realCwd.toLowerCase() : realCwd;
   return crypto.createHash('sha256').update(norm, 'utf8').digest('hex').slice(0, 12);
 }
@@ -191,7 +193,8 @@ export function workspaceTmpDirPath(cwd = process.cwd()) {
 }
 
 export function resourceStateFilePath(cwd = process.cwd()) {
-  return path.join(path.resolve(cwd), `.${pluginSlug()}`, 'resource-state.json');
+  const canonical = resolveCanonicalProjectRoot(cwd);
+  return path.join(path.resolve(canonical), `.${pluginSlug()}`, 'resource-state.json');
 }
 
 export function readResourceState(cwd = process.cwd()) {
@@ -2314,11 +2317,14 @@ function verifyManagedProcessOwnership(pid, rec, resolvedCwd, wsHash) {
     }
   }
 
+  const slug = pluginSlug();
   const realWs = resolveDeepestRealPath(resolvedCwd);
   const normWorkFwd = `${resolvedCwd.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')}/work/`;
   const normWorkBack = `${resolvedCwd.replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '')}\\work\\`;
   const realWorkFwd = `${realWs.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')}/work/`;
   const realWorkBack = `${realWs.replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '')}\\work\\`;
+  const normWtFwd = `${resolvedCwd.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')}/.${slug.toLowerCase()}/worktrees/`;
+  const normWtBack = `${resolvedCwd.replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '')}\\.${slug.toLowerCase()}\\worktrees\\`;
   const wsTmpFwd = workspaceTmpDirPath(resolvedCwd).replace(/\\/g, '/').toLowerCase();
   const wsTmpBack = workspaceTmpDirPath(resolvedCwd).replace(/\//g, '\\').toLowerCase();
 
@@ -2330,12 +2336,14 @@ function verifyManagedProcessOwnership(pid, rec, resolvedCwd, wsHash) {
   if (lowerEnv.includes(`eureka_swarm_workspace_hash=${wsHash.toLowerCase()}`)) return true;
   if (lowerCmd.includes(wsHash.toLowerCase())) return true;
 
-  // 2. Live command line or process cwd strictly anchored inside `<cwd>/work/` or workspace tmpdir (never bare repo root!)
+  // 2. Live command line or process cwd strictly anchored inside `<cwd>/work/`, child worktree, or workspace tmpdir
   if (
     lowerCmd.includes(normWorkFwd) ||
     lowerCmd.includes(normWorkBack) ||
     lowerCmd.includes(realWorkFwd) ||
     lowerCmd.includes(realWorkBack) ||
+    lowerCmd.includes(normWtFwd) ||
+    lowerCmd.includes(normWtBack) ||
     lowerCmd.includes(wsTmpFwd) ||
     lowerCmd.includes(wsTmpBack)
   ) {

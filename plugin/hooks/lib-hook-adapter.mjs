@@ -1,0 +1,675 @@
+/**
+ * Universal 8-Host Hook Protocol Sniffer & Dialect Encoder/Decoder (v2.0).
+ *
+ * Supported dialects (`--host <dialect>` + automatic stdin JSON structure sniffing):
+ *   - `antigravity` (default fallback; 100% native Antigravity 2.0 compatibility)
+ *   - `claude`      (Anthropic Claude Code CLI: PreToolUse / Stop / SubagentStop)
+ *   - `codex`       (OpenAI Codex CLI: PreToolUse incl. multi-file `apply_patch` / Stop / SubagentStop)
+ *   - `gemini`      (Google Gemini CLI: BeforeTool / AfterAgent, pure JSON stdout)
+ *   - `cursor`      (Cursor IDE: preToolUse / beforeFileEdit / stop / subagentStop)
+ *   - `vscode`      (VS Code Copilot: PreToolUse / Stop / SubagentStop)
+ *   - `windsurf`    (Windsurf Cascade: pre_write_code -> exit 2 + stderr on deny)
+ *   - `opencode`    (OpenCode plugin bridge: args.filePath | path)
+ */
+import { baseShardRole, isPlainObject, pluginSlug } from './lib-swarm-scope.mjs';
+
+export const SUPPORTED_HOST_DIALECTS = new Set([
+  'antigravity',
+  'claude',
+  'codex',
+  'gemini',
+  'cursor',
+  'vscode',
+  'windsurf',
+  'opencode',
+]);
+
+const HOST_DIALECT_ALIASES = new Map([
+  ['agy', 'antigravity'],
+  ['google-antigravity', 'antigravity'],
+  ['claude-code', 'claude'],
+  ['claudecode', 'claude'],
+  ['openai-codex', 'codex'],
+  ['codex-cli', 'codex'],
+  ['gemini-cli', 'gemini'],
+  ['vscode-copilot', 'vscode'],
+  ['copilot', 'vscode'],
+  ['github-copilot', 'vscode'],
+  ['cascade', 'windsurf'],
+]);
+
+export function normalizeHostDialect(rawHost) {
+  if (typeof rawHost !== 'string' || !rawHost.trim()) return null;
+  const clean = rawHost.trim().toLowerCase();
+  if (SUPPORTED_HOST_DIALECTS.has(clean)) return clean;
+  if (HOST_DIALECT_ALIASES.has(clean)) return HOST_DIALECT_ALIASES.get(clean);
+  return null;
+}
+
+/**
+ * Extracts explicit `--host <dialect>` from process argv (supports `--host foo` and `--host=foo`).
+ */
+export function parseHostFlag(argv = process.argv.slice(2)) {
+  if (!Array.isArray(argv)) return null;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = String(argv[i] || '');
+    if (arg === '--host' && typeof argv[i + 1] === 'string') {
+      return normalizeHostDialect(argv[i + 1]);
+    }
+    if (arg.startsWith('--host=')) {
+      return normalizeHostDialect(arg.slice('--host='.length));
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves active host dialect via:
+ *   1. Explicit `--host <dialect>` CLI argument (or `options.host`)
+ *   2. Payload JSON structural fingerprinting
+ *   3. Default `'antigravity'` (guarantees 100% native Antigravity compatibility when `--host` is omitted)
+ */
+export function detectHostDialect(payload = {}, argv = process.argv.slice(2), explicitHost = null) {
+  const fromArg = normalizeHostDialect(explicitHost) || parseHostFlag(argv);
+  if (fromArg) return fromArg;
+
+  if (!isPlainObject(payload)) return 'antigravity';
+
+  // 1. Native Antigravity camelCase fingerprint
+  if (
+    isPlainObject(payload.toolCall) ||
+    typeof payload.hookEventName === 'string' ||
+    typeof payload.terminationReason === 'string' ||
+    typeof payload.continuationActive === 'boolean' ||
+    (typeof payload.conversationId === 'string' && !Array.isArray(payload.workspace_roots))
+  ) {
+    return 'antigravity';
+  }
+
+  // 2. Windsurf Cascade (`pre_write_code` / `post_cascade_response` / `tool_info`)
+  if (
+    payload.agent_action_name === 'pre_write_code' ||
+    payload.agent_action_name === 'post_cascade_response' ||
+    isPlainObject(payload.tool_info) ||
+    typeof payload.trajectory_id === 'string'
+  ) {
+    return 'windsurf';
+  }
+
+  // 3. OpenCode (`tool.execute.before` / `sessionID` + `args`)
+  if (
+    payload.hook_event_name === 'tool.execute.before' ||
+    payload.event === 'tool.execute.before' ||
+    (typeof payload.sessionID === 'string' && (isPlainObject(payload.args) || typeof payload.tool === 'string')) ||
+    (isPlainObject(payload.args) && typeof payload.args.filePath === 'string' && !payload.toolCall)
+  ) {
+    return 'opencode';
+  }
+
+  // 4. Google Gemini CLI (`BeforeTool` / `AfterAgent` / `prompt_response`)
+  if (
+    payload.hook_event_name === 'BeforeTool' ||
+    payload.hook_event_name === 'AfterAgent' ||
+    typeof payload.prompt_response === 'string'
+  ) {
+    return 'gemini';
+  }
+
+  // 5. Cursor IDE (`preToolUse` / `beforeFileEdit` / `stop` / `subagentStop` / `workspace_roots` / `loop_count`)
+  if (
+    payload.hook_event_name === 'preToolUse' ||
+    payload.hook_event_name === 'beforeFileEdit' ||
+    payload.hook_event_name === 'stop' ||
+    payload.hook_event_name === 'subagentStop' ||
+    Array.isArray(payload.workspace_roots) ||
+    typeof payload.loop_count === 'number'
+  ) {
+    return 'cursor';
+  }
+
+  // 6. OpenAI Codex CLI (`apply_patch` or `turn_id` on snake_case hook payload)
+  if (
+    payload.tool_name === 'apply_patch' ||
+    (typeof payload.turn_id === 'string' && typeof payload.hook_event_name === 'string')
+  ) {
+    return 'codex';
+  }
+
+  // 7. Claude Code / VS Code Copilot (`PreToolUse` / `Stop` / `SubagentStop` / `tool_input`)
+  if (
+    payload.hook_event_name === 'PreToolUse' ||
+    payload.hook_event_name === 'Stop' ||
+    payload.hook_event_name === 'SubagentStop' ||
+    isPlainObject(payload.tool_input) ||
+    typeof payload.last_assistant_message === 'string' ||
+    typeof payload.stop_hook_active === 'boolean'
+  ) {
+    return 'claude';
+  }
+
+  return 'antigravity';
+}
+
+/**
+ * Extracts all target file operations from a Codex / OpenCode `apply_patch` body.
+ * Parses `*** Add File:`, `*** Update File:`, `*** Delete File:`, and `*** Move to:` headers.
+ */
+export function extractApplyPatchPaths(rawPatchText) {
+  if (typeof rawPatchText !== 'string' || !rawPatchText) return [];
+  const results = [];
+  const seen = new Set();
+  const headerRe = /^\*\*\*\s+(Add File|Update File|Delete File|Move to):\s*(.+?)\s*$/gm;
+  let m;
+  while ((m = headerRe.exec(rawPatchText)) !== null) {
+    const op = m[1];
+    const filePath = m[2].trim();
+    if (!filePath) continue;
+    const normalizedTool = op === 'Add File' ? 'write_file' : 'edit_file';
+    const dedupeKey = `${normalizedTool}::${filePath}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    results.push({
+      filePath,
+      toolName: normalizedTool,
+      appendMode: false,
+      patchOp: op,
+    });
+  }
+  return results;
+}
+
+function classifyWriteOrEditTool(rawToolName) {
+  const t = String(rawToolName || '').trim().toLowerCase();
+  if (
+    t === 'edit_file' ||
+    t === 'edit' ||
+    t === 'multiedit' ||
+    t === 'notebookedit' ||
+    t === 'strreplace' ||
+    t === 'replace' ||
+    t === 'replace_string_in_file' ||
+    t === 'editnotebook' ||
+    t === 'patch' ||
+    t === 'apply_patch' ||
+    t === 'beforefileedit'
+  ) {
+    return 'edit_file';
+  }
+  return 'write_file';
+}
+
+/**
+ * Extracts normalized Pre-Write target list `[{ filePath, toolName, appendMode }]`
+ * across all 8 host protocols (including multi-file `apply_patch` and `MultiEdit`).
+ */
+export function extractPreWriteTargets(payload = {}, host = 'antigravity') {
+  if (!isPlainObject(payload)) return [];
+  const targets = [];
+  const pushTarget = (filePath, toolName = 'write_file', appendMode = false) => {
+    if (typeof filePath !== 'string') return;
+    const trimmed = filePath.trim();
+    if (!trimmed) return;
+    targets.push({
+      filePath: trimmed,
+      toolName: classifyWriteOrEditTool(toolName),
+      appendMode: Boolean(appendMode),
+    });
+  };
+
+  // 1. Antigravity (`toolCall.args.Path`)
+  if (isPlainObject(payload.toolCall)) {
+    const tcArgs = isPlainObject(payload.toolCall.args) ? payload.toolCall.args : {};
+    const p = tcArgs.Path ?? tcArgs.file_path ?? tcArgs.path;
+    if (typeof p === 'string' && p.trim()) {
+      targets.push({
+        filePath: p.trim(),
+        toolName: String(payload.toolCall.name || 'write_file'),
+        appendMode: Boolean(tcArgs.Append ?? tcArgs.append),
+      });
+      return targets;
+    }
+  }
+
+  const rawToolName = String(
+    payload.tool_name || payload.tool || payload.agent_action_name || payload.hook_event_name || ''
+  );
+
+  // 2. Codex / OpenCode `apply_patch` extraction (`tool_input.command | input | patch`)
+  const ti = payload.tool_input;
+  const candidatePatchStrings = [];
+  if (typeof ti === 'string') {
+    candidatePatchStrings.push(ti);
+  } else if (isPlainObject(ti)) {
+    if (typeof ti.command === 'string') candidatePatchStrings.push(ti.command);
+    else if (Array.isArray(ti.command)) candidatePatchStrings.push(ti.command.map(String).join('\n'));
+    if (typeof ti.input === 'string') candidatePatchStrings.push(ti.input);
+    if (typeof ti.patch === 'string') candidatePatchStrings.push(ti.patch);
+    if (typeof ti.patchText === 'string') candidatePatchStrings.push(ti.patchText);
+  }
+  if (isPlainObject(payload.args)) {
+    if (typeof payload.args.patch === 'string') candidatePatchStrings.push(payload.args.patch);
+    if (typeof payload.args.patchText === 'string') candidatePatchStrings.push(payload.args.patchText);
+    if (typeof payload.args.command === 'string') candidatePatchStrings.push(payload.args.command);
+  }
+  if (typeof payload.patch === 'string') candidatePatchStrings.push(payload.patch);
+  if (typeof payload.input === 'string') candidatePatchStrings.push(payload.input);
+
+  if (
+    rawToolName === 'apply_patch' ||
+    rawToolName === 'patch' ||
+    host === 'codex' ||
+    candidatePatchStrings.some((s) => s.includes('*** ') && /(?:Add|Update|Delete) File:|Move to:/.test(s))
+  ) {
+    for (const patchStr of candidatePatchStrings) {
+      for (const item of extractApplyPatchPaths(patchStr)) {
+        targets.push(item);
+      }
+    }
+  }
+
+  // 3. Claude / VSCode / Cursor / Gemini `tool_input` (`file_path | path | notebook_path | filePath` + `edits[]`)
+  if (isPlainObject(ti)) {
+    const primary = ti.file_path ?? ti.path ?? ti.notebook_path ?? ti.filePath ?? ti.target_file;
+    const appendFlag = Boolean(ti.append ?? ti.Append);
+    if (typeof primary === 'string' && primary.trim()) {
+      pushTarget(primary, rawToolName, appendFlag);
+    }
+    if (Array.isArray(ti.files)) {
+      for (const f of ti.files) {
+        if (typeof f === 'string') pushTarget(f, rawToolName, appendFlag);
+        else if (isPlainObject(f)) pushTarget(f.file_path ?? f.path ?? f.filePath, rawToolName, appendFlag);
+      }
+    }
+    if (Array.isArray(ti.edits)) {
+      for (const ed of ti.edits) {
+        if (isPlainObject(ed)) {
+          const ep = ed.file_path ?? ed.path ?? ed.filePath;
+          if (typeof ep === 'string' && ep.trim()) {
+            pushTarget(ep, 'edit_file', false);
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Windsurf (`tool_info.file_path`)
+  if (isPlainObject(payload.tool_info)) {
+    const wfPath = payload.tool_info.file_path ?? payload.tool_info.path;
+    const edits = Array.isArray(payload.tool_info.edits) ? payload.tool_info.edits : [];
+    const hasNonEmptyOld = edits.some((e) => isPlainObject(e) && typeof e.old_string === 'string' && e.old_string.length > 0);
+    pushTarget(wfPath, hasNonEmptyOld ? 'edit_file' : 'write_file', false);
+  }
+
+  // 5. OpenCode (`args.filePath | path | file_path`)
+  if (isPlainObject(payload.args)) {
+    const ocPath = payload.args.filePath ?? payload.args.path ?? payload.args.file_path;
+    pushTarget(ocPath, rawToolName || 'write_file', Boolean(payload.args.append));
+  }
+
+  // 6. Top-level fallback (`Cursor beforeFileEdit` or generic `{ file_path | filePath | path }`)
+  if (targets.length === 0) {
+    const topPath = payload.file_path ?? payload.filePath ?? payload.notebook_path ?? payload.path;
+    if (typeof topPath === 'string' && topPath.trim()) {
+      pushTarget(topPath, rawToolName || 'write_file', Boolean(payload.append));
+    }
+  }
+
+  // Deduplicate while preserving strictest tool classification (`edit_file` wins over `write_file`)
+  const byPath = new Map();
+  for (const t of targets) {
+    const prev = byPath.get(t.filePath);
+    if (!prev) {
+      byPath.set(t.filePath, t);
+    } else if (t.toolName === 'edit_file') {
+      byPath.set(t.filePath, t);
+    }
+  }
+  return [...byPath.values()];
+}
+
+const SUFFIX_TO_CANONICAL_ROLE = new Map([
+  ['lead', 'res-lead'],
+  ['res-lead', 'res-lead'],
+  ['librarian', 'res-librarian'],
+  ['res-librarian', 'res-librarian'],
+  ['methodologist', 'res-methodologist'],
+  ['res-methodologist', 'res-methodologist'],
+  ['specialist', 'res-specialist'],
+  ['res-specialist', 'res-specialist'],
+  ['synthesizer', 'res-synthesizer'],
+  ['res-synthesizer', 'res-synthesizer'],
+  ['reviewer', 'res-reviewer'],
+  ['res-reviewer', 'res-reviewer'],
+  ['evolver', 'res-evolver'],
+  ['res-evolver', 'res-evolver'],
+  ['scheduler', 'res-scheduler'],
+  ['res-scheduler', 'res-scheduler'],
+  ['arch', 'fw-architect'],
+  ['architect', 'fw-architect'],
+  ['fw-architect', 'fw-architect'],
+  ['dev', 'fw-developer'],
+  ['developer', 'fw-developer'],
+  ['fw-developer', 'fw-developer'],
+  ['integrator', 'fw-integrator'],
+  ['fw-integrator', 'fw-integrator'],
+  ['reproducer', 'fw-reproducer'],
+  ['fw-reproducer', 'fw-reproducer'],
+  ['foundry', 'role-foundry'],
+  ['role-foundry', 'role-foundry'],
+  ['planner', 'lead-planner'],
+  ['lead-planner', 'lead-planner'],
+  ['producer', 'producer'],
+  ['verifier', 'auditor'],
+  ['auditor', 'auditor'],
+]);
+
+const DIRECT_EUREKA_ROSTER_ROLES = new Set([
+  'res-lead',
+  'res-librarian',
+  'res-methodologist',
+  'res-specialist',
+  'res-synthesizer',
+  'res-reviewer',
+  'res-evolver',
+  'res-scheduler',
+  'fw-architect',
+  'fw-developer',
+  'fw-integrator',
+  'fw-reproducer',
+  'role-foundry',
+]);
+
+/**
+ * Maps Claude/Codex/Cursor/OpenCode `agent_type` (or explicit role token) to a canonical Eureka Swarm roster role.
+ * Examples:
+ *   - `"eureka-research-swarm-reviewer"`         -> `{ role: "res-reviewer", isCoordinator: false, matchedPlugin: true }`
+ *   - `"eureka-research-swarm:ers-specialist-2"` -> `{ role: "res-specialist-2", isCoordinator: false, matchedPlugin: true }`
+ *   - `"Explore"` (unrelated built-in subagent)  -> `{ role: null, isCoordinator: false, matchedPlugin: false }`
+ */
+export function normalizeAgentTypeToRole(rawAgentType, slug = pluginSlug()) {
+  if (typeof rawAgentType !== 'string' || !rawAgentType.trim()) {
+    return { role: null, isCoordinator: false, matchedPlugin: false };
+  }
+  let token = rawAgentType.trim().replace(/^@+/, '').toLowerCase();
+  const normSlug = String(slug || 'eureka-research-swarm').trim().toLowerCase();
+
+  let hasExplicitNamespace = false;
+  if (token.includes(':')) {
+    const [ns, rest] = token.split(':', 2);
+    if (ns !== normSlug && ns !== 'ers' && !ns.startsWith(`${normSlug}-`)) {
+      // Explicitly namespaced to a foreign plugin -> ignore!
+      return { role: null, isCoordinator: false, matchedPlugin: false };
+    }
+    hasExplicitNamespace = true;
+    token = rest;
+  }
+
+  if (token === normSlug || token === `${normSlug}-swarm` || token === `${normSlug}-coordinator` || token === 'ers-coordinator') {
+    return { role: null, isCoordinator: true, matchedPlugin: true };
+  }
+  if (hasExplicitNamespace && (token === 'swarm' || token === 'coordinator' || token === 'orchestrator')) {
+    return { role: null, isCoordinator: true, matchedPlugin: true };
+  }
+
+  if (token.startsWith(`${normSlug}-`)) {
+    hasExplicitNamespace = true;
+    token = token.slice(normSlug.length + 1);
+  } else if (token.startsWith('ers-')) {
+    hasExplicitNamespace = true;
+    token = token.slice(4);
+  }
+
+  const shardMatch = /^(.+?)(-\d+)$/.exec(token);
+  const baseToken = shardMatch ? shardMatch[1] : token;
+  const shardSuffix = shardMatch ? shardMatch[2] : '';
+
+  if (baseToken.startsWith('ext-') && /^ext-[a-z0-9][a-z0-9-]{1,19}$/.test(baseToken)) {
+    return {
+      role: `${baseToken}${shardSuffix}`,
+      isCoordinator: false,
+      matchedPlugin: true,
+    };
+  }
+
+  if (DIRECT_EUREKA_ROSTER_ROLES.has(baseToken)) {
+    return {
+      role: `${baseToken}${shardSuffix}`,
+      isCoordinator: false,
+      matchedPlugin: true,
+    };
+  }
+
+  if (hasExplicitNamespace && SUFFIX_TO_CANONICAL_ROLE.has(baseToken)) {
+    const mappedBase = SUFFIX_TO_CANONICAL_ROLE.get(baseToken);
+    return {
+      role: `${mappedBase}${shardSuffix}`,
+      isCoordinator: false,
+      matchedPlugin: true,
+    };
+  }
+
+  return { role: null, isCoordinator: false, matchedPlugin: false };
+}
+
+/**
+ * Normalizes an explicit `EUREKA_SWARM_ROLE` env/option value.
+ */
+export function normalizeExplicitRoleEnv(rawRole, slug = pluginSlug()) {
+  if (typeof rawRole !== 'string' || !rawRole.trim()) {
+    return { role: null, isCoordinator: false, active: false };
+  }
+  const clean = rawRole.trim().replace(/^@+/, '').toLowerCase();
+  if (clean === 'coordinator' || clean === 'orchestrator') {
+    return { role: null, isCoordinator: true, active: true };
+  }
+  const fromAgent = normalizeAgentTypeToRole(clean, slug);
+  if (fromAgent.isCoordinator) {
+    return { role: null, isCoordinator: true, active: true };
+  }
+  if (fromAgent.role) {
+    return { role: fromAgent.role, isCoordinator: false, active: true };
+  }
+  const base = baseShardRole(clean);
+  if (SUFFIX_TO_CANONICAL_ROLE.has(base)) {
+    const shardSuffix = clean.slice(base.length);
+    return { role: `${SUFFIX_TO_CANONICAL_ROLE.get(base)}${shardSuffix}`, isCoordinator: false, active: true };
+  }
+  return { role: clean, isCoordinator: false, active: true };
+}
+
+/**
+ * Extracts normalized workspace `cwd` and session identifier across all 8 host hook payloads.
+ */
+export function extractHookCommonContext(payload = {}, argv = process.argv.slice(2), explicitHost = null) {
+  const host = detectHostDialect(payload, argv, explicitHost);
+  const rawCwd =
+    (typeof payload?.cwd === 'string' && payload.cwd.trim()) ||
+    (Array.isArray(payload?.workspace_roots) && typeof payload.workspace_roots[0] === 'string' && payload.workspace_roots[0].trim()) ||
+    (Array.isArray(payload?.workspacePaths) && typeof payload.workspacePaths[0] === 'string' && payload.workspacePaths[0].trim()) ||
+    process.env.EUREKA_SWARM_CWD ||
+    process.cwd();
+
+  const sessionId = String(
+    payload?.conversationId ||
+      payload?.session_id ||
+      payload?.conversation_id ||
+      payload?.sessionID ||
+      payload?.trajectory_id ||
+      process.env.EUREKA_SWARM_SESSION_ID ||
+      ''
+  );
+  const transcriptPath = String(payload?.transcriptPath || payload?.transcript_path || '');
+  const agentType = String(payload?.agent_type || payload?.agent || payload?.subagent_type || '');
+
+  return {
+    host,
+    cwd: rawCwd,
+    sessionId,
+    transcriptPath,
+    agentType,
+  };
+}
+
+/**
+ * Encodes Pre-Write allow/deny verdict into the exact stdout/stderr/exitCode required by each host.
+ */
+export function encodePreWriteDecision(host, { allowed, reason = '' }) {
+  const dialect = normalizeHostDialect(host) || 'antigravity';
+  const msg = String(reason || 'Blocked by Eureka Research Swarm ownership guard.');
+
+  if (allowed) {
+    switch (dialect) {
+      case 'claude':
+      case 'codex':
+      case 'vscode':
+        return { stdout: '', stderr: '', exitCode: 0 };
+      case 'gemini':
+        return { stdout: '{}\n', stderr: '', exitCode: 0 };
+      case 'cursor':
+        return { stdout: '{"permission":"allow"}\n', stderr: '', exitCode: 0 };
+      case 'windsurf':
+        return { stdout: '', stderr: '', exitCode: 0 };
+      case 'opencode':
+      case 'antigravity':
+      default:
+        return { stdout: '{"decision":"allow"}\n', stderr: '', exitCode: 0 };
+    }
+  }
+
+  switch (dialect) {
+    case 'claude':
+    case 'codex':
+    case 'vscode':
+      return {
+        stdout:
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'deny',
+              permissionDecisionReason: msg,
+            },
+          }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+    case 'gemini':
+      return {
+        stdout: JSON.stringify({ decision: 'deny', reason: msg }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+    case 'cursor':
+      return {
+        stdout:
+          JSON.stringify({
+            permission: 'deny',
+            user_message: msg,
+            agent_message: msg,
+          }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+    case 'windsurf':
+      return {
+        stdout: '',
+        stderr: msg + '\n',
+        exitCode: 2,
+      };
+    case 'opencode':
+    case 'antigravity':
+    default:
+      return {
+        stdout: JSON.stringify({ decision: 'deny', reason: msg }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+  }
+}
+
+/**
+ * Extracts normalized Stop / SubagentStop / AfterAgent fields, including re-entry loop flags.
+ */
+export function normalizeStopInput(payload = {}, argv = process.argv.slice(2), explicitHost = null) {
+  const ctx = extractHookCommonContext(payload, argv, explicitHost);
+  const reentered =
+    payload?.continuationActive === true ||
+    payload?.stop_hook_active === true ||
+    Number(payload?.loop_count ?? 0) >= 1 ||
+    (ctx.host === 'cursor' && typeof payload?.status === 'string' && payload.status !== 'completed');
+
+  const lastAssistantMessage =
+    typeof payload?.last_assistant_message === 'string'
+      ? payload.last_assistant_message
+      : typeof payload?.prompt_response === 'string'
+        ? payload.prompt_response
+        : typeof payload?.assistant_message === 'string'
+          ? payload.assistant_message
+          : typeof payload?.response === 'string'
+            ? payload.response
+            : '';
+
+  return {
+    ...ctx,
+    reentered,
+    lastAssistantMessage,
+    turnId: payload?.turn_id ? String(payload.turn_id) : '',
+  };
+}
+
+/**
+ * Encodes `evaluateStopContract` output (`{}` allow vs `{ decision: 'continue', reason }` block)
+ * into each host's exact Stop / SubagentStop / AfterAgent protocol.
+ */
+export function encodeStopDecision(host, evalResult = {}) {
+  const dialect = normalizeHostDialect(host) || 'antigravity';
+  const shouldBlock =
+    Boolean(evalResult) &&
+    (evalResult.decision === 'continue' || evalResult.decision === 'block' || evalResult.decision === 'deny') &&
+    typeof evalResult.reason === 'string' &&
+    evalResult.reason.length > 0;
+
+  if (!shouldBlock) {
+    switch (dialect) {
+      case 'claude':
+      case 'codex':
+      case 'vscode':
+        return { stdout: '', stderr: '', exitCode: 0 };
+      case 'gemini':
+      case 'cursor':
+      case 'antigravity':
+      default:
+        return { stdout: '{}\n', stderr: '', exitCode: 0 };
+    }
+  }
+
+  const reason = evalResult.reason;
+  switch (dialect) {
+    case 'claude':
+    case 'codex':
+    case 'vscode':
+      return {
+        stdout: JSON.stringify({ decision: 'block', reason }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+    case 'gemini':
+      return {
+        stdout: JSON.stringify({ decision: 'deny', reason }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+    case 'cursor':
+      return {
+        stdout: JSON.stringify({ followup_message: reason }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+    case 'antigravity':
+    default:
+      return {
+        stdout: JSON.stringify({ decision: 'continue', reason }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+  }
+}

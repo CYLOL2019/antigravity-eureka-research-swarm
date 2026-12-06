@@ -231,12 +231,140 @@ export function freezeSessionsDir() {
   return d;
 }
 
+export function readWorktreeLink(cwd = process.cwd(), slug = pluginSlug()) {
+  const startAbs = path.resolve(cwd || process.cwd());
+  const stopTmp = path.resolve(os.tmpdir());
+  const stopHome = path.resolve(homeDir());
+  let cur = startAbs;
+
+  while (true) {
+    const ctrlDir = path.join(cur, `.${slug}`);
+    const linkPath = path.join(ctrlDir, 'worktree-link.json');
+    let ctrlStat = null;
+    try {
+      ctrlStat = fs.lstatSync(ctrlDir);
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        const e = new Error(`[${slug}-lock] Unreadable control directory "${ctrlDir}" (fail closed).`);
+        e.code = 'CORRUPT_WORKTREE_LINK';
+        throw e;
+      }
+    }
+
+    if (ctrlStat) {
+      if (ctrlStat.isSymbolicLink()) {
+        const e = new Error(`[${slug}-lock] Control directory "${ctrlDir}" cannot be a symbolic link (fail closed).`);
+        e.code = 'SYMLINK_FORBIDDEN_IN_WORKTREE_LINK';
+        throw e;
+      }
+      let linkStat = null;
+      try {
+        linkStat = fs.lstatSync(linkPath);
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') {
+          const e = new Error(`[${slug}-lock] Unreadable worktree-link.json "${linkPath}" (fail closed).`);
+          e.code = 'CORRUPT_WORKTREE_LINK';
+          throw e;
+        }
+      }
+
+      if (linkStat) {
+        if (linkStat.isSymbolicLink() || !linkStat.isFile()) {
+          const e = new Error(
+            `[${slug}-lock] worktree-link.json ("${linkPath}") cannot be a symbolic link or non-file (fail closed).`
+          );
+          e.code = 'SYMLINK_FORBIDDEN_IN_WORKTREE_LINK';
+          throw e;
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(fs.readFileSync(linkPath, 'utf8'));
+        } catch {
+          const e = new Error(`[${slug}-lock] Corrupt JSON in worktree-link.json ("${linkPath}") (fail closed).`);
+          e.code = 'CORRUPT_WORKTREE_LINK';
+          throw e;
+        }
+        if (!isPlainObject(parsed) || typeof parsed.mainRoot !== 'string' || !parsed.mainRoot.trim()) {
+          const e = new Error(
+            `[${slug}-lock] Invalid worktree-link.json ("${linkPath}"): non-empty string "mainRoot" is required.`
+          );
+          e.code = 'CORRUPT_WORKTREE_LINK';
+          throw e;
+        }
+        const rawMain = parsed.mainRoot.trim();
+        if (rawMain.includes('\0') || hasWindowsAdsStream(rawMain)) {
+          const e = new Error(`[${slug}-lock] Unsafe mainRoot "${rawMain}" in worktree-link.json.`);
+          e.code = 'CORRUPT_WORKTREE_LINK';
+          throw e;
+        }
+        const absMain = path.resolve(cur, rawMain);
+        let mainStat = null;
+        try {
+          mainStat = fs.lstatSync(absMain);
+        } catch {
+          mainStat = null;
+        }
+        if (!mainStat || mainStat.isSymbolicLink() || !mainStat.isDirectory()) {
+          const e = new Error(
+            `[${slug}-lock] worktree-link.json mainRoot "${absMain}" does not exist or is a symbolic link / non-directory.`
+          );
+          e.code = 'INVALID_WORKTREE_MAIN_ROOT';
+          throw e;
+        }
+        return {
+          isWorktree: true,
+          worktreeRoot: cur,
+          mainRoot: absMain,
+          worker: typeof parsed.worker === 'string' && parsed.worker.trim() ? parsed.worker.trim() : null,
+          baseCommit: typeof parsed.baseCommit === 'string' && parsed.baseCommit.trim() ? parsed.baseCommit.trim() : null,
+          linkPath,
+        };
+      }
+
+      if (ctrlStat.isDirectory()) {
+        // Already at a primary project root (`.${slug}` exists without `worktree-link.json`)
+        break;
+      }
+    }
+
+    const parent = path.dirname(cur);
+    if (parent === cur || parent === stopTmp || parent === stopHome) {
+      break;
+    }
+    cur = parent;
+  }
+
+  return {
+    isWorktree: false,
+    worktreeRoot: null,
+    mainRoot: startAbs,
+    worker: null,
+    baseCommit: null,
+    linkPath: null,
+  };
+}
+
+export function resolveCanonicalProjectRoot(cwd = process.cwd(), slug = pluginSlug()) {
+  return readWorktreeLink(cwd, slug).mainRoot;
+}
+
 export function ownershipFilePath(cwd) {
-  return path.join(cwd, `.${pluginSlug()}`, 'ownership.json');
+  const slug = pluginSlug();
+  try {
+    const wt = readWorktreeLink(cwd, slug);
+    if (wt.isWorktree) {
+      return path.join(wt.mainRoot, `.${slug}`, 'ownership.json');
+    }
+  } catch {
+    /* fall back to local path so corrupt link fails closed in readProjectConfig/checkSwarmOwnership */
+  }
+  return path.join(cwd, `.${slug}`, 'ownership.json');
 }
 
 export function projectFilePath(cwd) {
-  return path.join(cwd, `.${pluginSlug()}`, 'project.json');
+  const slug = pluginSlug();
+  const root = resolveCanonicalProjectRoot(cwd, slug);
+  return path.join(root, `.${slug}`, 'project.json');
 }
 
 export function isValidBaselineSlug(raw) {
@@ -335,7 +463,20 @@ function sanitizePlainManifest(obj) {
 }
 
 export function readProjectConfig(baseDir, slug = pluginSlug()) {
-  const p = path.join(baseDir, `.${slug}`, 'project.json');
+  let effectiveBase = baseDir;
+  try {
+    effectiveBase = resolveCanonicalProjectRoot(baseDir, slug);
+  } catch (err) {
+    const fallbackPath = path.join(baseDir, `.${slug}`, 'worktree-link.json');
+    return {
+      exists: true,
+      corrupt: true,
+      project: null,
+      path: fallbackPath,
+      reason: err instanceof Error ? err.message : `[${slug}-lock] Corrupt worktree-link.json (fail closed).`,
+    };
+  }
+  const p = path.join(effectiveBase, `.${slug}`, 'project.json');
   let lst;
   try {
     lst = fs.lstatSync(p);
@@ -663,19 +804,75 @@ function matchesProtectedEntry(rawEntry, normFile, baseDir) {
   return normFile === normTarget || normFile.startsWith(normTarget + '/');
 }
 
-function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slug, toolName, appendMode, role, baseRole }) {
+function enforceHardControlFileLocks(normFile, filePath, ctrlDirBase, slug, allowInsideWorktreeRoot = null) {
+  const ctrlRoot = normalizePosix(path.join(ctrlDirBase, `.${slug}`), ctrlDirBase).replace(/\/+$/g, '');
+  if (normFile !== ctrlRoot && !normFile.startsWith(ctrlRoot + '/')) return null;
+  const sub = normFile === ctrlRoot ? '' : normFile.slice(ctrlRoot.length + 1).toLowerCase();
+
+  if (sub === 'board' || sub.startsWith('board/')) {
+    return {
+      allowed: false,
+      code: 'BOARD_DIRECT_WRITE_FORBIDDEN',
+      reason: `[${slug}-lock] Zero-Trust Swarm Board Guard: Direct write_file/edit_file access to "${filePath}" is forbidden; use swarm-mcp-server.mjs tools (post_message / swarm).`,
+    };
+  }
+  if (sub === 'worktree-link.json') {
+    return {
+      allowed: false,
+      code: 'WORKTREE_LINK_WRITE_FORBIDDEN',
+      reason: `[${slug}-lock] Zero-Trust Worktree Link Guard: Direct write_file/edit_file access to "${filePath}" is forbidden.`,
+    };
+  }
+  if (sub === 'worktrees' || sub.startsWith('worktrees/')) {
+    if (allowInsideWorktreeRoot) {
+      const normWt = normalizePosix(allowInsideWorktreeRoot, allowInsideWorktreeRoot).replace(/\/+$/g, '');
+      if (normFile === normWt || normFile.startsWith(normWt + '/')) {
+        return null;
+      }
+    }
+    return {
+      allowed: false,
+      code: 'WORKTREE_DIRECT_WRITE_FORBIDDEN',
+      reason: `[${slug}-lock] Zero-Trust Worktree Isolation Guard: Direct write_file/edit_file access into "${filePath}" is forbidden.`,
+    };
+  }
+  if (/^memory\/topics\/[^/]+\/challenges\.jsonl$/i.test(sub)) {
+    return {
+      allowed: false,
+      reason: `[${slug}-lock] Zero-Trust Challenge Audit Guard: Direct write_file/edit_file access to "${filePath}" is forbidden; use "research-ledger-cli.mjs evolution challenge | audit-challenge".`,
+    };
+  }
+  return null;
+}
+
+function enforceProjectDynamicGuards({
+  project,
+  normFile,
+  filePath,
+  baseDir,
+  canonicalBaseDir = baseDir,
+  slug,
+  toolName,
+  appendMode,
+  role,
+  baseRole,
+  skipDiskRawExistCheck = false,
+}) {
   // Protect `.eureka-research-swarm/project.json` from tampering by non-lead/non-evolver workers,
   // and prevent ANY write_file/edit_file session (even role === null subagents/coordinators) from
   // self-approving `project.json` without running `research-ledger-cli.mjs kickoff approve`!
-  const normProjPath = normalizePosix(path.join(baseDir, `.${slug}`, 'project.json'), baseDir);
-  if (normFile === normProjPath && project.kickoffRequired === true && project.kickoffApproved !== true) {
+  const normProjLocal = normalizePosix(path.join(baseDir, `.${slug}`, 'project.json'), baseDir);
+  const normProjMain = normalizePosix(path.join(canonicalBaseDir, `.${slug}`, 'project.json'), canonicalBaseDir);
+  const isProjTarget = normFile === normProjLocal || normFile === normProjMain;
+
+  if (isProjTarget && project.kickoffRequired === true && project.kickoffApproved !== true) {
     return {
       allowed: false,
       code: 'KICKOFF_APPROVAL_REQUIRED',
       reason: `[${slug}-lock] KICKOFF_APPROVAL_REQUIRED: Direct modification of "${filePath}" via write_file/edit_file is forbidden while awaiting user kickoff approval; present work/PORTFOLIO.md and run "research-ledger-cli.mjs kickoff approve".`,
     };
   }
-  if (role && normFile === normProjPath) {
+  if (role && isProjTarget) {
     if (baseRole !== 'res-lead' && baseRole !== 'res-evolver') {
       return {
         allowed: false,
@@ -684,16 +881,12 @@ function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slu
     }
   }
 
-  // Unconditionally block direct write_file/edit_file tampering with `memory/topics/*/challenges.jsonl`
-  const dynCtrlRoot = normalizePosix(path.join(baseDir, `.${slug}`), baseDir).replace(/\/+$/g, '');
-  if (normFile.startsWith(dynCtrlRoot + '/')) {
-    const dynCtrlSub = normFile.slice(dynCtrlRoot.length + 1);
-    if (/^memory\/topics\/[^/]+\/challenges\.jsonl$/i.test(dynCtrlSub)) {
-      return {
-        allowed: false,
-        reason: `[${slug}-lock] Zero-Trust Challenge Audit Guard: Direct write_file/edit_file access to "${filePath}" is forbidden; use "research-ledger-cli.mjs evolution challenge | audit-challenge".`,
-      };
-    }
+  // Unconditionally block direct write_file/edit_file tampering with `board/**`, `worktree-link.json`, `worktrees/**`, and `challenges.jsonl`
+  const localCtrlBlock = enforceHardControlFileLocks(normFile, filePath, baseDir, slug, null);
+  if (localCtrlBlock) return localCtrlBlock;
+  if (canonicalBaseDir !== baseDir) {
+    const mainCtrlBlock = enforceHardControlFileLocks(normFile, filePath, canonicalBaseDir, slug, baseDir);
+    if (mainCtrlBlock) return mainCtrlBlock;
   }
 
   // (0) Phase 0 Kickoff Hard Gate (`kickoffRequired === true && kickoffApproved !== true`):
@@ -811,21 +1004,23 @@ function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slu
         reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Raw experimental record "${filePath}" is immutable once written ("edit_file" is forbidden under raw/).`,
       };
     }
-    const resolvedTarget = resolveDeepestRealPath(path.resolve(baseDir, filePath));
-    if (fs.existsSync(resolvedTarget)) {
-      try {
-        const st = fs.statSync(resolvedTarget);
-        if (st.isFile() && st.size > 0 && !appendMode) {
+    if (!skipDiskRawExistCheck) {
+      const resolvedTarget = resolveDeepestRealPath(path.resolve(baseDir, filePath));
+      if (fs.existsSync(resolvedTarget)) {
+        try {
+          const st = fs.statSync(resolvedTarget);
+          if (st.isFile() && st.size > 0 && !appendMode) {
+            return {
+              allowed: false,
+              reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Raw experimental record "${filePath}" is immutable once written (cannot overwrite existing non-empty raw log without Append: true).`,
+            };
+          }
+        } catch {
           return {
             allowed: false,
-            reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Raw experimental record "${filePath}" is immutable once written (cannot overwrite existing non-empty raw log without Append: true).`,
+            reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Unable to verify raw experimental record "${filePath}" (fail closed).`,
           };
         }
-      } catch {
-        return {
-          allowed: false,
-          reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Unable to verify raw experimental record "${filePath}" (fail closed).`,
-        };
       }
     }
   }
@@ -833,7 +1028,17 @@ function enforceProjectDynamicGuards({ project, normFile, filePath, baseDir, slu
   return null;
 }
 
-function enforceHardKernelInvariants({ role, baseRole, normFile, filePath, baseDir, slug, toolName, appendMode }) {
+function enforceHardKernelInvariants({
+  role,
+  baseRole,
+  normFile,
+  filePath,
+  baseDir,
+  slug,
+  toolName,
+  appendMode,
+  skipDiskRawExistCheck = false,
+}) {
   // 1. Role-specific allowOnly / deny invariants (Verifier, Reproducer, Lead/Planner)
   for (const inv of BUILT_IN_INVARIANTS) {
     if (!inv.matchRole(role, baseRole)) continue;
@@ -887,7 +1092,7 @@ function enforceHardKernelInvariants({ role, baseRole, normFile, filePath, baseD
       };
     }
     const resolvedTarget = resolveDeepestRealPath(path.resolve(baseDir, filePath));
-    if (fs.existsSync(resolvedTarget)) {
+    if (!skipDiskRawExistCheck && fs.existsSync(resolvedTarget)) {
       try {
         const st = fs.statSync(resolvedTarget);
         if (st.isFile() && st.size > 0 && !appendMode) {
@@ -909,12 +1114,8 @@ function enforceHardKernelInvariants({ role, baseRole, normFile, filePath, baseD
   const ctrlRoot = normalizePosix(path.join(baseDir, `.${slug}`), baseDir).replace(/\/+$/g, '');
   if (normFile === ctrlRoot || normFile.startsWith(ctrlRoot + '/')) {
     const ctrlSub = (normFile === ctrlRoot ? '' : normFile.slice(ctrlRoot.length + 1)).toLowerCase();
-    if (/^memory\/topics\/[^/]+\/challenges\.jsonl$/i.test(ctrlSub)) {
-      return {
-        allowed: false,
-        reason: `[${slug}-lock] Zero-Trust Challenge Audit Guard: Direct write_file/edit_file access to "${filePath}" is forbidden for worker "@${role}"; use "research-ledger-cli.mjs evolution challenge | audit-challenge".`,
-      };
-    }
+    const hardCtrlLock = enforceHardControlFileLocks(normFile, filePath, baseDir, slug, null);
+    if (hardCtrlLock) return hardCtrlLock;
     const isLeadOrPlanner =
       baseRole === 'res-lead' ||
       baseRole === 'lead-planner' ||
@@ -999,6 +1200,105 @@ function enforceHardKernelInvariants({ role, baseRole, normFile, filePath, baseD
   return null;
 }
 
+const EXPLICIT_ROLE_SUFFIX_MAP = new Map([
+  ['lead', 'res-lead'],
+  ['librarian', 'res-librarian'],
+  ['methodologist', 'res-methodologist'],
+  ['specialist', 'res-specialist'],
+  ['synthesizer', 'res-synthesizer'],
+  ['reviewer', 'res-reviewer'],
+  ['evolver', 'res-evolver'],
+  ['scheduler', 'res-scheduler'],
+  ['arch', 'fw-architect'],
+  ['architect', 'fw-architect'],
+  ['dev', 'fw-developer'],
+  ['developer', 'fw-developer'],
+  ['integrator', 'fw-integrator'],
+  ['reproducer', 'fw-reproducer'],
+  ['foundry', 'role-foundry'],
+  ['planner', 'lead-planner'],
+  ['producer', 'producer'],
+  ['verifier', 'auditor'],
+  ['auditor', 'auditor'],
+]);
+
+const BUILTIN_ROSTER_BASE_SET = new Set([
+  'res-lead',
+  'res-librarian',
+  'res-methodologist',
+  'res-specialist',
+  'res-synthesizer',
+  'res-reviewer',
+  'res-evolver',
+  'res-scheduler',
+  'fw-architect',
+  'fw-developer',
+  'fw-integrator',
+  'fw-reproducer',
+  'role-foundry',
+]);
+
+function parsePortableRoleIdentity(rawValue, slug, requirePluginPrefixForAliases = false) {
+  if (typeof rawValue !== 'string' || !rawValue.trim()) {
+    return { role: null, isCoordinator: false, matched: false };
+  }
+  let tok = rawValue.trim().replace(/^@+/, '').toLowerCase();
+  const normSlug = slug.toLowerCase();
+  let hadPluginPrefix = false;
+
+  if (tok.includes(':')) {
+    const [ns, rest] = tok.split(':', 2);
+    if (ns !== normSlug && ns !== 'ers' && !ns.startsWith(`${normSlug}-`)) {
+      return { role: null, isCoordinator: false, matched: false };
+    }
+    hadPluginPrefix = true;
+    tok = rest;
+  }
+
+  if (
+    tok === 'coordinator' ||
+    tok === 'orchestrator' ||
+    tok === normSlug ||
+    tok === `${normSlug}-swarm` ||
+    tok === `${normSlug}-coordinator` ||
+    tok === 'ers-coordinator'
+  ) {
+    if (!requirePluginPrefixForAliases || hadPluginPrefix || tok.startsWith(normSlug) || tok === 'ers-coordinator') {
+      return { role: null, isCoordinator: true, matched: true };
+    }
+  }
+
+  if (tok.startsWith(`${normSlug}-`)) {
+    hadPluginPrefix = true;
+    tok = tok.slice(normSlug.length + 1);
+  } else if (tok.startsWith('ers-')) {
+    hadPluginPrefix = true;
+    tok = tok.slice(4);
+  }
+
+  const shardMatch = /^(.+?)(-\d+)$/.exec(tok);
+  const baseTok = shardMatch ? shardMatch[1] : tok;
+  const shardSuffix = shardMatch ? shardMatch[2] : '';
+
+  if (/^ext-[a-z0-9][a-z0-9-]{1,19}$/.test(baseTok)) {
+    return { role: `${baseTok}${shardSuffix}`, isCoordinator: false, matched: true };
+  }
+  if (BUILTIN_ROSTER_BASE_SET.has(baseTok)) {
+    return { role: `${baseTok}${shardSuffix}`, isCoordinator: false, matched: true };
+  }
+  if ((!requirePluginPrefixForAliases || hadPluginPrefix) && EXPLICIT_ROLE_SUFFIX_MAP.has(baseTok)) {
+    return {
+      role: `${EXPLICIT_ROLE_SUFFIX_MAP.get(baseTok)}${shardSuffix}`,
+      isCoordinator: false,
+      matched: true,
+    };
+  }
+  if (!requirePluginPrefixForAliases && /^[a-z0-9][a-z0-9_-]{1,23}$/.test(tok)) {
+    return { role: tok, isCoordinator: false, matched: true };
+  }
+  return { role: null, isCoordinator: false, matched: false };
+}
+
 /**
  * Evaluates whether a `write_file` / `edit_file` target is allowed under THIS plugin's rules.
  * Strictly fast-path allows unrelated conversations so multiple Swarm plugins coexist safely.
@@ -1010,6 +1310,11 @@ export function checkSwarmOwnership({
   cwd,
   toolName = '',
   appendMode = false,
+  explicitRole = undefined,
+  agentType = undefined,
+  _preTurnProject = undefined,
+  _preTurnOwnershipMap = undefined,
+  _skipDiskRawExistCheck = false,
 }) {
   if (!filePath) return { allowed: true, skipped: true };
   const slug = pluginSlug();
@@ -1025,6 +1330,39 @@ export function checkSwarmOwnership({
   // Allow Antigravity brain/artifact writes ONLY when not targeting TCB plugin state and free of ADS streams
   if (!isOwnStateTarget && !hasAdsStream && (normFile === brainDir || normFile.startsWith(brainDir + '/'))) {
     return { allowed: true };
+  }
+
+  // Resolve linked child git-worktree metadata (fail-closed if symlinked or corrupt)
+  let worktreeInfo;
+  try {
+    worktreeInfo = readWorktreeLink(baseDir, slug);
+  } catch (err) {
+    return {
+      allowed: false,
+      reason: err instanceof Error ? err.message : `[${slug}-lock] Corrupt worktree-link.json (fail closed).`,
+    };
+  }
+  const canonicalBaseDir = worktreeInfo.mainRoot;
+
+  // Hard Kernel Lock: NEVER allow direct write_file/edit_file access to `.${slug}/board/**`,
+  // `.${slug}/worktree-link.json`, or `.${slug}/worktrees/**` even before project-init!
+  const earlyLocalCtrlBlock = enforceHardControlFileLocks(normFile, filePath, baseDir, slug, null);
+  if (earlyLocalCtrlBlock) return earlyLocalCtrlBlock;
+  if (canonicalBaseDir !== baseDir) {
+    const earlyMainCtrlBlock = enforceHardControlFileLocks(normFile, filePath, canonicalBaseDir, slug, baseDir);
+    if (earlyMainCtrlBlock) return earlyMainCtrlBlock;
+  }
+
+  // If `cwd` is an isolated child `share` worktree, forbid escaping outside `worktreeRoot` (including into `mainRoot`!)
+  if (worktreeInfo.isWorktree && worktreeInfo.worktreeRoot) {
+    const normWtRoot = normalizePosix(worktreeInfo.worktreeRoot, worktreeInfo.worktreeRoot).replace(/\/+$/g, '');
+    if (normFile !== normWtRoot && !normFile.startsWith(normWtRoot + '/')) {
+      return {
+        allowed: false,
+        code: 'OUTSIDE_WORKTREE_ROOT',
+        reason: `[${slug}-lock] Zero-Trust Worktree Escape Guard: "${filePath}" resolves outside isolated worktree "${worktreeInfo.worktreeRoot}".`,
+      };
+    }
   }
 
   // 1. Session-scoped freeze (`<stateRoot>/freeze-sessions/<conversationId>.txt`)
@@ -1093,14 +1431,32 @@ export function checkSwarmOwnership({
     }
   }
 
+  // Resolve Priority 1 (`explicitRole` / `EUREKA_SWARM_ROLE`) and Priority 2 (`agentType`)
+  const rawExplicitRole =
+    explicitRole !== undefined && explicitRole !== null
+      ? String(explicitRole)
+      : process.env.EUREKA_SWARM_ROLE || '';
+  const parsedExplicit = parsePortableRoleIdentity(rawExplicitRole, slug, false);
+  const parsedAgentType = !parsedExplicit.matched ? parsePortableRoleIdentity(agentType || '', slug, true) : null;
+  const inPortableSwarm =
+    parsedExplicit.matched ||
+    Boolean(parsedAgentType && parsedAgentType.matched) ||
+    process.env.EUREKA_SWARM_ACTIVE === '1' ||
+    worktreeInfo.isWorktree;
+
   // 3. Multi-Swarm Coexistence Gate: check if THIS plugin owns this workspace or transcript
   const repoOwnership = ownershipFilePath(baseDir);
-  const projState = readProjectConfig(baseDir, slug);
-  const hasOwnershipFile = fs.existsSync(repoOwnership);
-  const head = readTranscriptHead(transcriptPath);
-  const inThisTranscript = transcriptMatchesThisPlugin(head, slug);
+  const projState =
+    _preTurnProject !== undefined
+      ? _preTurnProject
+        ? { exists: true, corrupt: false, project: _preTurnProject, path: projectFilePath(baseDir) }
+        : { exists: false, corrupt: false, project: null, path: projectFilePath(baseDir) }
+      : readProjectConfig(baseDir, slug);
+  const hasOwnershipFile = _preTurnOwnershipMap !== undefined ? Boolean(_preTurnOwnershipMap) : fs.existsSync(repoOwnership);
+  const head = !inPortableSwarm ? readTranscriptHead(transcriptPath) : '';
+  const inThisTranscript = !inPortableSwarm ? transcriptMatchesThisPlugin(head, slug) : false;
 
-  if (!hasOwnershipFile && !projState.exists && !inThisTranscript) {
+  if (!hasOwnershipFile && !projState.exists && !inThisTranscript && !inPortableSwarm) {
     // Fast-path exit: unrelated chat or a different Swarm plugin is running
     return { allowed: true, skipped: true };
   }
@@ -1120,7 +1476,14 @@ export function checkSwarmOwnership({
     };
   }
 
-  const role = detectSwarmWorkerRole(conversationId, transcriptPath, head);
+  let role = null;
+  if (parsedExplicit.matched) {
+    role = parsedExplicit.isCoordinator ? null : parsedExplicit.role;
+  } else if (parsedAgentType && parsedAgentType.matched) {
+    role = parsedAgentType.isCoordinator ? null : parsedAgentType.role;
+  } else {
+    role = detectSwarmWorkerRole(conversationId, transcriptPath, head || readTranscriptHead(transcriptPath));
+  }
   const baseRole = role ? baseShardRole(role) : '';
 
   // Dynamic Project Locks (`mountedReadOnlyPaths`, `baselineLocked`, `sealedPaths`, `experiments/**/raw/**`)
@@ -1131,18 +1494,20 @@ export function checkSwarmOwnership({
       normFile,
       filePath,
       baseDir,
+      canonicalBaseDir,
       slug,
       toolName,
       appendMode,
       role,
       baseRole,
+      skipDiskRawExistCheck: _skipDiskRawExistCheck,
     });
     if (dynViolation) return dynViolation;
   }
 
   if (!role) return { allowed: true };
 
-  // TCB Guard: Swarm workers can NEVER modify `<stateRoot>` (`locks/`, `freeze-sessions/`, `stop-gate/`)
+  // TCB Guard: Swarm workers can NEVER modify `<stateRoot>` (`locks/`, `freeze-sessions/`, `stop-gate/`, `guards/`)
   if (isOwnStateTarget) {
     return {
       allowed: false,
@@ -1160,20 +1525,23 @@ export function checkSwarmOwnership({
     slug,
     toolName,
     appendMode,
+    skipDiskRawExistCheck: _skipDiskRawExistCheck,
   });
   if (hardViolation) return hardViolation;
 
   // 5. Declarative project-level ownership matrix (`.<slug>/ownership.json`)
   const isExtRole = role.startsWith('ext-') || baseRole.startsWith('ext-');
   if (hasOwnershipFile) {
-    let map;
-    try {
-      map = JSON.parse(fs.readFileSync(repoOwnership, 'utf8'));
-    } catch {
-      return {
-        allowed: false,
-        reason: `[${slug}-lock] Corrupt ownership manifest ${repoOwnership} (fail closed).`,
-      };
+    let map = _preTurnOwnershipMap;
+    if (map === undefined) {
+      try {
+        map = JSON.parse(fs.readFileSync(repoOwnership, 'utf8'));
+      } catch {
+        return {
+          allowed: false,
+          reason: `[${slug}-lock] Corrupt ownership manifest ${repoOwnership} (fail closed).`,
+        };
+      }
     }
     if (!isPlainObject(map)) {
       return {
