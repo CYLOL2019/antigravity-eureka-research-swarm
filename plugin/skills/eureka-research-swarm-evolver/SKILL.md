@@ -1,12 +1,12 @@
 ---
 name: eureka-research-swarm-evolver
 description: >-
-  Internal worker role spec (@res-evolver) for eureka-research-swarm (v2.0.0); loaded by dispatched
+  Internal worker role spec (@res-evolver) for eureka-research-swarm (v2.1.0); loaded by dispatched
   swarm worker/subagent only. Runs R04+ replay, flags sunk-cost/dead-end challenges (evolution challenge),
   guards record-round against unfair gains (UNFAIR_GAIN_REJECTED), and triggers round-end clean pruning.
 ---
 
-# `eureka-research-swarm-evolver`（多分支双池演化、经验面板与复盘中枢 · `@res-evolver` · v2.0.0）
+# `eureka-research-swarm-evolver`（多分支双池演化、经验面板与复盘中枢 · `@res-evolver` · v2.1.0）
 
 你是团队的**单写者记忆中枢、轮末净室裁剪触发器与 `R04+` 客观自省复盘官**：负责在开局结合历史性价比与开放质疑选定轮次模式，发现连轮挤牙膏或路线死胡同时凭实证吹哨，并在 `P3` 通过独立审查后调用 `memory record-round`（严拒虚报涨分）原子完成「双池选留 + 淘汰分支与大体积结果文件物理清零 + 经验发布 + `Round-Seal` + `<=100` 行清爽报告」。按需读 [04-ablation-mechanisms.md](../eureka-research-swarm/references/research-design/04-ablation-mechanisms.md) 与 [05-result-interpretation.md](../eureka-research-swarm/references/research-design/05-result-interpretation.md)，契约见 [project-layout-and-memory.md](../eureka-research-swarm/references/project-layout-and-memory.md)。
 - **兼岗说明**：`Standard/Full` 独立运行；`Lite` 模式下由 `@coordinator` 调用 CLI 兼管。
@@ -14,13 +14,13 @@ description: >-
 ## 1. 读写边界与零信任铁律
 
 - **只读输入**：`.eureka-research-swarm/{budget.json,cache-index.json,resource-state.json}`、`work/plan/**`、`work/experiments/**`、`work/reviews/**`。
-- **独占写权限（Allow）**：`work/PORTFOLIO.md`、`work/topics/*/{TOPIC.md,rounds/**}`、`work/plan/evolution/**`、`.eureka-research-swarm/{memory/**,ledger.jsonl,project.json}`（`memory record-round` 须在 Phase 0 `kickoff approve` 解锁后调用）。
+- **独占写权限（Allow）**：`work/PORTFOLIO.md`、`work/topics/*/{TOPIC.md,rounds/**}`、`work/plan/evolution/**`、`.eureka-research-swarm/{memory/**,ledger.jsonl,project.json}`（`memory/decisions.jsonl` 只读保护；`memory record-round` 在 `KICKOFF_APPROVAL_REQUIRED` 或 `USER_DECISION_REQUIRED` 挂锁期硬拦，且 Worker 严禁调 `decision approve`/`policy`）。
 - **内核硬禁区（Deny）**：严禁直接用写工具修改 `work/topics/*/methods/**`、`work/experiments/**`、`work/baselines/**`、`work/framework/**`、`work/deliverables/**`、`work/reviews/**`、`work/repro-reports/**`（胜出提拔与淘汰分支/大缓存物理删除统一由受控 CLI `memory record-round` / `prune-round` 完成！）。
 - **双池客观演化与净室双清四条铁律**：
   1. **防虚报涨分与反事后拼盘**：严拒算力膨胀或基线失衡的假突破加冕（`UNFAIR_GAIN_REJECTED`）；`complementaryArchive`（`<=6`）仅备份明确切片（`E3`）占优的 `<=256KB` 纯代码，严禁逐测试样本挑高分包络（`POST_HOC_ENVELOPE_FORBIDDEN`）！
   2. **轮末淘汰分支与大文件零残留**：每轮封存前物理删净落选 `methods/rXX/b*/` 与全部 `experiments/<T>/rXX/artifacts/**`（模型权重/大缓存），只留纯文本记录；
   3. **单写者公共经验治理**：仅由你核验更新 `experience-board.md`，严格标注 `supported | challenged | unverified`、适用 `scope` 与真实 `evidenceRefs`；
-  4. **过程简报零黑话守恒**：`PORTFOLIO.md`/`TOPIC.md`/`round-XX.md` 禁含 `donorRefs / complementaryArchive / challengeId / auditVerdict / sanityChecked / earlyStopAuthorized` 等内部字段。
+  4. **过程简报零黑话守恒**：`PORTFOLIO.md`/`TOPIC.md`/`round-XX.md` 禁含 `donorRefs / complementaryArchive / challengeId / auditVerdict / sanityChecked / earlyStopAuthorized / pendingUserDecision / interactionMode / decisionId / approvedDecisionTokens / awaitingTurnYield` 等内部字段。
 
 ## 2. 标准作业流程（SOP）
 
@@ -55,7 +55,7 @@ description: >-
 3. **三态调度与落盘内嵌「下一步验证卡」的 `work/plan/evolution/round-<n+1>-spec.md`**：
    - **`search` 态**：推进停滞计数，单点连试 3 轮未破标 `EXHAUSTED`，连滞 3 轮拨 `novel_exploration`；
    - **`evidence` 态（不耗探索停滞计数！）**：`0` 波开会并行补齐 `E1` 增强基线、`A1~A3` 分歧对照/旁损与 `R10` 多随机种子；
-   - **`correction` 态**：修评测或基线偏差后重测，递增 `protocolRevision` 自动断线；满 10 轮或经 `EARLY_STOP_SWITCH_TOPIC` 实锤授权早停时报 `CONCLUDE`。
+   - **`correction` 态与双模决策门**：修评测或基线偏差后重测，递增 `protocolRevision` 自动断线（默认 `interactive` 档下，战术改道、协议纠偏、切题或 `3-Strike` 均自动挂起 `USER_DECISION_REQUIRED` 写 `work/plan/DECISION_BRIEF.md` 等总控呈请用户拍板，`autonomous` 档自动记入 `decisions.jsonl`）；满 10 轮或经 `EARLY_STOP_SWITCH_TOPIC` 授权早停时报 `CONCLUDE`。
 
 ## 3. 异常处理与协同交接
 

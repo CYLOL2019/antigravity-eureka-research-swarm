@@ -1,13 +1,13 @@
-# 四象限清爽目录、开题确认门、实证吹哨四问裁决与轮末净室裁剪手册（Project Layout & Memory · v1.4）
+# 四象限清爽目录、开题确认门、双模计划外变更硬件决策门与轮末净室裁剪手册（Project Layout & Memory · v2.1）
 
-本手册定义 Eureka Research Swarm `v1.4.0` 的**四象限零膨胀目录契约**、**Phase 0 开题确认硬门禁（`kickoff`）**、**一线凭实证吹哨（`evolution challenge`）与主控独立四问裁决（`evolution audit-challenge`）**、**轮末 `prune-round` 净室物理裁剪**及零依赖控制面 `research-ledger-cli.mjs`。
+本手册定义 Eureka Research Swarm `v2.1.0` 的**四象限零膨胀目录契约**、**Phase 0 开题确认硬门禁（`kickoff`）**、**双模交互档位（`interactive` 默认高交互共创 vs. `autonomous` 低交互挂机）与 7 类计划外变更硬件决策门（`lib-decision-gate.mjs`）**、**一线凭实证吹哨与主控独立四问裁决**、**轮末 `prune-round` 净室物理裁剪**及零依赖控制面 `research-ledger-cli.mjs`。
 *（路径约定：`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
 ---
 
-## 一、落盘封板后的四象限极简目录树（0 新增杂乱顶层目录、零垃圾代码与大文件残留）
+## 一、落盘封板后的四象限极简目录树（0 新增顶层目录、零垃圾代码与大文件残留）
 
-`v1.4.0` 坚守顶层四象限 **0 新增目录**：《开题调研与 Swarm 作战简报》直接复用 `work/PORTFOLIO.md`（`<=80` 行），方向质疑与主控四问裁决流水全部收纳在隐身区 `.eureka-research-swarm/memory/`；**每轮 `P3` 封板前自动执行净室物理裁剪**，确保整个 `work/` 始终只有几 MB 轻量源码与纯文本记录：
+`v2.1.0` 坚守顶层四象限 **0 新增目录**：《开题调研与 Swarm 作战简报》复用 `work/PORTFOLIO.md`（`<=80` 行），一页大白话计划外决策卡寄宿在 `work/plan/DECISION_BRIEF.md`（`<=35` 行），不可篡改决策台账收纳于 `.eureka-research-swarm/memory/decisions.jsonl`；**每轮 `P3` 封板前自动执行净室物理裁剪**，确保整个 `work/` 始终只有几 MB 轻量源码与纯文本记录：
 
 ```text
 <workspace>/
@@ -15,11 +15,14 @@
 ├── .gitignore                              # [greenfield 自动生成] 忽略原始大数据、模型权重、大缓存与临时沙箱
 │
 ├── .eureka-research-swarm/                 # 【象限 1：AI 隐身控制与毫秒级双池记忆区（人类无需翻看，纯轻量文本/JSON）】
-│   ├── project.json                        # 含 kickoffRequired / kickoffApproved / livingHypothesisOnly:true / tacticsLocked:false
+│   ├── project.json                        # 含 kickoffRequired / kickoffApproved / interactionMode ("interactive"|"autonomous") /
+│   │                                       #   pendingUserDecision / approvedDecisionTokens / livingHypothesisOnly:true / tacticsLocked:false
 │   ├── ownership.json / resource-state.json / budget.json / ledger.jsonl / cache-index.json
+│   ├── board/ & worktrees/                 # 便携看板 (messages.jsonl / wakeup.seq) 与 git worktree 隔离目录 (worktree-link.json)
 │   ├── custom-skills/                      # role-foundry 按需动态铸造的 ext-<slug>/SKILL.md
 │   └── memory/
 │       ├── portfolio.json                  # 候选课题队列、共享底座契约与全局死胡同黑名单
+│       ├── decisions.jsonl                 # [追加式只读保护] 双模决策全生命周期台账 (DEC-001..: PENDING/APPROVED/AUTO_APPROVED/POLICY_SWITCH)
 │       └── topics/<T>/
 │           ├── baselines.json              # R0 开源 SOTA 分数、仓库 URL+Commit、canonicalTestCount 与 Q2 体检结论
 │           ├── blackboard.json             # O(1) 快照：champion(算法+dataParent) + complementaryArchive[](<=6) + roundMode +
@@ -34,7 +37,8 @@
 └── work/                                   # 【象限 2~4：人类可见科研工作区 —— 一尘不染！】
     ├── PORTFOLIO.md                        # [人读 <=80行] Phase 0《开题调研与 Swarm 作战简报》（含活路线声明）及全局演进总览
     ├── data/ & literature/ & framework/ & baselines/   # 【象限 2：R0 锁死后整树只读；diagnostics/ 含 Q2 去捷径与 M1 替换探针】
-    ├── plan/                                           # 【后台 AI 认识论思考卡片寄宿区 —— 不造零散新目录】
+    ├── plan/                                           # 【认识论思考卡片与一页式用户决策卡寄宿区 —— 0 新增顶层目录】
+    │   ├── DECISION_BRIEF.md                           # [人读 <=35行，零黑话] 计划外变更 4 段大白话决策卡（原定计划/实测发现/方案A·B·C/请你拍板）
     │   ├── problem-sheet.md & method-protocol.md & claim-matrix.md
     │   ├── evolution/{rXX-matrix.json, round-XX-spec.md}
     │   └── schedule/cleanup-report.md                  # 切题/结题空间与进程清扫账单（<=42行）
@@ -51,28 +55,37 @@
 
 ---
 
-## 二、开题硬门禁、活路线四问制衡与轮末净室双清铁律
+## 二、开题硬门禁、双模计划外变更硬件决策门与防同回合自批铁律
 
-1. **Phase 0 开题确认硬门禁（`kickoff`）**：
-   - 传 `--require-kickoff`（或 `--kickoff-gate require`）且未传 `--auto-approve-kickoff` 时，`project.json` 置 `kickoffRequired: true, kickoffApproved: false, livingHypothesisOnly: true, tacticsLocked: false`。未确认前，`pre-tool-write.mjs` 与 CLI 硬拦写入 `methods/**`、`experiments/**`、`baselines/**`、`framework/**`、`deliverables/**` 及重算力分配（返 `KICKOFF_APPROVAL_REQUIRED`），同时放行轻骑兵写 `PORTFOLIO.md`、`literature/**`、`plan/**`、`topics/*/TOPIC.md`；
-   - `kickoff approve` 强验 `work/PORTFOLIO.md` 非软链、非空且通过 `doc check`（`<=80` 行、`<=8` 行代码块、零机器黑话，否则返 `INVALID_KICKOFF_BRIEF`），通过后解锁 Phase 1~3 且保持 `tacticsLocked: false`。
-2. **一线实证吹哨（`evolution challenge`）× 主控四问裁决（`evolution audit-challenge`）× 防虚报涨分**：
-   - 一线发起 `evolution challenge` 强制校验 `--evidence-refs` 为 `work/` 下真实非空常规文件（否则返 `MISSING_CHALLENGE_EVIDENCE`）且 `--sanity-checked true`（否则返 `SANITY_CHECK_REQUIRED`）；
-   - 主控/负责人调 `evolution audit-challenge` 按四问裁决：`REJECT_SLOPPY_TRY`（驳回粗糙试错）｜ `APPROVE_TACTICAL_PIVOT`（要求 `q1=true && q3=true`，更新 `activeTacticalPivot`）｜ `EARLY_STOP_SWITCH_TOPIC`（要求 `q1=true && q2=true && q3=true` 且 `--reviewer-ref` 指向 `work/reviews/` 真实报告，解锁 `<10` 轮 `conclude-topic --early-reason VERIFIED_DEAD_END` -> `PIVOTED_EARLY_VERIFIED`）｜ `ESCALATE_STRATEGIC_REFRAME`（要求 `q1=true`，可选 `--reopen-kickoff true` 重锁算力请用户拍板）；
-   - `memory record-round --beat-sota true` 若检出 `fairnessAuditFailed` 或 `uncontrolledComputeInflation`，硬拒加冕返 `UNFAIR_GAIN_REJECTED`！
-3. **每轮封板前净室双清（`prune-round`）**：封板前自动汇总 `raw/branches-summary.json`、提拔胜出源码至 `methods/rXX/`、备份互补供体 `<=256KB` 纯代码至 `donors/`、**物理删除淘汰分支夹 `methods/rXX/b*/` 并清空 `experiments/<T>/rXX/artifacts/**` 全部大权重/大缓存**！
+1. **Phase 0 开题确认硬门禁（`kickoff`）与默认双模初始化**：
+   - Swarm 编排默认传 `--require-kickoff --interaction-mode interactive`（仅当用户明确要求“少打扰/过夜挂机”才传 `--interaction-mode autonomous`；明确要求免开题确认才传 `--auto-approve-kickoff`）。未确认前，`pre-tool-write.mjs` 与 CLI 硬拦写入 `methods/**`、`experiments/**`、`baselines/**`、`framework/**`、`deliverables/**` 及重算力分配（返 `KICKOFF_APPROVAL_REQUIRED`），仅放行轻骑兵写 `PORTFOLIO.md`、`literature/**`、`plan/**`、`topics/*/TOPIC.md`；
+   - `kickoff approve` 强验 `work/PORTFOLIO.md` 非软链、非空且通过 `doc check`（`<=80` 行、`<=8` 行代码块、零机器黑话，否则返 `INVALID_KICKOFF_BRIEF`）。
+2. **7 类计划外变更自动硬件决策门（`interactive` 默认拍板 vs. `autonomous` 四问后自动留痕）**：
+   - **触发矩阵**：① **技术路线改道** `TACTICAL_PIVOT`（`audit-challenge --verdict APPROVE_TACTICAL_PIVOT`）；② **提前止损或满轮切备选题** `TOPIC_SWITCH`（`EARLY_STOP_SWITCH_TOPIC` 或 `conclude-topic -> PIVOTED_*`，批准后签发一次性放行令牌避免二次弹窗；用户选 `C` 则停在 `nextActiveTopic: null` 直接转负结果 `paper-kit/`）；③ **开题大前提/数据集硬伤** `STRATEGIC_REFRAME`（`ESCALATE_STRATEGIC_REFRAME`，**在 `interactive` 与 `autonomous` 双档下均强制挂锁暂停**！）；④ **论文查重撞车或高重叠** `NOVELTY_COLLISION`（`check-novelty --status COLLISION_SWITCH | OVERLAP_ADDED_BASELINE`）；⑤ **修改裁判协议或换替补开源基线** `PROTOCOL_CHANGE` / `BASELINE_SUBSTITUTION`（`freeze-matrix --mode correction` 或 `lock-baselines --substituted true`）；⑥ **计划外造新特种角色** `UNPLANNED_ROLE_FORGE`（`forge-agent-cli.mjs forge`）；⑦ **预算首次跨过 `80%` 或连续 3 次调试熔断** `BUDGET_ESCALATION` / `STRIKE_ESCALATION`（`budget consume >80%` 或 `ledger append` `debugDepth === 3`；自定义偏离可调 `decision request`）。
+   - **挂锁物理隔离与防同回合自批（Turn-Yield Anti-Self-Approval）**：
+     - `interactive` 档（及双档 `STRATEGIC_REFRAME`）触发时，`project.pendingUserDecision` 立即置锁，落盘 `<=35` 行 4 段大白话 `work/plan/DECISION_BRIEF.md`；8 端 `pre-tool-write.mjs` 与所有推进型 CLI 统一硬拦返 **`USER_DECISION_REQUIRED`**（Ring-2 `lib-worktree-guard.mjs` 字节级回滚任何用 `Bash` 偷改 `project.json` 或 `decisions.jsonl` 的企图）；便携看板 Reactor 立即冻结后台执行类 CLI 子进程，`swarm_wait` **`0ms` 瞬时返回 `userDecisionRequired: true`**！
+     - **严禁子代理越权与主控同回合自批**：任何后台 CLI 子进程或子角色调用 `decision approve`、`decision policy`、`kickoff approve` 一律硬拒 **`FORBIDDEN_WORKER_GOVERNANCE_APPROVAL`**；活跃看板会话挂锁时 `awaitingTurnYield: true`，主控在同一回合未停表交还输入框前若企图自调 `decision approve` 一律硬拒 **`SELF_APPROVAL_SAME_TURN_BLOCKED`**，必须向用户展示 `A / B / C` 选项并结束当前回合（触发宿主 `Stop` 钩子翻转 `awaitingTurnYield = false`）后，在下一回合凭用户真实回复执行 `decision approve` 解锁！
+     - `autonomous` 档下（除 `STRATEGIC_REFRAME` 外），过完独立四问核查后自动记入 `decisions.jsonl`（`AUTO_APPROVED`）无停顿推进。
+3. **防虚报涨分与每轮封板净室双清（`prune-round`）**：`memory record-round --beat-sota true` 检出 `fairnessAuditFailed` 或 `uncontrolledComputeInflation` 硬拒返 `UNFAIR_GAIN_REJECTED`；封板前自动提拔胜出源码至 `methods/rXX/`、备份供体 `<=256KB` 纯代码至 `donors/`、**物理删净淘汰分支夹 `methods/rXX/b*/` 并清空 `experiments/<T>/rXX/artifacts/**` 全部大权重/大缓存**！
 
 ---
 
-## 三、`research-ledger-cli.mjs` 全量命令速查表（v1.4）
+## 三、`research-ledger-cli.mjs` 全量命令速查表（v2.1）
 
 ```bash
-# 1) 开局建项（支持开题确认门）、解锁放行、工作区净室巡检与文档纯净度门禁
+# 1) 开局建项（默认高交互共创档 + 开题确认门）、开题放行、双模计划外变更决策门、净室巡检与文档纯净度门禁
 node "<plugin-root>/hooks/research-ledger-cli.mjs" project-init \
   --mode <auto|greenfield|mount|fast-track> --domain <cs-domain> --preset <lite|standard|full> \
-  --rounds-per-topic 10 --topic "T1" --title "<标题>" [--require-kickoff | --kickoff-gate <require|auto|skip> | --auto-approve-kickoff] [--json]
-node "<plugin-root>/hooks/research-ledger-cli.mjs" kickoff status --cwd <dir> [--json]
-node "<plugin-root>/hooks/research-ledger-cli.mjs" kickoff approve --cwd <dir> [--note "<user tweaks>"] [--json]
+  --rounds-per-topic 10 --topic "T1" --title "<标题>" --require-kickoff --interaction-mode <interactive|autonomous> [--json]
+node "<plugin-root>/hooks/research-ledger-cli.mjs" kickoff <status|approve> --cwd <dir> [--note "<user tweaks>"] [--json]
+node "<plugin-root>/hooks/research-ledger-cli.mjs" decision status --cwd <dir> [--json]
+node "<plugin-root>/hooks/research-ledger-cli.mjs" decision request --cwd <dir> \
+  --kind <TACTICAL_PIVOT|TOPIC_SWITCH|STRATEGIC_REFRAME|NOVELTY_COLLISION|PROTOCOL_CHANGE|BASELINE_SUBSTITUTION|UNPLANNED_ROLE_FORGE|BUDGET_ESCALATION|STRIKE_ESCALATION|CUSTOM_DEVIATION> \
+  [--topic "T1"] [--round <r>] --original-plan "<原定计划>" --finding "<实测发生了什么>" [--evidence-refs "<work/...>"] \
+  [--options '<json-or-pipe-list>'] [--recommended <A|B|C>] [--require-turn-yield <true|false>] [--json]
+node "<plugin-root>/hooks/research-ledger-cli.mjs" decision approve --cwd <dir> [--id <DEC-xxx>] \
+  --choice "<A|B|C|custom>" [--note "<用户决定>"] [--switch-mode <interactive|autonomous>] [--json]
+node "<plugin-root>/hooks/research-ledger-cli.mjs" decision policy --cwd <dir> --mode <interactive|autonomous> [--note "<reason>"] [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" layout-check [--cwd <dir>] [--strict] [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" doc check [--cwd <dir>] [--topic "T1"] [--deliverables] [--paper-kit] [--json]
 
@@ -95,9 +108,9 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" evolution audit-challenge \
   --q1-impl-clean <true|false> --q2-fairness-checked <true|false> --q3-sunk-cost-checked <true|false> \
   [--reviewer-ref "work/reviews/<file>.md"] [--reopen-kickoff <true|false>] --rationale "<>=10 chars objective reasoning>" [--json]
 
-# 3) R0 基线锁死、五通道查重、单轮防虚报入账（自动 prune-round + Round-Seal）、历史复盘、血缘导出与结题（含实锤早停）
+# 3) R0 基线锁死（支持替补基线标记）、五通道查重、单轮防虚报入账（自动 prune-round）、历史复盘、血缘导出与结题
 node "<plugin-root>/hooks/research-ledger-cli.mjs" memory lock-baselines \
-  --cwd <dir> --topic "T1" --canonical-test-count <int> --canonical-test-ids-sha256 "<hex>" --baselines '<json>' [--oracle-headroom <num>] [--json]
+  --cwd <dir> --topic "T1" --canonical-test-count <int> --canonical-test-ids-sha256 "<hex>" [--substituted <true|false>] --baselines '<json>' [--oracle-headroom <num>] [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" memory check-novelty \
   --cwd <dir> --topic "T1" --stage <init|method|final> --file "work/literature/novelty-T1.md" --status <CLEAR|OVERLAP_ADDED_BASELINE|COLLISION_SWITCH> [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" memory record-round \
