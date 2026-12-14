@@ -67,6 +67,31 @@ import {
   validateBranchId,
   validateExperienceItemsPreWrite,
 } from './lib-evolution-core.mjs';
+import {
+  DECISION_BRIEF_MAX_CODE_LINES,
+  DECISION_BRIEF_MAX_LINES,
+  DECISION_BRIEF_REL_PATH,
+  approveDecision,
+  assertUserGovernanceClear,
+  consumeApprovedDecisionToken,
+  decisionStatus,
+  findUnconsumedDecisionToken,
+  isUserDecisionPending,
+  normalizeInteractionMode,
+  readDecisionHistory,
+  requestOrRecordDecision,
+  setDecisionPolicy,
+  writeDecisionGovernanceSeal,
+} from './lib-decision-gate.mjs';
+
+export {
+  approveDecision,
+  decisionStatus,
+  readDecisionHistory,
+  requestOrRecordDecision,
+  setDecisionPolicy,
+};
+export { consumeBudget as budgetConsume, recordSmokeGate as smokeGate, appendLedgerEntry as ledgerAppend };
 
 export function kickoffApprove({ cwd = process.cwd(), note = '' } = {}) {
   const canonical = resolveCanonicalProjectRoot(cwd);
@@ -499,14 +524,17 @@ export function consumeBudget({
   apiUsd = 0,
   tokens = 0,
 } = {}) {
-  assertKickoffApproved(path.resolve(cwd), pluginSlug());
+  const resolvedCwd = path.resolve(cwd);
+  const slug = pluginSlug();
+  const projState = assertUserGovernanceClear(resolvedCwd, slug);
   const deltaRounds = requireNonNegativeFinite(rounds ?? 0, 'rounds');
   const deltaGpu = requireNonNegativeFinite(gpuHours ?? 0, 'gpuHours');
   const deltaWall = requireNonNegativeFinite(wallMinutes ?? 0, 'wallMinutes');
   const deltaUsd = requireNonNegativeFinite(apiUsd ?? 0, 'apiUsd');
   const deltaTokens = requireNonNegativeFinite(tokens ?? 0, 'tokens');
 
-  const budget = readBudgetOrThrow(cwd);
+  const budget = readBudgetOrThrow(resolvedCwd);
+  const prevEval = evaluateBudgetRatios(budget);
   const prevRounds = requireNonNegativeFinite(budget.consumed?.rounds ?? 0, 'consumed.rounds');
   const prevGpu = requireNonNegativeFinite(budget.consumed?.gpuHours ?? 0, 'consumed.gpuHours');
   const prevWall = requireNonNegativeFinite(budget.consumed?.wallMinutes ?? 0, 'consumed.wallMinutes');
@@ -521,8 +549,39 @@ export function consumeBudget({
     tokens: Math.round(prevTokens + deltaTokens),
   };
   budget.updatedAt = new Date().toISOString();
-  atomicWriteJson(budgetFilePath(cwd), budget);
-  return evaluateBudgetRatios(budget);
+  atomicWriteJson(budgetFilePath(resolvedCwd), budget);
+  const nextEval = evaluateBudgetRatios(budget);
+
+  let decRes = null;
+  if (prevEval.maxRatio < 0.8 && nextEval.maxRatio >= 0.8 && !budget.softAlert80Triggered) {
+    budget.softAlert80Triggered = true;
+    atomicWriteJson(budgetFilePath(resolvedCwd), budget);
+    if (projState.exists && projState.project) {
+      if (!consumeApprovedDecisionToken({ cwd: resolvedCwd, kind: 'BUDGET_ESCALATION', slug })) {
+        decRes = requestOrRecordDecision({
+          cwd: resolvedCwd,
+          kind: 'BUDGET_ESCALATION',
+          topicId: projState.project.activeTopic || null,
+          title: '累计实验资源消耗已达 80% 预警线',
+          originalPlan: '在预设资源额度内完成多轮探索与完备性实验',
+          empiricalFinding: `当前资源最大使用率已达 ${(nextEval.maxRatio * 100).toFixed(1)}%，首次跨过 80% 预算预警线`,
+        });
+      }
+    }
+  }
+
+  return {
+    ...nextEval,
+    ...(decRes
+      ? {
+          decisionId: decRes.decisionId,
+          decisionStatus: decRes.status,
+          userDecisionRequired: Boolean(decRes.userDecisionRequired),
+          pendingUserDecision: decRes.pendingUserDecision || null,
+          briefPath: DECISION_BRIEF_REL_PATH,
+        }
+      : {}),
+  };
 }
 
 export function recordSmokeGate({
@@ -533,7 +592,7 @@ export function recordSmokeGate({
   artifact = '',
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  assertUserGovernanceClear(resolvedCwd, pluginSlug());
   const numRound = requireNonNegativeFinite(round, 'round');
   const normRoute = String(route || 'main').trim();
   if (!normRoute || FORBIDDEN_OBJECT_KEYS.has(normRoute)) {
@@ -630,7 +689,7 @@ export function recordCacheSuccess({
   round = 1,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  assertUserGovernanceClear(resolvedCwd, pluginSlug());
   const fp = String(fingerprint || '').trim();
   if (!fp) throw makeError('MISSING_FINGERPRINT', 'fingerprint is required for cache record-success.');
   if (FORBIDDEN_OBJECT_KEYS.has(fp)) {
@@ -670,7 +729,7 @@ export function recordCacheFailure({
   maxRetries = 2,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  assertUserGovernanceClear(resolvedCwd, pluginSlug());
   const fp = String(fingerprint || '').trim();
   if (!fp) throw makeError('MISSING_FINGERPRINT', 'fingerprint is required for cache record-failure.');
   if (FORBIDDEN_OBJECT_KEYS.has(fp)) {
@@ -889,7 +948,7 @@ export function approveSchedule({
   slotCost = 1,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  assertUserGovernanceClear(resolvedCwd, pluginSlug());
   const numRound = requireNonNegativeFinite(round, 'round');
   const numPriority = requireFiniteNumber(priority ?? 0, 'priority');
   const numSlotCost = requireNonNegativeFinite(slotCost ?? 1, 'slotCost');
@@ -1135,7 +1194,8 @@ export function appendLedgerEntry({
   externalBlocker = false,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  const slug = pluginSlug();
+  const projState = assertUserGovernanceClear(resolvedCwd, slug);
   externalBlocker = parseStrictBoolean(externalBlocker, 'external-blocker', false);
   smokePassed = parseStrictBoolean(smokePassed, 'smoke-passed', true);
   const id = String(entryId || '').trim();
@@ -1261,7 +1321,50 @@ export function appendLedgerEntry({
   const p = ledgerFilePath(resolvedCwd);
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.appendFileSync(p, JSON.stringify(entry) + '\n', 'utf8');
-  return { ok: true, entry, ledgerPath: p };
+
+  let decRes = null;
+  if (computedDebugDepth === 3 && projState.exists && projState.project) {
+    if (!consumeApprovedDecisionToken({ cwd: resolvedCwd, kind: 'STRIKE_ESCALATION', slug })) {
+      const safeRefs = [];
+      for (const ref of normEvidence) {
+        try {
+          const resolved = resolveInsideWorkspace(resolvedCwd, ref, 'ledger evidence');
+          if (resolved.relPosix.toLowerCase().startsWith('work/')) {
+            safeRefs.push(resolved.relPosix);
+          }
+        } catch {
+          /* skip non-work ref */
+        }
+      }
+      decRes = requestOrRecordDecision({
+        cwd: resolvedCwd,
+        kind: 'STRIKE_ESCALATION',
+        topicId: projState.project.activeTopic || null,
+        roundId: numRound === 0 ? 'R0' : `r${String(Math.floor(numRound)).padStart(2, '0')}`,
+        title: `路线 ${normRoute} 连续 3 次排障失败触发熔断`,
+        originalPlan: `在路线 ${normRoute} 修复实现缺陷并跑通实验`,
+        empiricalFinding: `路线 ${normRoute} 已连续 3 次排障仍未跑通（${
+          String(hypothesis || atomicChange || id).trim()
+        }），触及三次失败止损红线`,
+        evidenceRefs: safeRefs,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    entry,
+    ledgerPath: p,
+    ...(decRes
+      ? {
+          decisionId: decRes.decisionId,
+          decisionStatus: decRes.status,
+          userDecisionRequired: Boolean(decRes.userDecisionRequired),
+          pendingUserDecision: decRes.pendingUserDecision || null,
+          briefPath: DECISION_BRIEF_REL_PATH,
+        }
+      : {}),
+  };
 }
 
 export function summarizeLedger({ cwd = process.cwd(), format = 'json' } = {}) {
@@ -2001,11 +2104,13 @@ export function initProjectWorkspace({
   requireKickoff = false,
   kickoffGate = '',
   autoApproveKickoff = false,
+  interactionMode = 'autonomous',
   force = false,
 } = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   fs.mkdirSync(resolvedCwd, { recursive: true });
+  const normInteractionMode = normalizeInteractionMode(interactionMode, 'autonomous');
 
   const normKickoffGate = String(kickoffGate || '').trim().toLowerCase();
   if (normKickoffGate && !['require', 'auto', 'skip'].includes(normKickoffGate)) {
@@ -2186,13 +2291,16 @@ export function initProjectWorkspace({
 
   const projPath = projectFilePath(resolvedCwd);
   const projectObj = {
-    schemaVersion: '1.1',
+    schemaVersion: '2.1',
     plugin: slug,
     mode: effectiveMode,
     csDomain: normDomain,
     preset: normPreset,
     roundsPerTopic: numRoundsPerTopic,
     activeTopic: primaryTopic,
+    interactionMode: normInteractionMode,
+    pendingUserDecision: null,
+    approvedDecisionTokens: [],
     kickoffRequired,
     kickoffApproved,
     livingHypothesisOnly: true,
@@ -2302,9 +2410,11 @@ export function initProjectWorkspace({
   }
 
   const activeProject = readProjectManifestStrict(projPath, slug);
+  writeDecisionGovernanceSeal(resolvedCwd, activeProject, slug);
   return {
     ok: true,
     mode: activeProject.mode,
+    interactionMode: activeProject.interactionMode || normInteractionMode,
     csDomain: activeProject.csDomain,
     preset: activeProject.preset,
     roundsPerTopic: activeProject.roundsPerTopic,
@@ -3052,9 +3162,15 @@ export function memoryLockBaselines({
   higherIsBetter,
   canonicalTestCount,
   canonicalTestIdsSha256,
+  substituted = false,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  const slug = pluginSlug();
+  assertUserGovernanceClear(resolvedCwd, slug);
+  const boolSubstituted =
+    substituted !== undefined && substituted !== null && substituted !== ''
+      ? parseStrictBoolean(substituted, 'substituted', false)
+      : false;
   const { project, portfolio, projPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
   const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
 
@@ -3219,25 +3335,56 @@ export function memoryLockBaselines({
       primaryMetric: pVal,
       metrics: metricsObj,
     });
-
-    // Ensure `work/baselines/<bSlug>/UPSTREAM_LOCK.json` exists inside confined baseline directory
-    const bDir = path.join(resolvedCwd, 'work', 'baselines', bSlug);
-    fs.mkdirSync(bDir, { recursive: true });
-    const lockFile = path.join(bDir, 'UPSTREAM_LOCK.json');
-    if (!safeLstat(lockFile)) {
-      atomicWriteJson(lockFile, {
-        slug: bSlug,
-        role: String(item.role || 'open-sota'),
-        repoUrl,
-        commit,
-        lockedAt: new Date().toISOString(),
-      });
-    }
   }
 
   const normalizedBaselines = [...mergedBySlug.values()];
   if (normalizedBaselines.length === 0 && (effectiveHeadroom === null || effectiveHeadroom > 0)) {
     throw makeError('EMPTY_BASELINES_LIST', 'At least one open-source baseline is required when locking baselines.');
+  }
+
+  let decisionInfo = null;
+  if (boolSubstituted) {
+    if (findUnconsumedDecisionToken(project, { kind: 'BASELINE_SUBSTITUTION', topicId })) {
+      const consumedTok = consumeApprovedDecisionToken({
+        cwd: resolvedCwd,
+        kind: 'BASELINE_SUBSTITUTION',
+        topicId,
+        slug,
+      });
+      if (consumedTok) {
+        project.approvedDecisionTokens = readProjectManifestStrict(projPath, slug).approvedDecisionTokens || [];
+      }
+    } else {
+      decisionInfo = requestOrRecordDecision({
+        cwd: resolvedCwd,
+        kind: 'BASELINE_SUBSTITUTION',
+        topicId,
+        roundId: 'R0',
+        title: `替换故障开源基线并锁定裁判底座 (${topicId})`,
+        originalPlan: '使用开题原定的首选开源仓库完成地基轮基线校准',
+        empiricalFinding:
+          parsedSkipped.length > 0
+            ? '原定开源基线存在环境或代码缺失故障，拟顺延采用跑通冒烟的同档官方开源替补基线'
+            : '拟替换原定对比基线并锁定当前实测跑通的开源基线仓库',
+        throwOnLock: true,
+      });
+    }
+  }
+
+  for (const b of normalizedBaselines) {
+    // Ensure `work/baselines/<bSlug>/UPSTREAM_LOCK.json` exists inside confined baseline directory
+    const bDir = path.join(resolvedCwd, 'work', 'baselines', b.slug);
+    fs.mkdirSync(bDir, { recursive: true });
+    const lockFile = path.join(bDir, 'UPSTREAM_LOCK.json');
+    if (!safeLstat(lockFile)) {
+      atomicWriteJson(lockFile, {
+        slug: b.slug,
+        role: String(b.role || 'open-sota'),
+        repoUrl: b.repoUrl,
+        commit: b.commit,
+        lockedAt: new Date().toISOString(),
+      });
+    }
   }
 
   // Also include any pre-existing valid subdirectories in `work/baselines/` that have valid UPSTREAM_LOCK.json
@@ -3349,6 +3496,7 @@ export function memoryLockBaselines({
   project.lockedBaselines = [...slugSet];
   project.updatedAt = now;
   atomicWriteJson(projPath, project);
+  writeDecisionGovernanceSeal(resolvedCwd, project, slug);
 
   return {
     ok: true,
@@ -3359,6 +3507,7 @@ export function memoryLockBaselines({
     baselines: normalizedBaselines,
     skippedBaselines: mergedSkipped,
     invariants: manifestInvariants,
+    ...(decisionInfo ? { decisionId: decisionInfo.decisionId, decisionStatus: decisionInfo.status } : {}),
   };
 }
 
@@ -3428,7 +3577,7 @@ export function memoryRecordRound({
   strict = false,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  assertUserGovernanceClear(resolvedCwd, pluginSlug());
   const { project, portfolio, projPath, portPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
   const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
 
@@ -4340,6 +4489,7 @@ export function memoryRecordRound({
   project.sealedPaths = [...sealedSet];
   project.updatedAt = now;
   atomicWriteJson(projPath, project);
+  writeDecisionGovernanceSeal(resolvedCwd, project, pluginSlug());
 
   // Sync `completedRounds` in `portfolio.json`
   if (Array.isArray(portfolio.topics)) {
@@ -4392,7 +4542,8 @@ export function memoryConcludeTopic({
   earlyReason = 'NONE',
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  const slug = pluginSlug();
+  assertUserGovernanceClear(resolvedCwd, slug);
   const { project, portfolio, projPath, portPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
   const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
   const bbPath = blackboardFilePath(resolvedCwd, topicId);
@@ -4528,14 +4679,21 @@ export function memoryConcludeTopic({
         if (botA !== botB) return botB - botA;
         return a.idx - b.idx;
       });
+    }
 
-      const winner = candidates[0].t;
+    const candidateWinner = candidates.length > 0 ? candidates[0].t : null;
+    const reusedHarness = candidateWinner ? (candidateWinner.sharedHarness || 'default') === curHarness : false;
+    const switchTok = consumeApprovedDecisionToken({ cwd: resolvedCwd, kind: 'TOPIC_SWITCH', topicId, slug });
+    if (switchTok) {
+      project.approvedDecisionTokens = readProjectManifestStrict(projPath, slug).approvedDecisionTokens || [];
+    }
+
+    const activateWinnerHelper = (winner, allowHarnessReuse) => {
       winner.status = 'ACTIVE';
       portfolio.activeTopic = winner.topicId;
       project.activeTopic = winner.topicId;
       activatedNextTopic = winner.topicId;
 
-      const reusedHarness = (winner.sharedHarness || 'default') === curHarness;
       const srcBaseFile = baselinesFilePath(resolvedCwd, topicId);
       const dstBaseFile = baselinesFilePath(resolvedCwd, winner.topicId);
       const dstBbFile = blackboardFilePath(resolvedCwd, winner.topicId);
@@ -4543,7 +4701,7 @@ export function memoryConcludeTopic({
       if (fs.existsSync(dstBbFile)) {
         const dstBb = readJsonPlainOrThrow(dstBbFile, 'BLACKBOARD_JSON', 'blackboard.json');
         dstBb.status = 'ACTIVE';
-        if (reusedHarness && fs.existsSync(srcBaseFile)) {
+        if (allowHarnessReuse && reusedHarness && fs.existsSync(srcBaseFile)) {
           const srcBase = readJsonPlainOrThrow(srcBaseFile, 'BASELINES_JSON', 'baselines.json');
           if (srcBase.locked === true) {
             atomicWriteJson(dstBaseFile, {
@@ -4563,8 +4721,87 @@ export function memoryConcludeTopic({
         dstBb.updatedAt = now;
         atomicWriteJson(dstBbFile, dstBb);
       }
-    } else {
+    };
+
+    if (switchTok) {
+      const tokChoice = String(switchTok.choice || 'A').trim().toUpperCase();
+      if (tokChoice === 'C' || !candidateWinner) {
+        portfolio.activeTopic = null;
+        activatedNextTopic = null;
+      } else {
+        activateWinnerHelper(candidateWinner, tokChoice !== 'B');
+      }
+    } else if ((project.interactionMode || 'autonomous') === 'interactive') {
       portfolio.activeTopic = null;
+      project.updatedAt = now;
+      portfolio.updatedAt = now;
+      atomicWriteJson(projPath, project);
+      atomicWriteJson(portPath, portfolio);
+      writeDecisionGovernanceSeal(resolvedCwd, project, slug);
+
+      const decRes = requestOrRecordDecision({
+        cwd: resolvedCwd,
+        kind: 'TOPIC_SWITCH',
+        topicId,
+        roundId: completedRounds > 0 ? `r${String(completedRounds).padStart(2, '0')}` : 'R0',
+        title: candidateWinner
+          ? `课题 ${topicId} 未达目标，确认是否切换至备选题 ${candidateWinner.topicId}`
+          : `课题 ${topicId} 未达目标并已封存，确认后续结题方式`,
+        originalPlan: `在课题 ${topicId} 突破开源基线并完成验证`,
+        empiricalFinding: `课题 ${topicId} 已封存（结论：${
+          verdict === 'PIVOTED_AFTER_10' ? '跑满轮次未超越最强开源基线' : '实测确认当前切口无净提升空间'
+        }）`,
+        context: {
+          alreadyConcluded: true,
+          candidateNextTopicId: candidateWinner ? candidateWinner.topicId : null,
+          reusedHarness,
+        },
+      });
+
+      return {
+        ok: true,
+        topicId,
+        verdict,
+        earlyReason: normEarly,
+        completedRounds,
+        roundsPerTopic,
+        reproPassed: boolRepro,
+        noveltyClear: boolNovelty,
+        evidenceChecklist: cl,
+        sealedPaths: project.sealedPaths,
+        nextActiveTopic: null,
+        candidateNextTopic: candidateWinner ? candidateWinner.topicId : null,
+        userDecisionRequired: Boolean(decRes.userDecisionRequired),
+        decisionId: decRes.decisionId,
+        decisionStatus: decRes.status,
+        pendingUserDecision: decRes.pendingUserDecision || null,
+        briefPath: DECISION_BRIEF_REL_PATH,
+        portfolio,
+      };
+    } else {
+      requestOrRecordDecision({
+        cwd: resolvedCwd,
+        kind: 'TOPIC_SWITCH',
+        topicId,
+        roundId: completedRounds > 0 ? `r${String(completedRounds).padStart(2, '0')}` : 'R0',
+        title: candidateWinner
+          ? `课题 ${topicId} 未达目标，自动切换至备选题 ${candidateWinner.topicId}`
+          : `课题 ${topicId} 未达目标并已封存`,
+        originalPlan: `在课题 ${topicId} 突破开源基线并完成验证`,
+        empiricalFinding: `课题 ${topicId} 已封存（结论：${
+          verdict === 'PIVOTED_AFTER_10' ? '跑满轮次未超越最强开源基线' : '实测确认当前切口无净提升空间'
+        }）`,
+        context: {
+          alreadyConcluded: true,
+          candidateNextTopicId: candidateWinner ? candidateWinner.topicId : null,
+          reusedHarness,
+        },
+      });
+      if (candidateWinner) {
+        activateWinnerHelper(candidateWinner, true);
+      } else {
+        portfolio.activeTopic = null;
+      }
     }
   }
 
@@ -4572,6 +4809,7 @@ export function memoryConcludeTopic({
   portfolio.updatedAt = now;
   atomicWriteJson(projPath, project);
   atomicWriteJson(portPath, portfolio);
+  writeDecisionGovernanceSeal(resolvedCwd, project, slug);
 
   return {
     ok: true,
@@ -4624,10 +4862,15 @@ export function memoryQuery({
     );
   }
 
-  const portPath = portfolioFilePath(resolvedCwd);
+  const slug = pluginSlug();
+  const canonicalCwd = resolveCanonicalProjectRoot(resolvedCwd, slug);
+  const memDir = path.join(canonicalCwd, `.${slug}`, 'memory');
+  const topicMemPath = (tId, fileName) => path.join(memDir, 'topics', validateTopicId(tId), fileName);
+
+  const portPath = path.join(memDir, 'portfolio.json');
   const portfolio = readJsonPlainOrThrow(portPath, 'PORTFOLIO_MEMORY', 'portfolio.json');
   const topicId = validateTopicId(topic || portfolio.activeTopic || portfolio.topics?.[0]?.topicId || 'T1');
-  const bb = readJsonPlainOrThrow(blackboardFilePath(resolvedCwd, topicId), 'BLACKBOARD_JSON', 'blackboard.json');
+  const bb = readJsonPlainOrThrow(topicMemPath(topicId, 'blackboard.json'), 'BLACKBOARD_JSON', 'blackboard.json');
 
   const exhaustedSites = Object.entries(bb.siteTracker || {})
     .filter(([, s]) => isPlainObject(s) && s.status === 'EXHAUSTED')
@@ -4636,7 +4879,7 @@ export function memoryQuery({
   if (normMode === 'brief') {
     const openChallenges = Array.isArray(bb.openChallenges)
       ? bb.openChallenges
-      : readOpenChallenges(resolvedCwd, topicId);
+      : readOpenChallengesCore(canonicalCwd, topicId);
     return {
       ok: true,
       query: 'brief',
@@ -4683,7 +4926,7 @@ export function memoryQuery({
       for (const t of Array.isArray(portfolio.topics) ? portfolio.topics : []) {
         let tBb = t.topicId === topicId ? bb : null;
         if (!tBb) {
-          tBb = readJsonPlainOptional(blackboardFilePath(resolvedCwd, t.topicId), 'BLACKBOARD_JSON', 'blackboard.json');
+          tBb = readJsonPlainOptional(topicMemPath(t.topicId, 'blackboard.json'), 'BLACKBOARD_JSON', 'blackboard.json');
         }
         if (tBb) {
           for (const item of Array.isArray(tBb.deadEndBlacklist) ? tBb.deadEndBlacklist : []) {
@@ -4694,7 +4937,7 @@ export function memoryQuery({
             }
           }
         }
-        const tBase = readJsonPlainOptional(baselinesFilePath(resolvedCwd, t.topicId), 'BASELINES_JSON', 'baselines.json');
+        const tBase = readJsonPlainOptional(topicMemPath(t.topicId, 'baselines.json'), 'BASELINES_JSON', 'baselines.json');
         if (tBase) {
           for (const sk of Array.isArray(tBase.skippedBaselines) ? tBase.skippedBaselines : []) {
             combinedSkipped.push({ topicId: t.topicId, ...(isPlainObject(sk) ? sk : { entry: sk }) });
@@ -4712,7 +4955,7 @@ export function memoryQuery({
       };
     }
 
-    const baseData = readJsonPlainOptional(baselinesFilePath(resolvedCwd, topicId), 'BASELINES_JSON', 'baselines.json') || {
+    const baseData = readJsonPlainOptional(topicMemPath(topicId, 'baselines.json'), 'BASELINES_JSON', 'baselines.json') || {
       skippedBaselines: [],
     };
     return {
@@ -4727,11 +4970,11 @@ export function memoryQuery({
   }
 
   if (normMode === 'matrix') {
-    const baseData = readJsonPlainOptional(baselinesFilePath(resolvedCwd, topicId), 'BASELINES_JSON', 'baselines.json') || {
+    const baseData = readJsonPlainOptional(topicMemPath(topicId, 'baselines.json'), 'BASELINES_JSON', 'baselines.json') || {
       baselines: [],
       bestOpenSota: null,
     };
-    const rounds = readTopicRoundsJsonl(resolvedCwd, topicId);
+    const rounds = readTopicRoundsJsonl(canonicalCwd, topicId);
     return {
       ok: true,
       query: 'matrix',
@@ -4819,7 +5062,11 @@ export function checkNoveltyAudit({
   status = 'CLEAR',
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
+  const slug = pluginSlug();
   const { project, portfolio } = readOrEnsureProjectAndPortfolio(resolvedCwd, topic || 'T1');
+  if (isUserDecisionPending(project)) {
+    assertUserGovernanceClear(resolvedCwd, slug);
+  }
   const topicId = validateTopicId(topic || portfolio.activeTopic || project.activeTopic || 'T1');
 
   const normStage = String(stage || 'init').trim().toLowerCase();
@@ -4947,6 +5194,28 @@ export function checkNoveltyAudit({
   bb.updatedAt = now;
   atomicWriteJson(bbPath, bb);
 
+  let decRes = null;
+  if (normStatus === 'COLLISION_SWITCH' || normStatus === 'OVERLAP_ADDED_BASELINE') {
+    if (!consumeApprovedDecisionToken({ cwd: resolvedCwd, kind: 'NOVELTY_COLLISION', topicId, slug })) {
+      decRes = requestOrRecordDecision({
+        cwd: resolvedCwd,
+        kind: 'NOVELTY_COLLISION',
+        topicId,
+        title:
+          normStatus === 'COLLISION_SWITCH'
+            ? `文献查重检出路线撞车 (${topicId})`
+            : `文献查重检出局部重叠需增补基线 (${topicId})`,
+        originalPlan: `按课题 ${topicId} 原定核心切口与基线清单推进`,
+        empiricalFinding:
+          normStatus === 'COLLISION_SWITCH'
+            ? '多通道查重与施引图谱检出核心思路已被近期论文覆盖，需调整切口或切换备选题'
+            : '检出高相关近期开源工作存在局部机制重叠，需增补为新对比基线并明确差异',
+        evidenceRefs: [safeFile.relPosix],
+        allowDuringKickoff: true,
+      });
+    }
+  }
+
   return {
     ok: true,
     topicId,
@@ -4954,6 +5223,15 @@ export function checkNoveltyAudit({
     status: normStatus,
     file: safeFile.relPosix,
     noveltyStatus: bb.noveltyStatus,
+    ...(decRes
+      ? {
+          decisionId: decRes.decisionId,
+          decisionStatus: decRes.status,
+          userDecisionRequired: Boolean(decRes.userDecisionRequired),
+          pendingUserDecision: decRes.pendingUserDecision || null,
+          briefPath: DECISION_BRIEF_REL_PATH,
+        }
+      : {}),
   };
 }
 
@@ -5236,6 +5514,24 @@ export function checkHumanDocs({
     }
   }
 
+  const decisionBriefMd = path.join(resolvedCwd, 'work', 'plan', 'DECISION_BRIEF.md');
+  const decisionBriefStat = safeLstat(decisionBriefMd);
+  if (decisionBriefStat) {
+    if (decisionBriefStat.isSymbolicLink()) {
+      pushDocSymlink(DECISION_BRIEF_REL_PATH);
+    } else if (decisionBriefStat.isFile()) {
+      checkedFiles.push(DECISION_BRIEF_REL_PATH);
+      violations.push(
+        ...inspectSingleHumanMarkdown(
+          decisionBriefMd,
+          DECISION_BRIEF_REL_PATH,
+          DECISION_BRIEF_MAX_LINES,
+          DECISION_BRIEF_MAX_CODE_LINES
+        )
+      );
+    }
+  }
+
   const topicsRoot = path.join(resolvedCwd, 'work', 'topics');
   const topicsRootStat = safeLstat(topicsRoot);
   if (topicsRootStat && topicsRootStat.isSymbolicLink()) {
@@ -5468,12 +5764,15 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'q2',
   'q3',
   'reopen-kickoff',
+  'require-turn-yield',
+  'substituted',
 ]);
 
 const KNOWN_POSITIONAL_CMDS = new Set([
   'init',
   'project-init',
   'kickoff',
+  'decision',
   'layout-check',
   'evolution',
   'memory',
@@ -5491,6 +5790,8 @@ const KNOWN_POSITIONAL_CMDS = new Set([
 const KNOWN_POSITIONAL_SUBS = new Set([
   'status',
   'approve',
+  'request',
+  'policy',
   'propose',
   'freeze-matrix',
   'challenge',
@@ -5601,12 +5902,70 @@ if (isMain) {
         requireKickoff: flags['require-kickoff'],
         kickoffGate: flags['kickoff-gate'] || '',
         autoApproveKickoff: flags['auto-approve-kickoff'],
+        interactionMode: flags['interaction-mode'] || 'autonomous',
         force: parseStrictBoolean(flags.force, 'force', false),
       });
       console.log(
         asJson
           ? JSON.stringify(res, null, 2)
-          : `PROJECT_INIT: mode=${res.mode} domain=${res.csDomain} activeTopic=${res.activeTopic} kickoffApproved=${res.project.kickoffApproved} (${res.projectPath})`
+          : `PROJECT_INIT: mode=${res.mode} interactionMode=${res.interactionMode} domain=${res.csDomain} activeTopic=${res.activeTopic} kickoffApproved=${res.project.kickoffApproved} (${res.projectPath})`
+      );
+    } else if (cmd === 'decision' && (sub === 'status' || !sub)) {
+      const res = decisionStatus({ cwd });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `DECISION_STATUS: ${res.status} (interactionMode=${res.interactionMode} pending=${
+              res.pendingUserDecision ? `${res.pendingUserDecision.decisionId}:${res.pendingUserDecision.kind}` : 'none'
+            })`
+      );
+    } else if (cmd === 'decision' && sub === 'request') {
+      const res = requestOrRecordDecision({
+        cwd,
+        kind: flags.kind || '',
+        topic: flags.topic,
+        round: flags.round,
+        title: flags.title || '',
+        originalPlan: flags['original-plan'] || flags.plan || '',
+        finding: flags.finding || flags['empirical-finding'] || '',
+        evidenceRefs: flags['evidence-refs'] ?? flags['evidence-ref'] ?? flags.evidence ?? '',
+        options: flags.options,
+        recommended: flags.recommended || 'A',
+        requireTurnYield: flags['require-turn-yield'],
+        targetSlug: flags['target-slug'] || '',
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `DECISION_${res.status}: ${res.decisionId} kind=${res.kind} mode=${res.interactionMode}${
+              res.userDecisionRequired ? ` brief=${res.briefPath}` : ''
+            }`
+      );
+    } else if (cmd === 'decision' && sub === 'approve') {
+      const res = approveDecision({
+        cwd,
+        id: flags.id || flags['decision-id'] || '',
+        choice: flags.choice || '',
+        note: flags.note || '',
+        switchMode: flags['switch-mode'] || '',
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `DECISION_APPROVED: ${res.decisionId} choice=${res.choice} mode=${res.interactionMode}${
+              res.activatedNextTopic ? ` nextTopic=${res.activatedNextTopic}` : ''
+            }`
+      );
+    } else if (cmd === 'decision' && sub === 'policy') {
+      const res = setDecisionPolicy({
+        cwd,
+        mode: flags.mode || flags['interaction-mode'] || '',
+        note: flags.note || '',
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `DECISION_POLICY_UPDATED: ${res.previousMode} -> ${res.interactionMode} (${res.decisionId})`
       );
     } else if (cmd === 'kickoff' && (sub === 'status' || !sub)) {
       const res = kickoffStatus({ cwd });
@@ -5731,6 +6090,7 @@ if (isMain) {
         higherIsBetter: flags['higher-is-better'],
         canonicalTestCount: flags['canonical-test-count'],
         canonicalTestIdsSha256: flags['canonical-test-ids-sha256'],
+        substituted: flags.substituted,
       });
       console.log(
         asJson
@@ -5903,7 +6263,25 @@ if (isMain) {
       });
       console.log(
         asJson
-          ? JSON.stringify({ status: res.status, maxRatio: res.maxRatio, ratios: res.ratios, consumed: res.consumed }, null, 2)
+          ? JSON.stringify(
+              {
+                status: res.status,
+                maxRatio: res.maxRatio,
+                ratios: res.ratios,
+                consumed: res.consumed,
+                ...(res.decisionId
+                  ? {
+                      decisionId: res.decisionId,
+                      decisionStatus: res.decisionStatus,
+                      userDecisionRequired: res.userDecisionRequired,
+                      pendingUserDecision: res.pendingUserDecision,
+                      briefPath: res.briefPath,
+                    }
+                  : {}),
+              },
+              null,
+              2
+            )
           : `BUDGET_STATUS: ${res.status} (maxRatio=${res.maxRatio})`
       );
     } else if (cmd === 'smoke-gate') {
@@ -6011,7 +6389,7 @@ if (isMain) {
       console.log(asJson ? JSON.stringify(res, null, 2) : `CACHE_FAILURE_ACTION: ${res.action}`);
     } else {
       console.log(
-        'Commands: project-init | kickoff <status|approve> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
+        'Commands: project-init | kickoff <status|approve> | decision <status|request|approve|policy> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
       );
       process.exit(cmd ? 2 : 0);
     }
@@ -6019,7 +6397,11 @@ if (isMain) {
     const code = err?.code || 'LEDGER_ERROR';
     const message = err instanceof Error ? err.message : String(err);
     if (asJson) {
-      console.log(JSON.stringify({ ok: false, code, error: message }, null, 2));
+      if (isPlainObject(err?.details)) {
+        console.log(JSON.stringify(err.details, null, 2));
+      } else {
+        console.log(JSON.stringify({ ok: false, code, error: message }, null, 2));
+      }
     } else {
       console.error(message);
     }

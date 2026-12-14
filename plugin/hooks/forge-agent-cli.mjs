@@ -26,7 +26,12 @@ import {
   resolveDeepestRealPath,
   safeOwnGet,
 } from './lib-swarm-scope.mjs';
-import { assertKickoffApproved } from './lib-evolution-core.mjs';
+import {
+  assertUserGovernanceClear,
+  consumeApprovedDecisionToken,
+  findUnconsumedDecisionToken,
+  requestOrRecordDecision,
+} from './lib-decision-gate.mjs';
 
 const COLLISION_PREFIX_RE = /^(pm-|qa-|reviewer|coordinator|all|narrator|monitor|res-|fw-|role-foundry)/i;
 const EXT_COLLISION_RE = /^ext-(?:pm|qa|reviewer|coordinator)(?:$|-)/i;
@@ -306,7 +311,7 @@ function renderExtensionSkillMd({
 export function forgeAgent(options = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(options.cwd || process.cwd());
-  assertKickoffApproved(resolvedCwd, slug);
+  const projState = assertUserGovernanceClear(resolvedCwd, slug);
   const rawName = options.name || options.roleName || '';
   const nameCheck = validateExtRoleName(rawName);
   if (!nameCheck.ok) {
@@ -402,6 +407,29 @@ export function forgeAgent(options = {}) {
     throw makeError('PERSONAL_PATH_DETECTED', 'Refusing to generate SKILL.md containing hardcoded personal home paths.');
   }
 
+  let decisionInfo = null;
+  if (projState.exists && projState.project) {
+    if (findUnconsumedDecisionToken(projState.project, { kind: 'UNPLANNED_ROLE_FORGE', targetSlug: roleName })) {
+      consumeApprovedDecisionToken({
+        cwd: resolvedCwd,
+        kind: 'UNPLANNED_ROLE_FORGE',
+        targetSlug: roleName,
+        slug,
+      });
+    } else {
+      decisionInfo = requestOrRecordDecision({
+        cwd: resolvedCwd,
+        kind: 'UNPLANNED_ROLE_FORGE',
+        topicId: projState.project.activeTopic || null,
+        title: `临时新增特种扩展角色 @${roleName}`,
+        originalPlan: '仅使用开题排期内的 13 个内置标准科研角色完成任务',
+        empiricalFinding: `当前专项任务（${title}：${goal}）需要独立扩展沙箱 ${outputDir}/ 与专属验收契约`,
+        targetSlug: roleName,
+        throwOnLock: true,
+      });
+    }
+  }
+
   fs.mkdirSync(path.dirname(skillPath), { recursive: true });
   fs.writeFileSync(skillPath, skillContent, 'utf8');
   const lineCount = skillContent.trimEnd().split(/\r?\n/).length;
@@ -455,8 +483,11 @@ export function forgeAgent(options = {}) {
     deny,
     lineCount,
     brief,
+    ...(decisionInfo ? { decisionId: decisionInfo.decisionId, decisionStatus: decisionInfo.status } : {}),
   };
 }
+
+export const forgeExtRole = forgeAgent;
 
 export function listForgedAgents({ cwd = process.cwd() } = {}) {
   const slug = pluginSlug();
@@ -698,7 +729,11 @@ if (isMain) {
     const code = err?.code || 'FOUNDRY_ERROR';
     const message = err instanceof Error ? err.message : String(err);
     if (asJson) {
-      console.log(JSON.stringify({ ok: false, code, error: message }, null, 2));
+      if (isPlainObject(err?.details)) {
+        console.log(JSON.stringify(err.details, null, 2));
+      } else {
+        console.log(JSON.stringify({ ok: false, code, error: message }, null, 2));
+      }
     } else {
       console.error(message);
     }

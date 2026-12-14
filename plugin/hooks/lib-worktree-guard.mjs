@@ -30,6 +30,7 @@ import {
   stateRoot,
   validateProjectManifestObject,
 } from './lib-swarm-scope.mjs';
+import { computeFileSha256OrNull, readDecisionGovernanceSeal } from './lib-decision-gate.mjs';
 
 export { readWorktreeLink, resolveCanonicalProjectRoot };
 
@@ -324,7 +325,7 @@ function restoreFileFromSnapshotEntry(resolvedCwd, relPosix, oldEntry) {
   }
 }
 
-function violatesMonotonicProjectInvariants(preProject, postRawBytes, filePath, slug, isWorkerRole) {
+function violatesMonotonicProjectInvariants(preProject, postRawBytes, filePath, slug, isWorkerRole, decisionSeal = null) {
   let parsed;
   try {
     parsed = JSON.parse(postRawBytes.toString('utf8'));
@@ -333,7 +334,73 @@ function violatesMonotonicProjectInvariants(preProject, postRawBytes, filePath, 
   }
   const schemaCheck = validateProjectManifestObject(parsed, filePath, slug);
   if (!schemaCheck.ok) return schemaCheck.reason;
+
+  // v2.1 Cryptographic TCB Decision Seal Guard: rolls back any Bash/jq/python script tampering with
+  // `interactionMode`, `pendingUserDecision`, `awaitingTurnYield`, or `approvedDecisionTokens`.
+  if (isPlainObject(decisionSeal)) {
+    const postMode = parsed.interactionMode || 'autonomous';
+    const sealMode = decisionSeal.interactionMode || 'autonomous';
+    if (postMode !== sealMode) {
+      return `[${slug}-lock] DECISION_GOVERNANCE_TAMPERED: Unauthorized modification of "interactionMode" ("${sealMode}" -> "${postMode}") in "${filePath}" outside decision policy CLI.`;
+    }
+    const postDecisionId = isPlainObject(parsed.pendingUserDecision) ? parsed.pendingUserDecision.decisionId : null;
+    const sealDecisionId = decisionSeal.pendingDecisionId || null;
+    if (postDecisionId !== sealDecisionId) {
+      return `[${slug}-lock] USER_DECISION_REQUIRED: Unauthorized tampering of "pendingUserDecision" ("${sealDecisionId}" -> "${postDecisionId}") in "${filePath}" outside decision CLI.`;
+    }
+    if (isPlainObject(parsed.pendingUserDecision) && isPlainObject(decisionSeal.pendingUserDecision)) {
+      if (Boolean(parsed.pendingUserDecision.awaitingTurnYield) !== Boolean(decisionSeal.pendingUserDecision.awaitingTurnYield)) {
+        return `[${slug}-lock] SELF_APPROVAL_SAME_TURN_BLOCKED: Unauthorized tampering of "pendingUserDecision.awaitingTurnYield" in "${filePath}".`;
+      }
+      if (parsed.pendingUserDecision.kind !== decisionSeal.pendingUserDecision.kind) {
+        return `[${slug}-lock] USER_DECISION_REQUIRED: Unauthorized tampering of "pendingUserDecision.kind" in "${filePath}".`;
+      }
+    }
+    const postTokensJson = JSON.stringify(Array.isArray(parsed.approvedDecisionTokens) ? parsed.approvedDecisionTokens : []);
+    const sealTokensJson = JSON.stringify(
+      Array.isArray(decisionSeal.approvedDecisionTokens) ? decisionSeal.approvedDecisionTokens : []
+    );
+    if (postTokensJson !== sealTokensJson) {
+      return `[${slug}-lock] DECISION_TOKEN_TAMPERED: Unauthorized forgery or mutation of "approvedDecisionTokens" in "${filePath}".`;
+    }
+  }
+
   if (!preProject) return null;
+
+  if (isWorkerRole) {
+    const preMode = preProject.interactionMode || 'autonomous';
+    const postMode = parsed.interactionMode || 'autonomous';
+    if (postMode !== preMode) {
+      return `[${slug}-lock] FORBIDDEN_WORKER_GOVERNANCE_APPROVAL: Worker cannot switch interactionMode in "${filePath}".`;
+    }
+    if (isPlainObject(preProject.pendingUserDecision)) {
+      if (
+        !isPlainObject(parsed.pendingUserDecision) ||
+        parsed.pendingUserDecision.decisionId !== preProject.pendingUserDecision.decisionId ||
+        parsed.pendingUserDecision.kind !== preProject.pendingUserDecision.kind
+      ) {
+        return `[${slug}-lock] USER_DECISION_REQUIRED: Worker cannot clear or overwrite active pendingUserDecision "${preProject.pendingUserDecision.decisionId}" in "${filePath}".`;
+      }
+      if (preProject.pendingUserDecision.awaitingTurnYield === true && parsed.pendingUserDecision.awaitingTurnYield !== true) {
+        return `[${slug}-lock] SELF_APPROVAL_SAME_TURN_BLOCKED: Worker cannot flip awaitingTurnYield to false in "${filePath}".`;
+      }
+    }
+    const preTokenIds = new Set(
+      (Array.isArray(preProject.approvedDecisionTokens) ? preProject.approvedDecisionTokens : [])
+        .filter((t) => isPlainObject(t) && typeof t.decisionId === 'string')
+        .map((t) => `${t.decisionId}:${t.kind}:${t.choice}`)
+    );
+    for (const tok of Array.isArray(parsed.approvedDecisionTokens) ? parsed.approvedDecisionTokens : []) {
+      if (isPlainObject(tok) && !preTokenIds.has(`${tok.decisionId}:${tok.kind}:${tok.choice}`)) {
+        return `[${slug}-lock] FORBIDDEN_WORKER_GOVERNANCE_APPROVAL: Worker cannot forge approvedDecisionTokens in "${filePath}".`;
+      }
+    }
+  } else if (!decisionSeal && isPlainObject(preProject.pendingUserDecision)) {
+    const postDecisionId = isPlainObject(parsed.pendingUserDecision) ? parsed.pendingUserDecision.decisionId : null;
+    if (postDecisionId !== preProject.pendingUserDecision.decisionId) {
+      return `[${slug}-lock] USER_DECISION_REQUIRED: Direct script edit cannot clear active pendingUserDecision "${preProject.pendingUserDecision.decisionId}" without "research-ledger-cli.mjs decision approve".`;
+    }
+  }
 
   if (preProject.kickoffRequired === true && preProject.kickoffApproved !== true && parsed.kickoffApproved === true && isWorkerRole) {
     return `[${slug}-lock] KICKOFF_APPROVAL_REQUIRED: Worker cannot self-approve kickoffApproved in "${filePath}".`;
@@ -468,6 +535,13 @@ export function verifyAndRollbackPostTurn({
   const resolvedCwd = path.resolve(cwd || snap.cwd || process.cwd());
   const effectiveRole = role !== undefined && role !== null && String(role).trim() !== '' ? String(role).trim() : snap.role;
   const isWorkerRole = Boolean(effectiveRole && effectiveRole.toLowerCase() !== 'coordinator');
+  let canonicalRoot = resolvedCwd;
+  try {
+    canonicalRoot = resolveCanonicalProjectRoot(resolvedCwd, slug);
+  } catch {
+    canonicalRoot = resolvedCwd;
+  }
+  const decisionSeal = readDecisionGovernanceSeal(canonicalRoot);
 
   const oldFiles = isPlainObject(snap.files) ? snap.files : {};
   const oldSymlinks = isPlainObject(snap.symlinks) ? snap.symlinks : {};
@@ -606,13 +680,60 @@ export function verifyAndRollbackPostTurn({
 
     let denyReason = ownRes.allowed ? null : ownRes.reason;
 
-    // Extra monotonic lock check if `project.json` was modified
-    if (!denyReason && relPosix === `.${slug}/project.json` && changeType !== 'deleted' && fs.existsSync(absTarget)) {
-      const postBytes = fs.readFileSync(absTarget);
-      denyReason = violatesMonotonicProjectInvariants(snap.preTurnProject, postBytes, relPosix, slug, isWorkerRole);
+    // Allow `memory/decisions.jsonl` ONLY when cryptographically sealed by `lib-decision-gate.mjs` CLI AND append-only
+    if (relPosix === `.${slug}/memory/decisions.jsonl`) {
+      if (changeType === 'deleted') {
+        denyReason = `[${slug}-lock] DECISIONS_LEDGER_WRITE_FORBIDDEN: Deleting "${relPosix}" is forbidden.`;
+      } else {
+        const curSha = computeFileSha256OrNull(absTarget);
+        const matchesSeal = Boolean(decisionSeal?.decisionsSha256 && curSha === decisionSeal.decisionsSha256);
+        const preservesPrefix =
+          !oldEntry ||
+          !oldEntry.sha256 ||
+          (newEntry && newEntry.size >= oldEntry.size && readPrefixSha256(absTarget, oldEntry.size) === oldEntry.sha256);
+        if (matchesSeal && preservesPrefix) {
+          denyReason = null;
+        } else if (!denyReason) {
+          denyReason = `[${slug}-lock] DECISIONS_LEDGER_WRITE_FORBIDDEN: Unauthorized direct script modification of "${relPosix}" (rolled back).`;
+        }
+      }
     }
-    if (!denyReason && relPosix === `.${slug}/project.json` && changeType === 'deleted') {
-      denyReason = `[${slug}-lock] Deleting "${relPosix}" is forbidden.`;
+
+    // Allow `work/plan/DECISION_BRIEF.md` when generated by a sealed CLI decision trigger from a non-lead worker
+    if (
+      denyReason &&
+      relPosix === 'work/plan/DECISION_BRIEF.md' &&
+      changeType !== 'deleted' &&
+      decisionSeal?.briefSha256 &&
+      computeFileSha256OrNull(absTarget) === decisionSeal.briefSha256
+    ) {
+      denyReason = null;
+    }
+
+    // Extra monotonic + TCB seal check if `project.json` was modified
+    if (relPosix === `.${slug}/project.json`) {
+      if (changeType === 'deleted') {
+        denyReason = `[${slug}-lock] Deleting "${relPosix}" is forbidden.`;
+      } else if (fs.existsSync(absTarget)) {
+        const postBytes = fs.readFileSync(absTarget);
+        const invViolation = violatesMonotonicProjectInvariants(
+          snap.preTurnProject,
+          postBytes,
+          relPosix,
+          slug,
+          isWorkerRole,
+          decisionSeal
+        );
+        if (invViolation) {
+          denyReason = invViolation;
+        } else if (
+          denyReason &&
+          decisionSeal?.projectSha256 &&
+          computeFileSha256OrNull(absTarget) === decisionSeal.projectSha256
+        ) {
+          denyReason = null;
+        }
+      }
     }
 
     if (denyReason) {

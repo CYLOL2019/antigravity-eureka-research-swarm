@@ -21,6 +21,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   FORBIDDEN_OBJECT_KEYS,
@@ -32,10 +33,16 @@ import {
   parseSafeFlags,
   pluginRoot,
   pluginSlug,
+  readProjectConfig,
   readWorktreeLink,
   resolveCanonicalProjectRoot,
   stateRoot,
 } from './lib-swarm-scope.mjs';
+import {
+  DECISION_BRIEF_REL_PATH,
+  isKickoffApprovalPending,
+  isUserDecisionPending,
+} from './lib-decision-gate.mjs';
 import {
   capturePreTurnSnapshot,
   clearReadOnlyAttributes,
@@ -1495,12 +1502,52 @@ function spawnCliAttempt({
   });
 }
 
+function isFrozenReactorExecutionWorker(workerName) {
+  const base = baseShardRole(String(workerName || '').trim().toLowerCase());
+  if (!base) return false;
+  if (base.startsWith('ext-')) return true;
+  return (
+    base === 'res-specialist' ||
+    base === 'producer' ||
+    base.endsWith('-producer') ||
+    base === 'fw-developer' ||
+    base === 'fw-integrator' ||
+    base === 'res-scheduler' ||
+    base === 'res-evolver' ||
+    base === 'res-synthesizer'
+  );
+}
+
+function isAddBlockedOnDecisionWorker(workerName) {
+  const base = baseShardRole(String(workerName || '').trim().toLowerCase());
+  if (!base) return false;
+  if (base.startsWith('ext-')) return true;
+  return (
+    base === 'res-specialist' ||
+    base === 'producer' ||
+    base.endsWith('-producer') ||
+    base === 'fw-developer' ||
+    base === 'fw-integrator'
+  );
+}
+
+function isWorkerFrozenByGovernance(mainRoot, workerName, slug = pluginSlug()) {
+  if (!isFrozenReactorExecutionWorker(workerName)) return false;
+  const projState = readProjectConfig(mainRoot, slug);
+  if (!projState.exists) return false;
+  if (projState.corrupt) return true;
+  return isKickoffApprovalPending(projState.project) || isUserDecisionPending(projState.project);
+}
+
 async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
   const slug = pluginSlug();
   const boardDir = boardDirPath(mainRoot, slug);
 
   // Atomically inspect unread queue and claim worker turn
   const claimed = withBoardLock(boardDir, () => {
+    if (isWorkerFrozenByGovernance(mainRoot, workerName, slug)) {
+      return null;
+    }
     const meta = readBoardMeta(boardDir);
     const roster = readBoardRoster(boardDir);
     const member = roster.members[workerName];
@@ -1694,6 +1741,7 @@ export async function drainReactorPendingTurns({ cwd = process.cwd() } = {}) {
           const names = [];
           for (const [wName, m] of Object.entries(roster.members)) {
             if (m.executionMode !== 'cli' || m.state !== 'waiting') continue;
+            if (isWorkerFrozenByGovernance(mainRoot, wName, slug)) continue;
             const since = Number(m.lastReadSeq || 0);
             const hasWake = allMsgs.some(
               (msg) => Number(msg.seq || 0) > since && messageWakesTarget(msg, wName, m.groupPrefix, true)
@@ -1731,9 +1779,14 @@ function ensureDetachedReactorDaemon(mainRoot) {
     }
   }
 
+  if (process.env.EUREKA_DISABLE_DETACHED_REACTOR === '1') {
+    void drainReactorPendingTurns({ cwd: mainRoot });
+    return;
+  }
+
   try {
     const child = spawn(process.execPath, [import.meta.filename, 'daemon', '--cwd', mainRoot], {
-      cwd: mainRoot,
+      cwd: os.tmpdir(),
       env: process.env,
       detached: true,
       windowsHide: true,
@@ -1902,6 +1955,13 @@ export function handleSwarmAction({
       const roster = readBoardRoster(boardDir);
       const runners = detectAvailableRunners();
       const availableCli = SUPPORTED_CLI_RUNNERS.filter((r) => Boolean(runners[r]?.available));
+      const projState = readProjectConfig(mainRoot, slug);
+      const interactionMode =
+        projState.exists && !projState.corrupt ? projState.project.interactionMode || 'autonomous' : null;
+      const pendingUserDecision =
+        projState.exists && !projState.corrupt && isUserDecisionPending(projState.project)
+          ? projState.project.pendingUserDecision
+          : null;
       const members = Object.values(roster.members).map((m) => ({
         name: m.name,
         state: m.state,
@@ -1921,6 +1981,9 @@ export function handleSwarmAction({
         head: meta.headSeq || 0,
         executionMode: availableCli.length > 0 && executionMode !== 'subagent' ? 'cli' : 'subagent',
         availableRunners: availableCli,
+        interactionMode,
+        userDecisionRequired: Boolean(pendingUserDecision),
+        pendingUserDecision,
         open_board: `[Eureka Swarm Board] .${slug}/board/messages.jsonl`,
         members,
       };
@@ -2075,6 +2138,30 @@ export function handleSwarmAction({
     } else {
       const shardPrefix = baseShardRole(baseName) !== baseName ? baseShardRole(baseName) : null;
       specsToSpawn.push({ workerName: baseName, groupPrefix: shardPrefix, workerBrief: briefText });
+    }
+
+    const projState = readProjectConfig(mainRoot, slug);
+    if (projState.exists && projState.corrupt) {
+      throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+    }
+    if (
+      projState.exists &&
+      isUserDecisionPending(projState.project) &&
+      specsToSpawn.some((s) => isAddBlockedOnDecisionWorker(s.workerName))
+    ) {
+      const pending = projState.project.pendingUserDecision;
+      const msg = `Cannot spawn execution worker "@${baseName}" while pendingUserDecision "${pending.decisionId}" (${pending.kind}) awaits user confirmation. Present "${DECISION_BRIEF_REL_PATH}" to the user and run "research-ledger-cli.mjs decision approve" first.`;
+      const err = makeError('USER_DECISION_REQUIRED', msg);
+      err.details = {
+        ok: false,
+        code: 'USER_DECISION_REQUIRED',
+        decisionId: pending.decisionId,
+        kind: pending.kind,
+        briefPath: DECISION_BRIEF_REL_PATH,
+        pendingUserDecision: pending,
+        error: `USER_DECISION_REQUIRED: ${msg}`,
+      };
+      throw err;
     }
 
     const addResult = withBoardLock(boardDir, () => {
@@ -2449,6 +2536,36 @@ export async function handleSwarmWait({
     .replace(/^@+/, '')
     .toLowerCase();
 
+  const checkDecisionInterrupt = () => {
+    if (caller !== 'coordinator' && caller !== 'orchestrator') return null;
+    const projState = readProjectConfig(mainRoot, slug);
+    if (!projState.exists || projState.corrupt || !isUserDecisionPending(projState.project)) {
+      return null;
+    }
+    const pending = projState.project.pendingUserDecision;
+    const briefAbs = path.join(mainRoot, 'work', 'plan', 'DECISION_BRIEF.md');
+    let decisionBrief = null;
+    try {
+      if (fs.existsSync(briefAbs) && !fs.lstatSync(briefAbs).isSymbolicLink()) {
+        decisionBrief = fs.readFileSync(briefAbs, 'utf8');
+      }
+    } catch {
+      decisionBrief = null;
+    }
+    const allMsgs = readAllMessages(boardDir);
+    const head = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || 0) : 0;
+    const after = allMsgs.filter((m) => Number(m.seq || 0) > sinceNum);
+    return {
+      woke: true,
+      userDecisionRequired: true,
+      interactionMode: projState.project.interactionMode || 'interactive',
+      pendingUserDecision: pending,
+      decisionBrief,
+      messages: after,
+      head,
+    };
+  };
+
   const checkHit = () => {
     const allMsgs = readAllMessages(boardDir);
     const head = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || 0) : 0;
@@ -2461,7 +2578,14 @@ export async function handleSwarmWait({
     return { hit: woke, messages: after, head };
   };
 
-  // Step 1: 0ms synchronous fast-check BEFORE registering watchers (prevents sleeping through arrived messages!)
+  // Step 1: 0ms synchronous fast-check BEFORE registering watchers (prevents sleeping through arrived messages or active decision gates!)
+  const initialDecision = checkDecisionInterrupt();
+  if (initialDecision) {
+    return {
+      ...initialDecision,
+      elapsedMs: 0,
+    };
+  }
   const initial = checkHit();
   if (initial.hit) {
     return {
@@ -2527,6 +2651,14 @@ export async function handleSwarmWait({
 
     const probeNow = () => {
       if (settled) return;
+      const decHit = checkDecisionInterrupt();
+      if (decHit) {
+        finish({
+          ...decHit,
+          elapsedMs: Date.now() - startedAt,
+        });
+        return;
+      }
       const cur = checkHit();
       if (cur.hit) {
         finish({
@@ -2566,6 +2698,14 @@ export async function handleSwarmWait({
     }, 120);
 
     deadlineTimer = setTimeout(() => {
+      const decHit = checkDecisionInterrupt();
+      if (decHit) {
+        finish({
+          ...decHit,
+          elapsedMs: Date.now() - startedAt,
+        });
+        return;
+      }
       const cur = checkHit();
       if (cur.hit) {
         finish({
@@ -2941,11 +3081,18 @@ export function startMcpStdioServer({ cwd = process.cwd(), executionMode = '' } 
 function renderWatchSnapshot(mainRoot, slug) {
   const statusRes = handleSwarmAction({ cwd: mainRoot, action: 'status' });
   const boardRes = handleReadBoard({ cwd: mainRoot, limit: 12 });
+  const interactionTag = statusRes.interactionMode ? `, policy=${statusRes.interactionMode}` : '';
   const lines = [
-    `=== Eureka Swarm Live Board${statusRes.title ? `: ${statusRes.title}` : ''} (head=#${statusRes.head}, mode=${statusRes.executionMode}) ===`,
+    `=== Eureka Swarm Live Board${statusRes.title ? `: ${statusRes.title}` : ''} (head=#${statusRes.head}, mode=${statusRes.executionMode}${interactionTag}) ===`,
     `Main Workspace: ${mainRoot}`,
-    '--- Roster ---',
   ];
+  if (statusRes.pendingUserDecision) {
+    const dec = statusRes.pendingUserDecision;
+    lines.push(
+      `[PAUSED · USER_DECISION_REQUIRED] ${dec.decisionId} (${dec.kind}): ${dec.title} -> ${DECISION_BRIEF_REL_PATH}`
+    );
+  }
+  lines.push('--- Roster ---');
   if (statusRes.members.length === 0) {
     lines.push('  (no workers spawned yet)');
   } else {

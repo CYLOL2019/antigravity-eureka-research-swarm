@@ -17,6 +17,21 @@ import * as path from 'node:path';
 
 export const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+export const VALID_INTERACTION_MODES = new Set(['interactive', 'autonomous']);
+
+export const VALID_DECISION_KINDS = new Set([
+  'TACTICAL_PIVOT',
+  'TOPIC_SWITCH',
+  'STRATEGIC_REFRAME',
+  'NOVELTY_COLLISION',
+  'PROTOCOL_CHANGE',
+  'BASELINE_SUBSTITUTION',
+  'UNPLANNED_ROLE_FORGE',
+  'BUDGET_ESCALATION',
+  'STRIKE_ESCALATION',
+  'CUSTOM_DEVIATION',
+]);
+
 export function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -592,10 +607,135 @@ export function validateProjectManifestObject(parsed, filePath, slug = pluginSlu
       };
     }
   }
+
+  const imVal = safeOwnGet(parsed, 'interactionMode');
+  if (imVal !== undefined && (typeof imVal !== 'string' || !VALID_INTERACTION_MODES.has(imVal))) {
+    return {
+      ok: false,
+      reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "interactionMode" must be "interactive" or "autonomous" (fail closed).`,
+    };
+  }
+
+  const pudVal = safeOwnGet(parsed, 'pendingUserDecision');
+  if (pudVal !== undefined && pudVal !== null) {
+    if (!isPlainObject(pudVal)) {
+      return {
+        ok: false,
+        reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "pendingUserDecision" must be null or a JSON object (fail closed).`,
+      };
+    }
+    const decId = safeOwnGet(pudVal, 'decisionId');
+    const decKind = safeOwnGet(pudVal, 'kind');
+    const decTitle = safeOwnGet(pudVal, 'title');
+    const decOrig = safeOwnGet(pudVal, 'originalPlan');
+    const decFind = safeOwnGet(pudVal, 'empiricalFinding');
+    const decRefs = safeOwnGet(pudVal, 'evidenceRefs');
+    const decOpts = safeOwnGet(pudVal, 'options');
+    const decRec = safeOwnGet(pudVal, 'recommended');
+    const decBrief = safeOwnGet(pudVal, 'briefPath');
+    const decYield = safeOwnGet(pudVal, 'awaitingTurnYield');
+    const decReqAt = safeOwnGet(pudVal, 'requestedAt');
+    const decTopic = safeOwnGet(pudVal, 'topicId');
+    const decRound = safeOwnGet(pudVal, 'roundId');
+    const decPresAt = safeOwnGet(pudVal, 'presentedAt');
+
+    const validHeader =
+      typeof decId === 'string' &&
+      /^DEC-\d{3,}$/.test(decId) &&
+      typeof decKind === 'string' &&
+      VALID_DECISION_KINDS.has(decKind) &&
+      (decTopic === undefined || decTopic === null || (typeof decTopic === 'string' && !decTopic.includes('\0'))) &&
+      (decRound === undefined || decRound === null || (typeof decRound === 'string' && !decRound.includes('\0'))) &&
+      typeof decTitle === 'string' &&
+      decTitle.trim().length > 0 &&
+      typeof decOrig === 'string' &&
+      decOrig.trim().length > 0 &&
+      typeof decFind === 'string' &&
+      decFind.trim().length > 0 &&
+      typeof decRec === 'string' &&
+      decRec.trim().length > 0 &&
+      decBrief === 'work/plan/DECISION_BRIEF.md' &&
+      typeof decYield === 'boolean' &&
+      typeof decReqAt === 'string' &&
+      decReqAt.trim().length > 0 &&
+      (decPresAt === undefined || decPresAt === null || typeof decPresAt === 'string');
+
+    const validRefs =
+      Array.isArray(decRefs) &&
+      decRefs.every(
+        (r) =>
+          typeof r === 'string' &&
+          r.trim().length > 0 &&
+          !r.includes('\0') &&
+          !r.split(/[\\/]+/).includes('..')
+      );
+    const validOpts =
+      Array.isArray(decOpts) &&
+      decOpts.length >= 2 &&
+      decOpts.every(
+        (o) =>
+          isPlainObject(o) &&
+          typeof safeOwnGet(o, 'key') === 'string' &&
+          safeOwnGet(o, 'key').trim().length > 0 &&
+          typeof safeOwnGet(o, 'label') === 'string' &&
+          safeOwnGet(o, 'label').trim().length > 0
+      );
+
+    if (!validHeader || !validRefs || !validOpts) {
+      return {
+        ok: false,
+        reason: `[${slug}-lock] Corrupt project manifest ${filePath}: invalid "pendingUserDecision" schema (fail closed).`,
+      };
+    }
+  }
+
+  const adtVal = safeOwnGet(parsed, 'approvedDecisionTokens');
+  if (adtVal !== undefined) {
+    const validTokens =
+      Array.isArray(adtVal) &&
+      adtVal.every((t) => {
+        if (!isPlainObject(t)) return false;
+        const tId = safeOwnGet(t, 'decisionId');
+        const tKind = safeOwnGet(t, 'kind');
+        const tTopic = safeOwnGet(t, 'topicId');
+        const tRound = safeOwnGet(t, 'roundId');
+        const tChoice = safeOwnGet(t, 'choice');
+        const tSlug = safeOwnGet(t, 'targetSlug');
+        const tNote = safeOwnGet(t, 'note');
+        const tAppAt = safeOwnGet(t, 'approvedAt');
+        const tConsumed = safeOwnGet(t, 'consumed');
+        return (
+          typeof tId === 'string' &&
+          /^DEC-\d{3,}$/.test(tId) &&
+          typeof tKind === 'string' &&
+          VALID_DECISION_KINDS.has(tKind) &&
+          (tTopic === undefined || tTopic === null || typeof tTopic === 'string') &&
+          (tRound === undefined || tRound === null || typeof tRound === 'string') &&
+          typeof tChoice === 'string' &&
+          tChoice.trim().length > 0 &&
+          (tSlug === undefined || tSlug === null || typeof tSlug === 'string') &&
+          (tNote === undefined || tNote === null || typeof tNote === 'string') &&
+          typeof tAppAt === 'string' &&
+          tAppAt.trim().length > 0 &&
+          typeof tConsumed === 'boolean'
+        );
+      });
+    if (!validTokens) {
+      return {
+        ok: false,
+        reason: `[${slug}-lock] Corrupt project manifest ${filePath}: invalid "approvedDecisionTokens" schema (fail closed).`,
+      };
+    }
+  }
+
   return { ok: true };
 }
 
-function sanitizePlainManifest(obj) {
+function sanitizeArrayDeep(arr) {
+  return arr.map((x) => (isPlainObject(x) ? sanitizePlainManifest(x) : Array.isArray(x) ? sanitizeArrayDeep(x) : x));
+}
+
+export function sanitizePlainManifest(obj) {
   const clean = {};
   if (!isPlainObject(obj)) return clean;
   for (const [k, v] of Object.entries(obj)) {
@@ -603,7 +743,7 @@ function sanitizePlainManifest(obj) {
     clean[k] = isPlainObject(v)
       ? sanitizePlainManifest(v)
       : Array.isArray(v)
-        ? v.map((x) => (isPlainObject(x) ? sanitizePlainManifest(x) : x))
+        ? sanitizeArrayDeep(v)
         : v;
   }
   return clean;
@@ -1021,6 +1161,13 @@ function enforceHardControlFileLocks(
       reason: `[${slug}-lock] Zero-Trust Worktree Isolation Guard: Direct write_file/edit_file access into "${filePath}" is forbidden.`,
     };
   }
+  if (sub === 'memory/decisions.jsonl') {
+    return {
+      allowed: false,
+      code: 'DECISIONS_LEDGER_WRITE_FORBIDDEN',
+      reason: `[${slug}-lock] DECISIONS_LEDGER_WRITE_FORBIDDEN (Zero-Trust Decision Ledger Guard): Direct write_file/edit_file access to "${filePath}" is forbidden; use "research-ledger-cli.mjs decision <request|approve|policy>".`,
+    };
+  }
   if (/^memory\/topics\/[^/]+\/challenges\.jsonl$/i.test(sub)) {
     return {
       allowed: false,
@@ -1055,6 +1202,13 @@ function enforceProjectDynamicGuards({
       allowed: false,
       code: 'KICKOFF_APPROVAL_REQUIRED',
       reason: `[${slug}-lock] KICKOFF_APPROVAL_REQUIRED: Direct modification of "${filePath}" via write_file/edit_file is forbidden while awaiting user kickoff approval; present work/PORTFOLIO.md and run "research-ledger-cli.mjs kickoff approve".`,
+    };
+  }
+  if (isProjTarget && isPlainObject(project.pendingUserDecision)) {
+    return {
+      allowed: false,
+      code: 'USER_DECISION_REQUIRED',
+      reason: `[${slug}-lock] USER_DECISION_REQUIRED: Direct modification of "${filePath}" via write_file/edit_file is forbidden while user decision "${project.pendingUserDecision.decisionId}" (${project.pendingUserDecision.kind}) is pending; present work/plan/DECISION_BRIEF.md and run "research-ledger-cli.mjs decision approve".`,
     };
   }
   if (role && isProjTarget) {
@@ -1099,6 +1253,33 @@ function enforceProjectDynamicGuards({
         allowed: false,
         code: 'KICKOFF_APPROVAL_REQUIRED',
         reason: `[${slug}-lock] KICKOFF_APPROVAL_REQUIRED: Phase 0 kickoff brief ("work/PORTFOLIO.md") has not been approved yet; writing to "${filePath}" is blocked until user approval via "research-ledger-cli.mjs kickoff approve".`,
+      };
+    }
+  }
+
+  // (0b) Unplanned-Change User Decision Hard Gate (`isPlainObject(project.pendingUserDecision)`):
+  //      Block execution/experiment/method/round/baseline/framework/deliverable/data/draft/extension writes while
+  //      allowing `work/plan/**` (including DECISION_BRIEF.md), `work/PORTFOLIO.md`, `work/topics/*/TOPIC.md`, and `work/reviews/**`.
+  if (isPlainObject(project.pendingUserDecision)) {
+    const decisionBlockedGlobs = [
+      'work/topics/*/methods/**',
+      'work/topics/*/rounds/**',
+      'work/experiments/**',
+      'work/baselines/**',
+      'work/framework/**',
+      'work/deliverables/**',
+      'work/data/**',
+      'work/drafts/**',
+      'work/extensions/**',
+    ];
+    const hitDecisionBlock = decisionBlockedGlobs.some(
+      (g) => globToRegExp(g, baseDir).test(normFile) || globToRegExp(g.replace(/\/\*\*$/, ''), baseDir).test(normFile)
+    );
+    if (hitDecisionBlock) {
+      return {
+        allowed: false,
+        code: 'USER_DECISION_REQUIRED',
+        reason: `[${slug}-lock] USER_DECISION_REQUIRED: Unplanned change "${project.pendingUserDecision.decisionId}" (${project.pendingUserDecision.kind}) is awaiting user decision ("work/plan/DECISION_BRIEF.md"); writing to "${filePath}" is blocked until user approval via "research-ledger-cli.mjs decision approve".`,
       };
     }
   }

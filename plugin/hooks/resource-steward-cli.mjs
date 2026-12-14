@@ -38,7 +38,8 @@ import {
   safeOwnGet,
   stateRoot,
 } from './lib-swarm-scope.mjs';
-import { assertKickoffApproved, pruneRoundCore, recommendBranchesCore } from './lib-evolution-core.mjs';
+import { pruneRoundCore, recommendBranchesCore } from './lib-evolution-core.mjs';
+import { assertUserGovernanceClear } from './lib-decision-gate.mjs';
 import {
   approveSchedule,
   blackboardFilePath,
@@ -1370,7 +1371,7 @@ export function runGarbageCollection({
   mockHardware,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  assertUserGovernanceClear(resolvedCwd, pluginSlug());
   dryRun = parseOptionalBoolean(dryRun, 'dry-run', false);
   const numMaxTier = Math.floor(requireFiniteNonNegative(maxTier, 'maxTier'));
   if (numMaxTier < 1 || numMaxTier > 3) {
@@ -1691,7 +1692,7 @@ export function allocateResources({
   const effectiveMinRamGb = requireFiniteNonNegative(minRamGb ?? reqRamGb ?? 4, 'minRamGb');
   const effectiveMaxGpuUtil = requireFiniteNonNegative(maxGpuUtilPct ?? 85, 'maxGpuUtilPct');
 
-  const projState = assertKickoffApproved(resolvedCwd, pluginSlug());
+  const projState = assertUserGovernanceClear(resolvedCwd, pluginSlug());
   const topicId = validateTopicToken(topic || projState.project?.activeTopic || 'T1');
 
   // Determine VRAM requirement per shard / GPU
@@ -2078,7 +2079,7 @@ export function registerManagedPid({
   ports = [],
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  assertUserGovernanceClear(resolvedCwd, pluginSlug());
   const numPid = Math.floor(requireFiniteNonNegative(pid, 'pid'));
   if (numPid <= 1) {
     throw makeError('INVALID_PID', `Invalid PID "${pid}".`);
@@ -2483,7 +2484,7 @@ export function runCleanupSweep({
   mockHardware,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  assertUserGovernanceClear(resolvedCwd, pluginSlug());
   allSessions = parseOptionalBoolean(allSessions, 'all-sessions', false);
   keepTopicChampion = parseOptionalBoolean(keepTopicChampion, 'keep-topic-champion', false);
   dryRun = parseOptionalBoolean(dryRun, 'dry-run', false);
@@ -2849,7 +2850,7 @@ export async function runManagedProcess({
   args = [],
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
-  assertKickoffApproved(resolvedCwd, pluginSlug());
+  assertUserGovernanceClear(resolvedCwd, pluginSlug());
   const cmdStr = String(command || '').trim();
   if (!cmdStr) {
     throw makeError('MISSING_MANAGED_COMMAND', 'Missing command after "--" for run-managed.');
@@ -3171,7 +3172,11 @@ if (isMain) {
       const code = err?.code || 'RESOURCE_STEWARD_ERROR';
       const message = err instanceof Error ? err.message : String(err);
       if (asJson) {
-        console.log(JSON.stringify({ ok: false, code, error: message }, null, 2));
+        if (isPlainObject(err?.details)) {
+          console.log(JSON.stringify(err.details, null, 2));
+        } else {
+          console.log(JSON.stringify({ ok: false, code, error: message }, null, 2));
+        }
       } else {
         console.error(message);
       }

@@ -25,6 +25,16 @@ import {
   resolveDeepestRealPath,
   safeOwnGet,
 } from './lib-swarm-scope.mjs';
+import {
+  assertCoordinatorGovernanceAuthority,
+  assertUserGovernanceClear,
+  consumeApprovedDecisionToken,
+  findUnconsumedDecisionToken,
+  nudgeSwarmBoardOnGovernanceUnlock,
+  requestOrRecordDecision,
+  resolveStrategicDecisionOnKickoffApprove,
+  writeDecisionGovernanceSeal,
+} from './lib-decision-gate.mjs';
 
 export const CONCLUDED_TOPIC_STATUSES = new Set([
   'SUCCEEDED',
@@ -75,6 +85,11 @@ export const BANNED_DOC_JARGON_PATTERNS = [
   { label: 'auditVerdict', re: /\bauditVerdict\b/ },
   { label: 'sanityChecked', re: /\bsanityChecked\b/ },
   { label: 'earlyStopAuthorized', re: /\bearlyStopAuthorized\b/ },
+  { label: 'pendingUserDecision', re: /\bpendingUserDecision\b/ },
+  { label: 'interactionMode', re: /\binteractionMode\b/ },
+  { label: 'decisionId', re: /\bdecisionId\b/ },
+  { label: 'approvedDecisionTokens', re: /\bapprovedDecisionTokens\b/ },
+  { label: 'awaitingTurnYield', re: /\bawaitingTurnYield\b/ },
 ];
 
 export const VALID_ROUND_MODES = new Set(['search', 'evidence', 'correction']);
@@ -721,7 +736,7 @@ export function evolutionPropose({
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
-  const projState = assertKickoffApproved(resolvedCwd, slug);
+  const projState = assertUserGovernanceClear(resolvedCwd, slug);
   const project = projState.project;
   const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
   const maxRounds = Number(project?.roundsPerTopic || 99);
@@ -860,7 +875,7 @@ export function evolutionFreezeMatrix({
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
-  const projState = assertKickoffApproved(resolvedCwd, slug);
+  const projState = assertUserGovernanceClear(resolvedCwd, slug);
   const project = projState.project;
   const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
   const maxRounds = Number(project?.roundsPerTopic || 99);
@@ -967,6 +982,26 @@ export function evolutionFreezeMatrix({
   const matrixRel = `work/plan/evolution/${roundId}-matrix.json`;
   const matrixAbs = path.join(matrixDir, `${roundId}-matrix.json`);
 
+  let decisionInfo = null;
+  if (normMode === 'correction' && projState.exists && project) {
+    if (findUnconsumedDecisionToken(project, { kind: 'PROTOCOL_CHANGE', topicId })) {
+      consumeApprovedDecisionToken({ cwd: resolvedCwd, kind: 'PROTOCOL_CHANGE', topicId, slug });
+    } else {
+      decisionInfo = requestOrRecordDecision({
+        cwd: resolvedCwd,
+        kind: 'PROTOCOL_CHANGE',
+        topicId,
+        roundId,
+        title: `启动评测口径纠偏轮 (${topicId}/${roundId})`,
+        originalPlan: '保持既定评测协议与主指标口径不变完成对比',
+        empiricalFinding:
+          String(feedbackSummary || '').trim() ||
+          '实测发现当前评测脚本或指标口径存在失真，需启动纠偏轮修正裁判口径',
+        throwOnLock: true,
+      });
+    }
+  }
+
   const matrix = {
     schemaVersion: '1.3',
     topicId,
@@ -999,6 +1034,7 @@ export function evolutionFreezeMatrix({
     branchCount: proposals.length,
     matrixPath: matrixRel,
     matrix,
+    ...(decisionInfo ? { decisionId: decisionInfo.decisionId, decisionStatus: decisionInfo.status } : {}),
   };
 }
 
@@ -1256,7 +1292,7 @@ export function pruneRoundCore({
   const realCwd = resolveDeepestRealPath(resolvedCwd);
   dryRun = parseStrictBoolFlag(dryRun, 'dry-run', false);
 
-  const projState = assertKickoffApproved(resolvedCwd, slug);
+  const projState = assertUserGovernanceClear(resolvedCwd, slug);
   const project = projState.project;
   const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
   const maxRounds = Number(project?.roundsPerTopic || 99);
@@ -3151,6 +3187,7 @@ export function kickoffStatus({ cwd = process.cwd() } = {}) {
 export function kickoffApprove({ cwd = process.cwd(), note = '', extraDocCheck = null } = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
+  assertCoordinatorGovernanceAuthority(resolvedCwd, slug);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
   const projState = readProjectConfig(resolvedCwd, slug);
   if (projState.exists && projState.corrupt) {
@@ -3214,7 +3251,10 @@ export function kickoffApprove({ cwd = process.cwd(), note = '', extraDocCheck =
     kickoffNote: cleanNote,
     updatedAt: now,
   };
+  resolveStrategicDecisionOnKickoffApprove(resolvedCwd, projState.project, updatedProject, cleanNote, slug);
   atomicWriteJson(projState.path, updatedProject);
+  writeDecisionGovernanceSeal(resolvedCwd, updatedProject, slug);
+  nudgeSwarmBoardOnGovernanceUnlock(resolvedCwd, slug);
 
   // Append immutable kickoff approval audit record to ledger.jsonl
   const ledgerPath = path.join(resolvedCwd, `.${slug}`, 'ledger.jsonl');
@@ -3315,7 +3355,7 @@ export function evolutionChallenge({
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
-  const projState = assertKickoffApproved(resolvedCwd, slug);
+  const projState = assertUserGovernanceClear(resolvedCwd, slug);
   const project = projState.project;
   const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
 
@@ -3475,7 +3515,7 @@ export function evolutionAuditChallenge({
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
-  const projState = assertKickoffApproved(resolvedCwd, slug);
+  const projState = assertUserGovernanceClear(resolvedCwd, slug);
   const topicId = validateTopicIdStrict(topic || projState.project?.activeTopic || 'T1');
 
   assertTopicNotConcluded(resolvedCwd, slug, topicId);
@@ -3640,20 +3680,65 @@ export function evolutionAuditChallenge({
       reopenKickoff: boolReopenKickoff,
       escalatedAt: now,
     };
-    if (projState.exists && projState.project) {
-      const updatedProj = {
-        ...projState.project,
-        strategicReframePending: true,
-        ...(boolReopenKickoff ? { kickoffRequired: true, kickoffApproved: false } : {}),
-        updatedAt: now,
-      };
-      atomicWriteJson(projState.path, updatedProj);
-    }
   }
 
   bb.openChallenges = challenges.filter((c) => c.status === 'OPEN');
   bb.updatedAt = now;
   atomicWriteJson(bbPath, bb);
+
+  let decRes = null;
+  if (projState.exists && projState.project) {
+    if (normVerdict === 'APPROVE_TACTICAL_PIVOT') {
+      decRes = requestOrRecordDecision({
+        cwd: resolvedCwd,
+        kind: 'TACTICAL_PIVOT',
+        topicId,
+        roundId: target.roundId,
+        title: `课题 ${topicId} 技术路线改道`,
+        originalPlan: '按当前轮次原定机制与作用位点继续探索',
+        empiricalFinding: `${target.claim}（拟调整：${target.proposedAction}）`,
+        evidenceRefs: target.evidenceRefs,
+        context: { challengeId: target.challengeId },
+      });
+    } else if (normVerdict === 'EARLY_STOP_SWITCH_TOPIC') {
+      decRes = requestOrRecordDecision({
+        cwd: resolvedCwd,
+        kind: 'TOPIC_SWITCH',
+        topicId,
+        roundId: target.roundId,
+        title: `提前止损封存 ${topicId} 并切换课题`,
+        originalPlan: `继续在课题 ${topicId} 完成剩余探索轮次`,
+        empiricalFinding: `${target.claim}（独立评审已核实上限锁死）`,
+        evidenceRefs: [
+          ...(Array.isArray(target.evidenceRefs) ? target.evidenceRefs : []),
+          ...(verifiedReviewerRel ? [verifiedReviewerRel] : []),
+        ],
+        context: { challengeId: target.challengeId, alreadyConcluded: false },
+      });
+    } else if (normVerdict === 'ESCALATE_STRATEGIC_REFRAME') {
+      decRes = requestOrRecordDecision({
+        cwd: resolvedCwd,
+        kind: 'STRATEGIC_REFRAME',
+        topicId,
+        roundId: target.roundId,
+        title: `开题大前提或基准集硬伤重审 (${topicId})`,
+        originalPlan: '基于原定基准数据集与评估前提推进实验',
+        empiricalFinding: `${target.claim}（核查说明：${cleanRationale}）`,
+        evidenceRefs: target.evidenceRefs,
+        context: { challengeId: target.challengeId, reopenKickoff: boolReopenKickoff },
+      });
+      const postDecProj = readProjectConfig(resolvedCwd, slug);
+      const baseProj = postDecProj.exists && postDecProj.project ? postDecProj.project : projState.project;
+      const updatedProj = {
+        ...baseProj,
+        strategicReframePending: true,
+        ...(boolReopenKickoff ? { kickoffRequired: true, kickoffApproved: false } : {}),
+        updatedAt: now,
+      };
+      atomicWriteJson(projState.path, updatedProj);
+      writeDecisionGovernanceSeal(resolvedCwd, updatedProj, slug);
+    }
+  }
 
   return {
     ok: true,
@@ -3668,6 +3753,14 @@ export function evolutionAuditChallenge({
     earlyStopAuthorized: Boolean(bb.earlyStopAuthorized === true),
     strategicReframePending: Boolean(bb.strategicReframePending === true),
     reopenKickoff: normVerdict === 'ESCALATE_STRATEGIC_REFRAME' ? boolReopenKickoff : false,
+    ...(decRes
+      ? {
+          decisionId: decRes.decisionId,
+          decisionStatus: decRes.status,
+          userDecisionRequired: Boolean(decRes.userDecisionRequired),
+          pendingUserDecision: decRes.pendingUserDecision || null,
+        }
+      : {}),
   };
 }
 

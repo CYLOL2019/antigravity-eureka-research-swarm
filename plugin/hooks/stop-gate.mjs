@@ -47,7 +47,17 @@ import {
   stateRoot,
   transcriptMatchesThisPlugin,
 } from './lib-swarm-scope.mjs';
-import { BANNED_DOC_JARGON_PATTERNS, checkRoundCleanroomViolations } from './lib-evolution-core.mjs';
+import {
+  BANNED_DOC_JARGON_PATTERNS,
+  checkRoundCleanroomViolations,
+  inspectSingleHumanMarkdown,
+} from './lib-evolution-core.mjs';
+import {
+  DECISION_BRIEF_MAX_CODE_LINES,
+  DECISION_BRIEF_MAX_LINES,
+  DECISION_BRIEF_REL_PATH,
+  markDecisionTurnYielded,
+} from './lib-decision-gate.mjs';
 import { checkHumanDocs } from './research-ledger-cli.mjs';
 
 export { BANNED_DOC_JARGON_PATTERNS };
@@ -216,13 +226,47 @@ export const ROLE_CONTRACTS = {
   // --- 13 Built-in CS Research Roles ---
   lead: {
     check: (text, ctx) => {
-      const m = /(?:LEAD_STATUS|PLAN_STATUS):\s*(KICKOFF_READY|READY|CONCLUDE|NEEDS_INPUT)/i.exec(text);
+      const m = /(?:LEAD_STATUS|PLAN_STATUS):\s*(KICKOFF_READY|AWAITING_USER_DECISION|READY|CONCLUDE|NEEDS_INPUT)/i.exec(
+        text
+      );
       if (!m) {
-        return { ok: false, detail: 'missing "LEAD_STATUS: KICKOFF_READY" or "LEAD_STATUS: READY" (or CONCLUDE / NEEDS_INPUT)' };
+        return {
+          ok: false,
+          detail:
+            'missing "LEAD_STATUS: KICKOFF_READY", "LEAD_STATUS: AWAITING_USER_DECISION", or "LEAD_STATUS: READY" (or CONCLUDE / NEEDS_INPUT)',
+        };
       }
       const status = m[1].toUpperCase();
       if (status === 'NEEDS_INPUT') return { ok: true };
       if (ctx.hasExplicitCwd) {
+        if (status === 'AWAITING_USER_DECISION') {
+          const briefAbs = path.join(ctx.cwd, 'work', 'plan', 'DECISION_BRIEF.md');
+          if (!hasNonEmptyFile(briefAbs) || fs.readFileSync(briefAbs, 'utf8').trim().length === 0) {
+            return {
+              ok: false,
+              detail:
+                'claimed LEAD_STATUS: AWAITING_USER_DECISION, but non-empty "work/plan/DECISION_BRIEF.md" was not found on disk — generate or write the <=35-line decision brief first',
+            };
+          }
+          const projState = readProjectConfig(ctx.cwd, ctx.slug);
+          if (projState.exists && projState.corrupt) {
+            return { ok: false, detail: projState.reason };
+          }
+          const briefViolations = inspectSingleHumanMarkdown(
+            briefAbs,
+            DECISION_BRIEF_REL_PATH,
+            DECISION_BRIEF_MAX_LINES,
+            DECISION_BRIEF_MAX_CODE_LINES
+          );
+          if (briefViolations.length > 0) {
+            const first = briefViolations[0];
+            return {
+              ok: false,
+              detail: `decision brief purity check failed (${first.rule}): ${first.detail}`,
+            };
+          }
+          return { ok: true };
+        }
         if (status === 'KICKOFF_READY') {
           const briefPath = path.join(ctx.cwd, 'work', 'PORTFOLIO.md');
           if (!hasNonEmptyFile(briefPath) || fs.readFileSync(briefPath, 'utf8').trim().length === 0) {
@@ -803,36 +847,46 @@ function readPortableBoardContext(cwd, slug, workerRole, sessionId) {
   };
 }
 
+function isSubagentStopEvent(payload) {
+  const ev = String(payload?.hook_event_name || payload?.hookEventName || payload?.event || '')
+    .trim()
+    .toLowerCase();
+  return ev === 'subagentstop' || ev === 'subagent_stop';
+}
+
+function tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug) {
+  if (isSubagentStopEvent(payload)) return;
+  if (String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') return;
+  try {
+    markDecisionTurnYielded(resolvedCwd, slug);
+  } catch {
+    /* non-fatal yield certification */
+  }
+}
+
 function evaluatePortableStopContract(payload, options, slug) {
   const norm = normalizeStopInput(payload, options.argv || [], options.host || null);
-  if (norm.reentered) {
-    return {};
-  }
+  const resolvedCwd = path.resolve(options.cwd || norm.cwd || process.cwd());
 
   // Priority 1: `options.explicitRole` or `process.env.EUREKA_SWARM_ROLE` (Mode A O(1))
   const envRoleInfo = normalizeExplicitRoleEnv(options.explicitRole ?? process.env.EUREKA_SWARM_ROLE ?? '', slug);
   if (envRoleInfo.active && envRoleInfo.isCoordinator) {
+    tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug);
     return {};
   }
 
   // Priority 2: Host `agent_type` (`eureka-research-swarm-reviewer` -> `res-reviewer`)
   const agentRoleInfo = !envRoleInfo.active ? normalizeAgentTypeToRole(norm.agentType, slug) : null;
   if (agentRoleInfo && agentRoleInfo.isCoordinator) {
+    tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug);
     return {};
   }
-
-  const candidateRole = envRoleInfo.active
-    ? envRoleInfo.role
-    : agentRoleInfo && agentRoleInfo.matchedPlugin
-      ? agentRoleInfo.role
-      : null;
 
   const hasExplicitCwd =
     (typeof options.cwd === 'string' && options.cwd.trim().length > 0) ||
     Boolean(process.env.EUREKA_SWARM_CWD) ||
     (typeof payload?.cwd === 'string' && payload.cwd.trim().length > 0) ||
     (Array.isArray(payload?.workspace_roots) && payload.workspace_roots.length > 0);
-  const resolvedCwd = path.resolve(options.cwd || norm.cwd || process.cwd());
 
   let worktreeWorker = null;
   try {
@@ -850,7 +904,18 @@ function evaluatePortableStopContract(payload, options, slug) {
   const boardCtx = readPortableBoardContext(resolvedCwd, slug, prioritizedCandidate, norm.sessionId);
   const workerRole = prioritizedCandidate || boardCtx.matchedRole;
   if (!workerRole) {
+    const hasSubagentHint = Boolean(norm.agentType && norm.agentType.trim());
+    const hasAntigravityTranscript =
+      typeof payload?.transcriptPath === 'string' && fs.existsSync(payload.transcriptPath);
+    if (!hasSubagentHint && !hasAntigravityTranscript) {
+      tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug);
+      return {};
+    }
     return null; // Fall back to Priority 3 (Antigravity transcriptPath)
+  }
+
+  if (norm.reentered) {
+    return {};
   }
 
   const expectedSuffixes = expectedSuffixesForWorkerRole(workerRole);
@@ -879,7 +944,10 @@ function evaluatePortableStopContract(payload, options, slug) {
   if (
     trimmedAssistant.endsWith('?') ||
     trimmedAssistant.endsWith('？') ||
-    /NEEDS_INPUT|STATUS:\s*BLOCKED|\[escalate\]/i.test(combined)
+    /NEEDS_INPUT|STATUS:\s*BLOCKED|\[escalate\]/i.test(combined) ||
+    (loadedRoleSuffix !== 'lead' &&
+      /USER_DECISION_REQUIRED|AWAITING_USER_DECISION/i.test(combined) &&
+      hasNonEmptyFile(path.join(safeControlRoot(resolvedCwd, slug), 'work', 'plan', 'DECISION_BRIEF.md')))
   ) {
     return {};
   }
@@ -986,7 +1054,11 @@ export function evaluateStopContract(payload, options = {}) {
 
   const transcriptPath = payload?.transcriptPath;
   const convId = payload?.conversationId || 'unknown';
+  const antigravityCwd = path.resolve(options.cwd || payload?.cwd || process.cwd());
   if (typeof transcriptPath !== 'string' || !fs.existsSync(transcriptPath)) {
+    if (options.cwd || payload?.cwd) {
+      tryCertifyTopLevelCoordinatorYield(antigravityCwd, payload, slug);
+    }
     return {};
   }
 
@@ -996,6 +1068,7 @@ export function evaluateStopContract(payload, options = {}) {
   const roleLookupId = payload?.conversationId ? convId : transcriptPath;
   const workerRole = detectSwarmWorkerRole(roleLookupId, transcriptPath);
   if (!workerRole) {
+    tryCertifyTopLevelCoordinatorYield(antigravityCwd, payload, slug);
     return {};
   }
 
@@ -1088,6 +1161,7 @@ export function evaluateStopContract(payload, options = {}) {
   }
 
   if (isCoordinator) {
+    tryCertifyTopLevelCoordinatorYield(antigravityCwd, payload, slug);
     return {};
   }
 
