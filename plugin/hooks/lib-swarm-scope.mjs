@@ -263,21 +263,82 @@ export function homeDir() {
   return process.env.USERPROFILE || process.env.HOME || os.homedir();
 }
 
+export function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 1) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function assertNonSymlinkRegularTarget(targetPath) {
+  let lst = null;
+  try {
+    lst = fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    const e = new Error(
+      `SYMLINK_FORBIDDEN_IN_WORKSPACE: Refusing to write JSON through symbolic link or non-file "${targetPath}".`
+    );
+    e.code = 'SYMLINK_FORBIDDEN_IN_WORKSPACE';
+    throw e;
+  }
+  return lst;
+}
+
 /**
- * Cross-platform atomic JSON writer (`tmp + rename` with copy+unlink fallback).
+ * Cross-platform atomic JSON writer (`tmp + rename` with copy+unlink fallback,
+ * anti-symlink lstat check, Windows `0o444` read-only clear, and guaranteed tmp cleanup).
  */
 export function atomicWriteJson(targetPath, data) {
   const dir = path.dirname(targetPath);
+  try {
+    const dirSt = fs.lstatSync(dir);
+    if (dirSt.isSymbolicLink()) {
+      const e = new Error(
+        `SYMLINK_FORBIDDEN_IN_WORKSPACE: Refusing to write JSON into symbolic link directory "${dir}".`
+      );
+      e.code = 'SYMLINK_FORBIDDEN_IN_WORKSPACE';
+      throw e;
+    }
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
   fs.mkdirSync(dir, { recursive: true });
+  const preSt = assertNonSymlinkRegularTarget(targetPath);
+  if (preSt) {
+    try {
+      fs.chmodSync(targetPath, 0o666);
+    } catch {
+      /* ignore */
+    }
+  }
   const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
   const serialized = JSON.stringify(data, null, 2) + '\n';
   fs.writeFileSync(tmpPath, serialized, 'utf8');
   try {
-    fs.renameSync(tmpPath, targetPath);
-  } catch {
-    fs.copyFileSync(tmpPath, targetPath);
     try {
-      fs.unlinkSync(tmpPath);
+      fs.renameSync(tmpPath, targetPath);
+    } catch {
+      const curSt = assertNonSymlinkRegularTarget(targetPath);
+      if (curSt) {
+        try {
+          fs.chmodSync(targetPath, 0o666);
+        } catch {
+          /* ignore */
+        }
+      }
+      fs.copyFileSync(tmpPath, targetPath);
+    }
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {
       /* ignore */
     }

@@ -29,6 +29,7 @@ import {
   baseShardRole,
   checkSwarmOwnership,
   isDirectExecution,
+  isPidAlive,
   isPlainObject,
   parseSafeFlags,
   pluginRoot,
@@ -123,15 +124,21 @@ function sleepSyncMs(ms) {
   }
 }
 
-function isPidAlive(pid) {
-  const n = Number(pid);
-  if (!Number.isInteger(n) || n <= 1) return false;
+let cachedPluginManifestVersion = null;
+function readPluginManifestVersion() {
+  if (cachedPluginManifestVersion) return cachedPluginManifestVersion;
   try {
-    process.kill(n, 0);
-    return true;
-  } catch (err) {
-    return Boolean(err && err.code === 'EPERM');
+    const manifestPath = path.join(pluginRoot(), 'plugin.json');
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (isPlainObject(parsed) && typeof parsed.version === 'string' && parsed.version.trim()) {
+      cachedPluginManifestVersion = parsed.version.trim();
+      return cachedPluginManifestVersion;
+    }
+  } catch {
+    /* fallback below */
   }
+  cachedPluginManifestVersion = '2.1.0';
+  return cachedPluginManifestVersion;
 }
 
 function boardDirPath(mainRoot, slug = pluginSlug()) {
@@ -1336,6 +1343,8 @@ function spawnCliAttempt({
       PLUGIN_ROOT: pluginRoot(),
       SWARM_STATE_ROOT: stateRoot(),
     };
+    delete childEnv.CLAUDECODE;
+    delete childEnv.CLAUDE_CODE_ENTRYPOINT;
 
     const logsDir = path.join(boardDir, 'logs');
     fs.mkdirSync(logsDir, { recursive: true });
@@ -1603,12 +1612,21 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
   fs.mkdirSync(tasksDir, { recursive: true });
 
   try {
+    const isIsolatedWorktree = path.resolve(claimed.member.cwd) !== path.resolve(mainRoot);
     for (let attempt = 0; attempt < 2; attempt++) {
       const snap = capturePreTurnSnapshot({
         cwd: claimed.member.cwd,
         role: workerName,
         sessionId: `${claimed.swarmId}:${workerName}`,
       });
+      const mainCtrlSnap = isIsolatedWorktree
+        ? capturePreTurnSnapshot({
+            cwd: mainRoot,
+            role: workerName,
+            sessionId: `${claimed.swarmId}:${workerName}:ctrl`,
+            onlyControlPlane: true,
+          })
+        : null;
 
       const promptText = buildWorkerTurnPrompt({
         slug,
@@ -1636,13 +1654,32 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
         activeSessionId = runRes.sessionId;
       }
 
-      // Immediately enforce TCB post-turn rollback BEFORE evaluating delivery contract
+      // Immediately enforce TCB post-turn rollback from in-memory snapshots BEFORE evaluating delivery contract
       const guardRes = verifyAndRollbackPostTurn({
         snapshotId: snap.snapshotId,
+        snapshot: snap.snapshot,
         cwd: claimed.member.cwd,
         role: workerName,
         cleanupSnapshot: true,
       });
+      if (mainCtrlSnap) {
+        const ctrlGuardRes = verifyAndRollbackPostTurn({
+          snapshotId: mainCtrlSnap.snapshotId,
+          snapshot: mainCtrlSnap.snapshot,
+          cwd: mainRoot,
+          role: workerName,
+          cleanupSnapshot: true,
+        });
+        for (const f of ctrlGuardRes.rolledBackFiles) {
+          const tagged = `main:${f}`;
+          if (!guardRes.rolledBackFiles.includes(tagged)) {
+            guardRes.rolledBackFiles.push(tagged);
+          }
+        }
+        for (const v of ctrlGuardRes.violations) {
+          guardRes.violations.push(v);
+        }
+      }
 
       const stopRes = evaluateStopContract(
         {
@@ -1845,18 +1882,18 @@ async function runEphemeralReactorDaemon(mainRoot) {
       });
     }
   } finally {
+    try {
+      const cur = JSON.parse(fs.readFileSync(daemonFile, 'utf8'));
+      if (cur?.pid === process.pid) fs.rmSync(daemonFile, { force: true });
+    } catch {
+      /* ignore */
+    }
     if (watcher) {
       try {
         watcher.close();
       } catch {
         /* ignore */
       }
-    }
-    try {
-      const cur = JSON.parse(fs.readFileSync(daemonFile, 'utf8'));
-      if (cur?.pid === process.pid) fs.rmSync(daemonFile, { force: true });
-    } catch {
-      /* ignore */
     }
   }
 }
@@ -2515,6 +2552,7 @@ export async function handleSwarmWait({
   timeout_sec,
   timeoutMs,
   as = '',
+  spawnReactorInProcess = false,
 } = {}) {
   if (since === undefined || since === null || since === '') {
     throw makeError('MISSING_SINCE_SEQ', 'swarm_wait requires "since" sequence number.');
@@ -2585,6 +2623,9 @@ export async function handleSwarmWait({
       ...initialDecision,
       elapsedMs: 0,
     };
+  }
+  if (spawnReactorInProcess && process.env.EUREKA_SWARM_WORKER_MODE !== 'cli') {
+    void drainReactorPendingTurns({ cwd: mainRoot });
   }
   const initial = checkHit();
   if (initial.hit) {
@@ -2658,6 +2699,9 @@ export async function handleSwarmWait({
           elapsedMs: Date.now() - startedAt,
         });
         return;
+      }
+      if (spawnReactorInProcess && process.env.EUREKA_SWARM_WORKER_MODE !== 'cli') {
+        void drainReactorPendingTurns({ cwd: mainRoot });
       }
       const cur = checkHit();
       if (cur.hit) {
@@ -2879,7 +2923,7 @@ export function startMcpStdioServer({ cwd = process.cwd(), executionMode = '' } 
             },
             serverInfo: {
               name: `${slug}-board`,
-              version: '2.0.0',
+              version: readPluginManifestVersion(),
             },
           },
         },
@@ -2937,6 +2981,7 @@ export function startMcpStdioServer({ cwd = process.cwd(), executionMode = '' } 
           out = await handleSwarmWait({
             ...args,
             cwd: effectiveCwd,
+            spawnReactorInProcess: true,
           });
         } else {
           sendFrame(

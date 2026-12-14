@@ -984,8 +984,8 @@ export function evolutionFreezeMatrix({
 
   let decisionInfo = null;
   if (normMode === 'correction' && projState.exists && project) {
-    if (findUnconsumedDecisionToken(project, { kind: 'PROTOCOL_CHANGE', topicId })) {
-      consumeApprovedDecisionToken({ cwd: resolvedCwd, kind: 'PROTOCOL_CHANGE', topicId, slug });
+    if (findUnconsumedDecisionToken(project, { kind: 'PROTOCOL_CHANGE', topicId, roundId })) {
+      consumeApprovedDecisionToken({ cwd: resolvedCwd, kind: 'PROTOCOL_CHANGE', topicId, roundId, slug });
     } else {
       decisionInfo = requestOrRecordDecision({
         cwd: resolvedCwd,

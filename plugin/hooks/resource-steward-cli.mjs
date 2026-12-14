@@ -27,6 +27,7 @@ import {
   freezeSessionsDir,
   hasWindowsAdsStream,
   isDirectExecution,
+  isPidAlive,
   isPlainObject,
   locksDir,
   normalizePosix,
@@ -256,17 +257,6 @@ function writeResourceState(cwd, state) {
     gcHistory: Array.isArray(state.gcHistory) ? state.gcHistory.slice(-50) : [],
     updatedAt: new Date().toISOString(),
   });
-}
-
-function isPidAlive(pid) {
-  const numPid = Number(pid);
-  if (!Number.isInteger(numPid) || numPid <= 1) return false;
-  try {
-    process.kill(numPid, 0);
-    return true;
-  } catch (err) {
-    return Boolean(err && err.code === 'EPERM');
-  }
 }
 
 function pruneExpiredLeases(state, nowMs = Date.now()) {

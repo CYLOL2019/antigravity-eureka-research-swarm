@@ -25,6 +25,7 @@ import {
   sanitizeId,
   stateRoot,
 } from './lib-swarm-scope.mjs';
+import { recordHostHookSessionStamp } from './lib-decision-gate.mjs';
 
 function emitDecisionAndExit(host, decision) {
   const encoded = encodePreWriteDecision(host, decision);
@@ -100,6 +101,11 @@ process.stdin.on('end', () => {
   try {
     payload = JSON.parse(raw || '{}');
     const ctx = extractHookCommonContext(payload, process.argv.slice(2), explicitHost);
+    recordHostHookSessionStamp(ctx.cwd, {
+      host: ctx.host,
+      sessionId: ctx.sessionId,
+      transcriptPath: ctx.transcriptPath,
+    });
     const targets = extractPreWriteTargets(payload, ctx.host);
 
     if (targets.length === 0) {

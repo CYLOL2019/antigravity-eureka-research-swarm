@@ -21,7 +21,9 @@ import {
   VALID_DECISION_KINDS,
   VALID_INTERACTION_MODES,
   atomicWriteJson,
+  baseShardRole,
   hasWindowsAdsStream,
+  isPidAlive,
   isPlainObject,
   pluginSlug,
   projectFilePath,
@@ -121,14 +123,98 @@ function parseStrictBool(val, name, defaultVal = undefined) {
   throw makeError('INVALID_BOOLEAN_PARAM', `Invalid boolean value "${val}" for "${name}" (expected true or false).`);
 }
 
-function isPidAlive(pid) {
-  const n = Number(pid);
-  if (!Number.isInteger(n) || n <= 1) return false;
+function sleepSyncMs(ms) {
+  const wait = Math.max(1, Math.floor(Number(ms) || 1));
   try {
-    process.kill(n, 0);
-    return true;
-  } catch (err) {
-    return Boolean(err && err.code === 'EPERM');
+    const sab = new SharedArrayBuffer(4);
+    Atomics.wait(new Int32Array(sab), 0, 0, wait);
+  } catch {
+    const end = Date.now() + wait;
+    while (Date.now() < end) {
+      /* spin fallback */
+    }
+  }
+}
+
+function resolveCanonicalSafe(cwdOrRoot, slug = pluginSlug()) {
+  const base = path.resolve(cwdOrRoot || process.cwd());
+  try {
+    return resolveCanonicalProjectRoot(base, slug);
+  } catch {
+    return base;
+  }
+}
+
+const activeDecisionLocks = new Set();
+
+export function withDecisionLock(cwdOrRoot, slug = pluginSlug(), fn, timeoutMs = 8000) {
+  const canonicalRoot = resolveCanonicalSafe(cwdOrRoot, slug);
+  const ctrlDir = path.join(canonicalRoot, `.${slug}`);
+  const ctrlSt = safeLstat(ctrlDir);
+  if (ctrlSt && ctrlSt.isSymbolicLink()) {
+    throw makeError('SYMLINK_FORBIDDEN_IN_WORKSPACE', `Control directory "${ctrlDir}" cannot be a symbolic link.`);
+  }
+  fs.mkdirSync(ctrlDir, { recursive: true });
+  const lockDir = path.join(ctrlDir, 'decision.lock');
+  const lockKey = process.platform === 'win32' ? lockDir.toLowerCase() : lockDir;
+  if (activeDecisionLocks.has(lockKey)) {
+    return fn(canonicalRoot);
+  }
+
+  const ownerFile = path.join(lockDir, 'owner.json');
+  const deadline = Date.now() + timeoutMs;
+  let delay = 6;
+
+  while (true) {
+    try {
+      fs.mkdirSync(lockDir);
+      try {
+        fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, ts: Date.now() }), 'utf8');
+      } catch {
+        /* ignore */
+      }
+      break;
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err;
+      try {
+        const lockSt = safeLstat(lockDir);
+        if (lockSt && lockSt.isSymbolicLink()) {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+          continue;
+        }
+        if (fs.existsSync(ownerFile)) {
+          const owner = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
+          const age = Date.now() - Number(owner?.ts || 0);
+          const ownerDead = Boolean(owner?.pid && !isPidAlive(owner.pid));
+          if (ownerDead || age > 60_000) {
+            fs.rmSync(lockDir, { recursive: true, force: true });
+            continue;
+          }
+        } else if (lockSt && Date.now() - lockSt.mtimeMs > 60_000) {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+        /* retry */
+      }
+      if (Date.now() >= deadline) {
+        throw makeError('DECISION_LOCK_TIMEOUT', `Timed out acquiring decision governance lock at "${lockDir}".`);
+      }
+      sleepSyncMs(delay);
+      delay = Math.min(60, Math.ceil(delay * 1.6));
+    }
+  }
+
+  activeDecisionLocks.add(lockKey);
+  try {
+    return fn(canonicalRoot);
+  } finally {
+    activeDecisionLocks.delete(lockKey);
+    try {
+      fs.rmSync(lockDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -195,10 +281,65 @@ function workspaceSealKey(canonicalRoot) {
   return crypto.createHash('sha256').update(norm, 'utf8').digest('hex').slice(0, 20);
 }
 
-export function decisionSealFilePath(canonicalRoot) {
+export function decisionSealFilePath(canonicalRoot, slug = pluginSlug()) {
+  const resolvedMain = resolveCanonicalSafe(canonicalRoot, slug);
   const dir = path.join(stateRoot(), 'guards', 'decision-seals');
   fs.mkdirSync(dir, { recursive: true });
-  return path.join(dir, `${workspaceSealKey(canonicalRoot)}.json`);
+  return path.join(dir, `${workspaceSealKey(resolvedMain)}.json`);
+}
+
+export function hostHookSessionFilePath(canonicalRoot, slug = pluginSlug()) {
+  const resolvedMain = resolveCanonicalSafe(canonicalRoot, slug);
+  const dir = path.join(stateRoot(), 'guards', 'host-hook-sessions');
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, `${workspaceSealKey(resolvedMain)}.json`);
+}
+
+export function recordHostHookSessionStamp(
+  cwdOrRoot,
+  { host = '', sessionId = '', transcriptPath = '' } = {},
+  slug = pluginSlug()
+) {
+  if (String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') return false;
+  const resolvedMain = resolveCanonicalSafe(cwdOrRoot, slug);
+  const projState = readProjectConfig(resolvedMain, slug);
+  if (!projState.exists) return false;
+  try {
+    const stampPath = hostHookSessionFilePath(resolvedMain, slug);
+    let prev = null;
+    if (fs.existsSync(stampPath)) {
+      try {
+        const p = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+        if (isPlainObject(p)) prev = sanitizePlainManifest(p);
+      } catch {
+        prev = null;
+      }
+    }
+    atomicWriteJson(stampPath, {
+      schemaVersion: '2.1',
+      mainRoot: resolvedMain,
+      host: String(host || prev?.host || 'unknown'),
+      sessionId: String(sessionId || prev?.sessionId || ''),
+      transcriptPath: String(transcriptPath || prev?.transcriptPath || ''),
+      updatedAt: new Date().toISOString(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function hasStampedHostHookSession(cwdOrRoot, slug = pluginSlug()) {
+  const resolvedMain = resolveCanonicalSafe(cwdOrRoot, slug);
+  const stampPath = path.join(stateRoot(), 'guards', 'host-hook-sessions', `${workspaceSealKey(resolvedMain)}.json`);
+  const st = safeLstat(stampPath);
+  if (!st || st.isSymbolicLink() || !st.isFile()) return false;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+    return isPlainObject(parsed) && parsed.schemaVersion === '2.1';
+  } catch {
+    return false;
+  }
 }
 
 export function computeFileSha256OrNull(absPath) {
@@ -213,7 +354,7 @@ export function computeFileSha256OrNull(absPath) {
 
 export function writeDecisionGovernanceSeal(canonicalRoot, project, slug = pluginSlug()) {
   if (!isPlainObject(project)) return null;
-  const resolvedMain = path.resolve(canonicalRoot);
+  const resolvedMain = resolveCanonicalSafe(canonicalRoot, slug);
   const decFile = path.join(resolvedMain, `.${slug}`, 'memory', 'decisions.jsonl');
   const projFile = path.join(resolvedMain, `.${slug}`, 'project.json');
   const briefFile = path.join(resolvedMain, 'work', 'plan', 'DECISION_BRIEF.md');
@@ -234,15 +375,16 @@ export function writeDecisionGovernanceSeal(canonicalRoot, project, slug = plugi
     updatedAt: new Date().toISOString(),
   };
   try {
-    atomicWriteJson(decisionSealFilePath(resolvedMain), seal);
+    atomicWriteJson(decisionSealFilePath(resolvedMain, slug), seal);
   } catch {
     /* non-fatal if stateRoot is read-only */
   }
   return seal;
 }
 
-export function readDecisionGovernanceSeal(canonicalRoot) {
-  const sealPath = decisionSealFilePath(path.resolve(canonicalRoot));
+export function readDecisionGovernanceSeal(canonicalRoot, slug = pluginSlug()) {
+  const resolvedMain = resolveCanonicalSafe(canonicalRoot, slug);
+  const sealPath = decisionSealFilePath(resolvedMain, slug);
   if (!fs.existsSync(sealPath)) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(sealPath, 'utf8'));
@@ -252,8 +394,34 @@ export function readDecisionGovernanceSeal(canonicalRoot) {
   }
 }
 
+function extractBoardMentions(text) {
+  if (typeof text !== 'string' || !text) return [];
+  const found = new Set();
+  const re = /(?:^|[^a-zA-Z0-9._-])@([a-z0-9][a-z0-9_-]{0,23})\b/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    found.add(m[1].toLowerCase());
+  }
+  return [...found];
+}
+
+function decisionMessageWakesWorker(msg, workerName, groupPrefix = null) {
+  if (!isPlainObject(msg)) return false;
+  const target = String(workerName || '').toLowerCase();
+  if (!target || String(msg.agent || '').toLowerCase() === target) return false;
+  const mentions = Array.isArray(msg.mentions)
+    ? msg.mentions.map((x) => String(x).toLowerCase())
+    : extractBoardMentions(msg.text);
+  if (mentions.includes(target) || mentions.includes('all')) return true;
+  if (groupPrefix && mentions.includes(String(groupPrefix).toLowerCase())) return true;
+  const shardBase = baseShardRole(target);
+  if (shardBase && shardBase !== target && mentions.includes(shardBase)) return true;
+  return false;
+}
+
 export function touchBoardWakeupSeq(canonicalRoot, slug = pluginSlug()) {
-  const boardDir = path.join(path.resolve(canonicalRoot), `.${slug}`, 'board');
+  const resolvedMain = resolveCanonicalSafe(canonicalRoot, slug);
+  const boardDir = path.join(resolvedMain, `.${slug}`, 'board');
   if (!fs.existsSync(boardDir)) return false;
   try {
     const lst = fs.lstatSync(boardDir);
@@ -276,7 +444,7 @@ export function touchBoardWakeupSeq(canonicalRoot, slug = pluginSlug()) {
 }
 
 export function nudgeSwarmBoardOnGovernanceUnlock(canonicalRoot, slug = pluginSlug()) {
-  const resolvedMain = path.resolve(canonicalRoot);
+  const resolvedMain = resolveCanonicalSafe(canonicalRoot, slug);
   const touched = touchBoardWakeupSeq(resolvedMain, slug);
   if (!touched) return false;
   if (process.env.EUREKA_DISABLE_DETACHED_REACTOR === '1') return true;
@@ -290,18 +458,25 @@ export function nudgeSwarmBoardOnGovernanceUnlock(canonicalRoot, slug = pluginSl
   try {
     const roster = JSON.parse(fs.readFileSync(rosterFile, 'utf8'));
     const members = isPlainObject(roster?.members) ? roster.members : {};
-    const msgLines = fs.readFileSync(messagesFile, 'utf8').trim().split(/\r?\n/).filter(Boolean);
-    const maxSeq = msgLines.reduce((acc, line) => {
+    const parsedMsgs = [];
+    for (const line of fs.readFileSync(messagesFile, 'utf8').trim().split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
       try {
-        const m = JSON.parse(line);
-        return Math.max(acc, Number(m?.seq || 0));
+        const m = JSON.parse(trimmed);
+        if (isPlainObject(m)) parsedMsgs.push(m);
       } catch {
-        return acc;
+        /* skip malformed line */
       }
-    }, 0);
-    hasPendingCliWork = Object.values(members).some(
-      (m) => isPlainObject(m) && m.executionMode === 'cli' && m.state === 'waiting' && Number(m.lastReadSeq || 0) < maxSeq
-    );
+    }
+    hasPendingCliWork = Object.entries(members).some(([wName, m]) => {
+      if (FORBIDDEN_OBJECT_KEYS.has(wName) || !isPlainObject(m)) return false;
+      if (m.executionMode !== 'cli' || m.state !== 'waiting') return false;
+      const since = Number(m.lastReadSeq || 0);
+      return parsedMsgs.some(
+        (msg) => Number(msg.seq || 0) > since && decisionMessageWakesWorker(msg, wName, m.groupPrefix)
+      );
+    });
   } catch {
     hasPendingCliWork = false;
   }
@@ -336,9 +511,35 @@ export function nudgeSwarmBoardOnGovernanceUnlock(canonicalRoot, slug = pluginSl
   return true;
 }
 
+export function findActiveWorkingCliWorker(cwdOrRoot = process.cwd(), slug = pluginSlug()) {
+  const resolvedMain = resolveCanonicalSafe(cwdOrRoot, slug);
+  const rosterFile = path.join(resolvedMain, `.${slug}`, 'board', 'roster.json');
+  const st = safeLstat(rosterFile);
+  if (!st || st.isSymbolicLink() || !st.isFile()) return null;
+  try {
+    const roster = JSON.parse(fs.readFileSync(rosterFile, 'utf8'));
+    const members = isPlainObject(roster?.members) ? roster.members : null;
+    if (!members) return null;
+    for (const [wName, m] of Object.entries(members)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(wName) || !isPlainObject(m)) continue;
+      if (m.executionMode === 'cli' && m.state === 'working' && m.pid && isPidAlive(m.pid)) {
+        return { name: wName, pid: Number(m.pid) };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function hasActiveWorkingCliWorker(cwdOrRoot = process.cwd(), slug = pluginSlug()) {
+  return Boolean(findActiveWorkingCliWorker(cwdOrRoot, slug));
+}
+
 /**
  * Blocks any background CLI worker (`EUREKA_SWARM_WORKER_MODE === 'cli'`), worker role (`EUREKA_SWARM_ROLE`),
- * or isolated worker git-worktree from running governance approvals (`decision approve`, `decision policy`, `kickoff approve`).
+ * isolated worker git-worktree (`cwd` OR `process.cwd()`), or active mid-turn CLI worker subprocess
+ * (stripping `EUREKA_SWARM_*` env vars) from running governance approvals (`decision approve`, `decision policy`, `kickoff approve`).
  */
 export function assertCoordinatorGovernanceAuthority(cwd = process.cwd(), slug = pluginSlug()) {
   const workerMode = String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase();
@@ -363,6 +564,20 @@ export function assertCoordinatorGovernanceAuthority(cwd = process.cwd(), slug =
     throw makeError(
       'FORBIDDEN_WORKER_GOVERNANCE_APPROVAL',
       `Isolated worker worktree ("@${wt.worker}") cannot execute user governance approvals.`
+    );
+  }
+  const procWt = readWorktreeLink(path.resolve(process.cwd()), slug);
+  if (procWt.isWorktree) {
+    throw makeError(
+      'FORBIDDEN_WORKER_GOVERNANCE_APPROVAL',
+      `Subprocess invoked from isolated worker worktree ("@${procWt.worker}") cannot execute user governance approvals.`
+    );
+  }
+  const activeWorker = findActiveWorkingCliWorker(wt.mainRoot, slug);
+  if (activeWorker) {
+    throw makeError(
+      'FORBIDDEN_WORKER_GOVERNANCE_APPROVAL',
+      `Governance approval rejected while background CLI worker "@${activeWorker.name}" (pid=${activeWorker.pid}) is actively executing a turn.`
     );
   }
 }
@@ -480,6 +695,22 @@ function allocateNextDecisionId(history, project) {
   return `DEC-${String(seq).padStart(3, '0')}`;
 }
 
+function assertNoSymlinkAncestorsUnderRoot(rootAbs, targetDirAbs) {
+  const resolvedRoot = path.resolve(rootAbs);
+  const resolvedTarget = path.resolve(targetDirAbs);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (!rel || rel === '.') return;
+  let cur = resolvedRoot;
+  for (const seg of rel.split(path.sep)) {
+    if (!seg || seg === '.') continue;
+    cur = path.join(cur, seg);
+    const st = safeLstat(cur);
+    if (st && st.isSymbolicLink()) {
+      throw makeError('SYMLINK_FORBIDDEN_IN_WORKSPACE', `"${cur}" cannot be a symbolic link.`);
+    }
+  }
+}
+
 function normalizeSafeEvidenceRefs(canonicalRoot, localCwd, rawRefs) {
   let list = [];
   if (Array.isArray(rawRefs)) {
@@ -499,8 +730,10 @@ function normalizeSafeEvidenceRefs(canonicalRoot, localCwd, rawRefs) {
   }
 
   const out = [];
-  const realMain = resolveDeepestRealPath(path.resolve(canonicalRoot));
-  const realLocal = resolveDeepestRealPath(path.resolve(localCwd || canonicalRoot));
+  const resolvedMain = path.resolve(canonicalRoot);
+  const resolvedLocal = path.resolve(localCwd || canonicalRoot);
+  const realMain = resolveDeepestRealPath(resolvedMain);
+  const realLocal = resolveDeepestRealPath(resolvedLocal);
 
   for (const ref of list) {
     if (ref.includes('\0') || /^(?:\\\\|\/\/)/.test(ref) || hasWindowsAdsStream(ref)) {
@@ -529,6 +762,17 @@ function normalizeSafeEvidenceRefs(canonicalRoot, localCwd, rawRefs) {
     }
     if (!relPosix) {
       throw makeError('OUTSIDE_WORKSPACE_PATH', `Evidence reference "${ref}" must reside strictly under "work/".`);
+    }
+    if (resolvedLocal !== resolvedMain) {
+      const srcAbs = path.join(resolvedLocal, ...relPosix.split('/'));
+      const dstAbs = path.join(resolvedMain, ...relPosix.split('/'));
+      const srcSt = safeLstat(srcAbs);
+      if (srcSt && !srcSt.isSymbolicLink() && srcSt.isFile() && srcSt.size <= 16 * 1024 * 1024 && !safeLstat(dstAbs)) {
+        assertNoSymlinkAncestorsUnderRoot(resolvedLocal, path.dirname(srcAbs));
+        assertNoSymlinkAncestorsUnderRoot(resolvedMain, path.dirname(dstAbs));
+        fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
+        fs.copyFileSync(srcAbs, dstAbs);
+      }
     }
     if (!out.includes(relPosix)) out.push(relPosix);
   }
@@ -836,6 +1080,17 @@ export function renderDecisionBriefMd(decision) {
   return lines.slice(0, DECISION_BRIEF_MAX_LINES).join('\n') + '\n';
 }
 
+function normalizeOptionalRoundToken(rawRound) {
+  if (rawRound === undefined || rawRound === null || String(rawRound).trim() === '') return null;
+  const rStr = String(rawRound).trim();
+  const m = /^r?(\d{1,3})$/i.exec(rStr);
+  if (m) {
+    const n = Number(m[1]);
+    return n === 0 ? 'R0' : `r${String(n).padStart(2, '0')}`;
+  }
+  return rStr;
+}
+
 function writeDecisionBriefToWorkspace(canonicalRoot, localCwd, markdown) {
   const targets = [path.resolve(canonicalRoot)];
   if (localCwd && path.resolve(localCwd) !== path.resolve(canonicalRoot)) {
@@ -854,17 +1109,44 @@ function writeDecisionBriefToWorkspace(canonicalRoot, localCwd, markdown) {
     fs.mkdirSync(planDir, { recursive: true });
     const briefAbs = path.join(planDir, 'DECISION_BRIEF.md');
     const briefSt = safeLstat(briefAbs);
-    if (briefSt && briefSt.isSymbolicLink()) {
-      throw makeError('SYMLINK_FORBIDDEN_IN_WORKSPACE', `"${briefAbs}" cannot be a symbolic link.`);
+    if (briefSt && (briefSt.isSymbolicLink() || !briefSt.isFile())) {
+      throw makeError(
+        'SYMLINK_FORBIDDEN_IN_WORKSPACE',
+        `"${briefAbs}" cannot be a symbolic link or non-file.`
+      );
+    }
+    if (briefSt) {
+      try {
+        fs.chmodSync(briefAbs, 0o666);
+      } catch {
+        /* ignore */
+      }
     }
     const tmp = `${briefAbs}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
     fs.writeFileSync(tmp, markdown, 'utf8');
     try {
-      fs.renameSync(tmp, briefAbs);
-    } catch {
-      fs.copyFileSync(tmp, briefAbs);
       try {
-        fs.unlinkSync(tmp);
+        fs.renameSync(tmp, briefAbs);
+      } catch {
+        const curSt = safeLstat(briefAbs);
+        if (curSt && (curSt.isSymbolicLink() || !curSt.isFile())) {
+          throw makeError(
+            'SYMLINK_FORBIDDEN_IN_WORKSPACE',
+            `"${briefAbs}" cannot be a symbolic link or non-file.`
+          );
+        }
+        if (curSt) {
+          try {
+            fs.chmodSync(briefAbs, 0o666);
+          } catch {
+            /* ignore */
+          }
+        }
+        fs.copyFileSync(tmp, briefAbs);
+      }
+    } finally {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
       } catch {
         /* ignore */
       }
@@ -872,23 +1154,51 @@ function writeDecisionBriefToWorkspace(canonicalRoot, localCwd, markdown) {
   }
 }
 
+function doesDecisionTokenMatchScope(
+  tok,
+  { kind, topicId = null, roundId = null, targetSlug = null } = {}
+) {
+  if (!isPlainObject(tok) || tok.consumed === true) return false;
+  const normKind = String(kind || '').trim().toUpperCase();
+  if (!normKind || tok.kind !== normKind) return false;
+
+  const normTopic =
+    topicId !== undefined && topicId !== null && String(topicId).trim() !== '' ? String(topicId).trim() : null;
+  const tokTopic =
+    tok.topicId !== undefined && tok.topicId !== null && String(tok.topicId).trim() !== ''
+      ? String(tok.topicId).trim()
+      : null;
+  if (tokTopic !== normTopic) return false;
+
+  const normRound = normalizeOptionalRoundToken(roundId);
+  if (normRound !== null) {
+    const tokRound = normalizeOptionalRoundToken(tok.roundId);
+    if (tokRound !== normRound) return false;
+  }
+
+  const normSlug =
+    targetSlug !== undefined && targetSlug !== null && String(targetSlug).trim() !== ''
+      ? String(targetSlug).trim().toLowerCase()
+      : null;
+  const tokSlug =
+    typeof tok.targetSlug === 'string' && tok.targetSlug.trim() ? tok.targetSlug.trim().toLowerCase() : null;
+  if (normKind === 'UNPLANNED_ROLE_FORGE' || normSlug !== null) {
+    if (!normSlug || !tokSlug || tokSlug === '*' || tokSlug !== normSlug) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function findUnconsumedDecisionToken(
   project,
-  { kind, topicId = null, targetSlug = null } = {}
+  { kind, topicId = null, roundId = null, targetSlug = null } = {}
 ) {
   if (!isPlainObject(project) || !Array.isArray(project.approvedDecisionTokens)) return null;
-  const normKind = String(kind || '').trim().toUpperCase();
-  const normTopic = topicId ? String(topicId).trim() : null;
-  const normSlug = targetSlug ? String(targetSlug).trim().toLowerCase() : null;
-
   for (const tok of project.approvedDecisionTokens) {
-    if (!isPlainObject(tok) || tok.consumed === true) continue;
-    if (tok.kind !== normKind) continue;
-    if (normTopic && tok.topicId && tok.topicId !== normTopic) continue;
-    if (normSlug && tok.targetSlug && tok.targetSlug !== '*' && tok.targetSlug.toLowerCase() !== normSlug) {
-      continue;
+    if (doesDecisionTokenMatchScope(tok, { kind, topicId, roundId, targetSlug })) {
+      return tok;
     }
-    return tok;
   }
   return null;
 }
@@ -897,48 +1207,43 @@ export function consumeApprovedDecisionToken({
   cwd = process.cwd(),
   kind,
   topicId = null,
+  roundId = null,
   targetSlug = null,
   slug = pluginSlug(),
 } = {}) {
   const canonicalRoot = resolveCanonicalProjectRoot(cwd, slug);
-  const projState = readProjectConfig(canonicalRoot, slug);
-  if (!projState.exists || projState.corrupt || !projState.project) return null;
+  return withDecisionLock(canonicalRoot, slug, () => {
+    const projState = readProjectConfig(canonicalRoot, slug);
+    if (!projState.exists || projState.corrupt || !projState.project) return null;
 
-  const project = projState.project;
-  const tokens = Array.isArray(project.approvedDecisionTokens) ? [...project.approvedDecisionTokens] : [];
-  const normKind = String(kind || '').trim().toUpperCase();
-  const normTopic = topicId ? String(topicId).trim() : null;
-  const normSlug = targetSlug ? String(targetSlug).trim().toLowerCase() : null;
+    const project = projState.project;
+    const tokens = Array.isArray(project.approvedDecisionTokens) ? [...project.approvedDecisionTokens] : [];
 
-  let matchedIdx = -1;
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    if (!isPlainObject(tok) || tok.consumed === true) continue;
-    if (tok.kind !== normKind) continue;
-    if (normTopic && tok.topicId && tok.topicId !== normTopic) continue;
-    if (normSlug && tok.targetSlug && tok.targetSlug !== '*' && tok.targetSlug.toLowerCase() !== normSlug) {
-      continue;
+    let matchedIdx = -1;
+    for (let i = 0; i < tokens.length; i++) {
+      if (doesDecisionTokenMatchScope(tokens[i], { kind, topicId, roundId, targetSlug })) {
+        matchedIdx = i;
+        break;
+      }
     }
-    matchedIdx = i;
-    break;
-  }
 
-  if (matchedIdx < 0) return null;
-  const now = new Date().toISOString();
-  const consumedTok = {
-    ...tokens[matchedIdx],
-    consumed: true,
-    consumedAt: now,
-  };
-  tokens[matchedIdx] = consumedTok;
-  const updatedProject = {
-    ...project,
-    approvedDecisionTokens: tokens,
-    updatedAt: now,
-  };
-  atomicWriteJson(projState.path, updatedProject);
-  writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
-  return consumedTok;
+    if (matchedIdx < 0) return null;
+    const now = new Date().toISOString();
+    const consumedTok = {
+      ...tokens[matchedIdx],
+      consumed: true,
+      consumedAt: now,
+    };
+    tokens[matchedIdx] = consumedTok;
+    const updatedProject = {
+      ...project,
+      approvedDecisionTokens: tokens,
+      updatedAt: now,
+    };
+    atomicWriteJson(projState.path, updatedProject);
+    writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+    return consumedTok;
+  });
 }
 
 export function decisionStatus({ cwd = process.cwd() } = {}) {
@@ -1000,209 +1305,205 @@ export function requestOrRecordDecision({
   const slug = pluginSlug();
   const localCwd = path.resolve(cwd);
   const canonicalRoot = resolveCanonicalProjectRoot(localCwd, slug);
-  let projState;
-  if (allowDuringKickoff) {
-    projState = readProjectConfig(canonicalRoot, slug);
-    if (projState.exists && projState.corrupt) {
-      throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
-    }
-    if (projState.exists && isUserDecisionPending(projState.project)) {
-      assertUserGovernanceClear(canonicalRoot, slug);
-    }
-  } else {
-    projState = assertUserGovernanceClear(canonicalRoot, slug);
-  }
-  if (!projState.exists || !projState.project) {
-    throw makeError('PROJECT_MANIFEST', `project.json not found at "${projState.path}". Run "project-init" first.`);
-  }
-
-  const project = projState.project;
-  const normKind = normalizeDecisionKind(kind);
-  const interactionMode = normalizeInteractionMode(project.interactionMode, 'autonomous');
-
-  const rawTopic = topicId ?? topic ?? project.activeTopic ?? null;
-  const cleanTopicId = rawTopic !== null && String(rawTopic).trim() !== '' ? String(rawTopic).trim() : null;
-
-  let cleanRoundId = null;
-  const rawRound = roundId ?? round;
-  if (rawRound !== undefined && rawRound !== null && String(rawRound).trim() !== '') {
-    const rStr = String(rawRound).trim();
-    const m = /^r?(\d{1,3})$/i.exec(rStr);
-    if (m) {
-      const n = Number(m[1]);
-      cleanRoundId = n === 0 ? 'R0' : `r${String(n).padStart(2, '0')}`;
+  return withDecisionLock(canonicalRoot, slug, () => {
+    let projState;
+    if (allowDuringKickoff) {
+      projState = readProjectConfig(canonicalRoot, slug);
+      if (projState.exists && projState.corrupt) {
+        throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+      }
+      if (projState.exists && isUserDecisionPending(projState.project)) {
+        assertUserGovernanceClear(canonicalRoot, slug);
+      }
     } else {
-      cleanRoundId = rStr;
+      projState = assertUserGovernanceClear(canonicalRoot, slug);
     }
-  }
+    if (!projState.exists || !projState.project) {
+      throw makeError('PROJECT_MANIFEST', `project.json not found at "${projState.path}". Run "project-init" first.`);
+    }
 
-  const cleanPlan = String(originalPlan ?? '').replace(/\r?\n+/g, ' ').trim();
-  const cleanFinding = String(empiricalFinding || finding || '').replace(/\r?\n+/g, ' ').trim();
-  if (!cleanPlan || !cleanFinding) {
-    throw makeError(
-      'MISSING_DECISION_CONTEXT',
-      'Both --original-plan and --finding are required when requesting or recording an unplanned-change decision.'
+    const project = projState.project;
+    const normKind = normalizeDecisionKind(kind);
+    const interactionMode = normalizeInteractionMode(project.interactionMode, 'autonomous');
+
+    const rawTopic = topicId ?? topic ?? project.activeTopic ?? null;
+    const cleanTopicId = rawTopic !== null && String(rawTopic).trim() !== '' ? String(rawTopic).trim() : null;
+
+    const cleanRoundId = normalizeOptionalRoundToken(roundId ?? round);
+
+    const cleanPlan = String(originalPlan ?? '').replace(/\r?\n+/g, ' ').trim();
+    const cleanFinding = String(empiricalFinding || finding || '').replace(/\r?\n+/g, ' ').trim();
+    if (!cleanPlan || !cleanFinding) {
+      throw makeError(
+        'MISSING_DECISION_CONTEXT',
+        'Both --original-plan and --finding are required when requesting or recording an unplanned-change decision.'
+      );
+    }
+
+    const cleanRefs = normalizeSafeEvidenceRefs(canonicalRoot, localCwd, evidenceRefs);
+    const cleanTargetSlug = targetSlug ? String(targetSlug).trim().toLowerCase() : null;
+    const safeContext = isPlainObject(context) ? sanitizePlainManifest(context) : null;
+    const mergedCtx = {
+      ...(safeContext || {}),
+      ...(cleanTargetSlug ? { targetSlug: cleanTargetSlug } : {}),
+    };
+    const { options: normalizedOptions, recommended: normRecommended } = normalizeDecisionOptions(
+      options,
+      normKind,
+      recommended,
+      mergedCtx
     );
-  }
+    const cleanTitle = singleCleanLine(title || DECISION_KIND_LABELS[normKind] || normKind, 90);
+    const history = readDecisionHistory(canonicalRoot, slug);
+    const decisionId = allocateNextDecisionId(history, project);
+    const now = new Date().toISOString();
 
-  const cleanRefs = normalizeSafeEvidenceRefs(canonicalRoot, localCwd, evidenceRefs);
-  const cleanTargetSlug = targetSlug ? String(targetSlug).trim().toLowerCase() : null;
-  const safeContext = isPlainObject(context) ? sanitizePlainManifest(context) : null;
-  const mergedCtx = {
-    ...(safeContext || {}),
-    ...(cleanTargetSlug ? { targetSlug: cleanTargetSlug } : {}),
-  };
-  const { options: normalizedOptions, recommended: normRecommended } = normalizeDecisionOptions(
-    options,
-    normKind,
-    recommended,
-    mergedCtx
-  );
-  const cleanTitle = singleCleanLine(title || DECISION_KIND_LABELS[normKind] || normKind, 90);
-  const history = readDecisionHistory(canonicalRoot, slug);
-  const decisionId = allocateNextDecisionId(history, project);
-  const now = new Date().toISOString();
+    // Strategic reframes ALWAYS hard-lock in BOTH `interactive` and `autonomous` modes!
+    const shouldLock = interactionMode === 'interactive' || normKind === 'STRATEGIC_REFRAME';
 
-  // Strategic reframes ALWAYS hard-lock in BOTH `interactive` and `autonomous` modes!
-  const shouldLock = interactionMode === 'interactive' || normKind === 'STRATEGIC_REFRAME';
+    if (!shouldLock) {
+      const autoRecord = appendDecisionRecord(
+        canonicalRoot,
+        {
+          schemaVersion: '2.1',
+          decisionId,
+          status: 'AUTO_APPROVED',
+          event: 'AUTO_APPROVED',
+          interactionMode,
+          kind: normKind,
+          topicId: cleanTopicId,
+          roundId: cleanRoundId,
+          title: cleanTitle,
+          originalPlan: deJargonizeHumanText(cleanPlan),
+          empiricalFinding: deJargonizeHumanText(cleanFinding),
+          evidenceRefs: cleanRefs,
+          recommended: normRecommended,
+          choice: normRecommended,
+          ...(cleanTargetSlug ? { targetSlug: cleanTargetSlug } : {}),
+          ...(safeContext ? { context: safeContext } : {}),
+          timestamp: now,
+        },
+        slug
+      );
+      writeDecisionGovernanceSeal(canonicalRoot, project, slug);
+      return {
+        ok: true,
+        status: 'AUTO_APPROVED',
+        locked: false,
+        userDecisionRequired: false,
+        interactionMode,
+        decisionId,
+        kind: normKind,
+        choice: normRecommended,
+        record: autoRecord,
+      };
+    }
 
-  if (!shouldLock) {
-    const autoRecord = appendDecisionRecord(
+    const boardMetaExists = fs.existsSync(path.join(canonicalRoot, `.${slug}`, 'board', 'meta.json'));
+    const hasHostCliEnv = Boolean(
+      typeof process.env.EUREKA_HOST_CLI === 'string' && process.env.EUREKA_HOST_CLI.trim()
+    );
+    const explicitProgTrue =
+      requireTurnYield !== undefined && requireTurnYield !== null && requireTurnYield !== ''
+        ? parseStrictBool(requireTurnYield, 'require-turn-yield') === true
+        : false;
+    const hasStampedHook = hasStampedHostHookSession(canonicalRoot, slug);
+    // Strictly monotonic: callers may opt INTO turn-yield, NEVER disable it on an active board/host session!
+    const awaitingTurnYield = Boolean(explicitProgTrue || boardMetaExists || hasHostCliEnv || hasStampedHook);
+
+    const pendingObj = {
+      decisionId,
+      kind: normKind,
+      topicId: cleanTopicId,
+      roundId: cleanRoundId,
+      title: cleanTitle,
+      originalPlan: singleCleanLine(cleanPlan, 220),
+      empiricalFinding: singleCleanLine(cleanFinding, 220),
+      evidenceRefs: cleanRefs,
+      options: normalizedOptions,
+      recommended: normRecommended,
+      briefPath: DECISION_BRIEF_REL_PATH,
+      awaitingTurnYield,
+      requestedAt: now,
+      ...(cleanTargetSlug ? { targetSlug: cleanTargetSlug } : {}),
+      ...(safeContext ? { context: safeContext } : {}),
+    };
+
+    const briefMarkdown = renderDecisionBriefMd(pendingObj);
+    writeDecisionBriefToWorkspace(canonicalRoot, localCwd, briefMarkdown);
+
+    appendDecisionRecord(
       canonicalRoot,
       {
         schemaVersion: '2.1',
         decisionId,
-        status: 'AUTO_APPROVED',
-        event: 'AUTO_APPROVED',
+        status: 'PENDING',
+        event: 'PENDING',
         interactionMode,
         kind: normKind,
         topicId: cleanTopicId,
         roundId: cleanRoundId,
         title: cleanTitle,
-        originalPlan: deJargonizeHumanText(cleanPlan),
-        empiricalFinding: deJargonizeHumanText(cleanFinding),
+        originalPlan: pendingObj.originalPlan,
+        empiricalFinding: pendingObj.empiricalFinding,
         evidenceRefs: cleanRefs,
+        options: normalizedOptions,
         recommended: normRecommended,
-        choice: normRecommended,
+        briefPath: DECISION_BRIEF_REL_PATH,
+        awaitingTurnYield,
         ...(cleanTargetSlug ? { targetSlug: cleanTargetSlug } : {}),
         ...(safeContext ? { context: safeContext } : {}),
         timestamp: now,
       },
       slug
     );
-    writeDecisionGovernanceSeal(canonicalRoot, project, slug);
+
+    const updatedProject = {
+      ...project,
+      interactionMode,
+      pendingUserDecision: pendingObj,
+      approvedDecisionTokens: Array.isArray(project.approvedDecisionTokens) ? project.approvedDecisionTokens : [],
+      updatedAt: now,
+    };
+    atomicWriteJson(projState.path, updatedProject);
+    writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+    touchBoardWakeupSeq(canonicalRoot, slug);
+
+    if (throwOnLock) {
+      const msg = `Unplanned change "${decisionId}" (${normKind}: ${cleanTitle}) requires user approval in interactive mode. Present "${DECISION_BRIEF_REL_PATH}" to the user, end your turn, and after user reply run "research-ledger-cli.mjs decision approve --cwd <dir> --choice <A|B|C|custom>".`;
+      throw makeError('USER_DECISION_REQUIRED', msg, {
+        decisionId,
+        pendingUserDecision: pendingObj,
+        briefPath: DECISION_BRIEF_REL_PATH,
+        details: {
+          ok: false,
+          code: 'USER_DECISION_REQUIRED',
+          status: 'PENDING',
+          userDecisionRequired: true,
+          interactionMode,
+          decisionId,
+          kind: normKind,
+          briefPath: DECISION_BRIEF_REL_PATH,
+          pendingUserDecision: pendingObj,
+          decisionBrief: briefMarkdown,
+          error: `USER_DECISION_REQUIRED: ${msg}`,
+        },
+      });
+    }
+
     return {
       ok: true,
-      status: 'AUTO_APPROVED',
-      locked: false,
-      userDecisionRequired: false,
-      interactionMode,
-      decisionId,
-      kind: normKind,
-      choice: normRecommended,
-      record: autoRecord,
-    };
-  }
-
-  const boardMetaExists = fs.existsSync(path.join(canonicalRoot, `.${slug}`, 'board', 'meta.json'));
-  const hasHostCliEnv = Boolean(typeof process.env.EUREKA_HOST_CLI === 'string' && process.env.EUREKA_HOST_CLI.trim());
-  const awaitingTurnYield =
-    requireTurnYield !== undefined && requireTurnYield !== null && requireTurnYield !== ''
-      ? parseStrictBool(requireTurnYield, 'require-turn-yield')
-      : Boolean(boardMetaExists || hasHostCliEnv);
-
-  const pendingObj = {
-    decisionId,
-    kind: normKind,
-    topicId: cleanTopicId,
-    roundId: cleanRoundId,
-    title: cleanTitle,
-    originalPlan: singleCleanLine(cleanPlan, 220),
-    empiricalFinding: singleCleanLine(cleanFinding, 220),
-    evidenceRefs: cleanRefs,
-    options: normalizedOptions,
-    recommended: normRecommended,
-    briefPath: DECISION_BRIEF_REL_PATH,
-    awaitingTurnYield,
-    requestedAt: now,
-    ...(cleanTargetSlug ? { targetSlug: cleanTargetSlug } : {}),
-    ...(safeContext ? { context: safeContext } : {}),
-  };
-
-  const briefMarkdown = renderDecisionBriefMd(pendingObj);
-  writeDecisionBriefToWorkspace(canonicalRoot, localCwd, briefMarkdown);
-
-  appendDecisionRecord(
-    canonicalRoot,
-    {
-      schemaVersion: '2.1',
-      decisionId,
       status: 'PENDING',
-      event: 'PENDING',
+      locked: true,
+      userDecisionRequired: true,
       interactionMode,
-      kind: normKind,
-      topicId: cleanTopicId,
-      roundId: cleanRoundId,
-      title: cleanTitle,
-      originalPlan: pendingObj.originalPlan,
-      empiricalFinding: pendingObj.empiricalFinding,
-      evidenceRefs: cleanRefs,
-      options: normalizedOptions,
-      recommended: normRecommended,
-      briefPath: DECISION_BRIEF_REL_PATH,
-      awaitingTurnYield,
-      ...(cleanTargetSlug ? { targetSlug: cleanTargetSlug } : {}),
-      ...(safeContext ? { context: safeContext } : {}),
-      timestamp: now,
-    },
-    slug
-  );
-
-  const updatedProject = {
-    ...project,
-    interactionMode,
-    pendingUserDecision: pendingObj,
-    approvedDecisionTokens: Array.isArray(project.approvedDecisionTokens) ? project.approvedDecisionTokens : [],
-    updatedAt: now,
-  };
-  atomicWriteJson(projState.path, updatedProject);
-  writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
-  touchBoardWakeupSeq(canonicalRoot, slug);
-
-  if (throwOnLock) {
-    const msg = `Unplanned change "${decisionId}" (${normKind}: ${cleanTitle}) requires user approval in interactive mode. Present "${DECISION_BRIEF_REL_PATH}" to the user, end your turn, and after user reply run "research-ledger-cli.mjs decision approve --cwd <dir> --choice <A|B|C|custom>".`;
-    throw makeError('USER_DECISION_REQUIRED', msg, {
       decisionId,
-      pendingUserDecision: pendingObj,
+      kind: normKind,
       briefPath: DECISION_BRIEF_REL_PATH,
-      details: {
-        ok: false,
-        code: 'USER_DECISION_REQUIRED',
-        status: 'PENDING',
-        userDecisionRequired: true,
-        interactionMode,
-        decisionId,
-        kind: normKind,
-        briefPath: DECISION_BRIEF_REL_PATH,
-        pendingUserDecision: pendingObj,
-        decisionBrief: briefMarkdown,
-        error: `USER_DECISION_REQUIRED: ${msg}`,
-      },
-    });
-  }
-
-  return {
-    ok: true,
-    status: 'PENDING',
-    locked: true,
-    userDecisionRequired: true,
-    interactionMode,
-    decisionId,
-    kind: normKind,
-    briefPath: DECISION_BRIEF_REL_PATH,
-    pendingUserDecision: pendingObj,
-    decisionBrief: briefMarkdown,
-  };
+      pendingUserDecision: pendingObj,
+      decisionBrief: briefMarkdown,
+    };
+  });
 }
 
 /**
@@ -1210,42 +1511,61 @@ export function requestOrRecordDecision({
  * to the human user after presenting `work/plan/DECISION_BRIEF.md`.
  */
 export function markDecisionTurnYielded(cwd = process.cwd(), slug = pluginSlug()) {
+  if (String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') {
+    return { flipped: false, reason: 'cli-worker-mode' };
+  }
+  const rawRole = String(process.env.EUREKA_SWARM_ROLE || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+  if (rawRole && rawRole !== 'coordinator' && rawRole !== 'orchestrator') {
+    return { flipped: false, reason: 'worker-role-env' };
+  }
+
   let canonicalRoot;
   try {
     const wt = readWorktreeLink(path.resolve(cwd), slug);
     if (wt.isWorktree) return { flipped: false, reason: 'worker-worktree' };
+    const procWt = readWorktreeLink(path.resolve(process.cwd()), slug);
+    if (procWt.isWorktree) return { flipped: false, reason: 'worker-process-cwd' };
     canonicalRoot = wt.mainRoot;
   } catch {
     return { flipped: false, reason: 'invalid-worktree-link' };
   }
 
-  const projState = readProjectConfig(canonicalRoot, slug);
-  if (!projState.exists || projState.corrupt || !projState.project) {
-    return { flipped: false, reason: 'no-project' };
-  }
-  const pending = projState.project.pendingUserDecision;
-  if (!isPlainObject(pending) || pending.awaitingTurnYield !== true) {
-    return { flipped: false, reason: 'not-awaiting-yield' };
+  if (hasActiveWorkingCliWorker(canonicalRoot, slug)) {
+    return { flipped: false, reason: 'cli-worker-currently-working' };
   }
 
-  const now = new Date().toISOString();
-  const updatedPending = {
-    ...pending,
-    awaitingTurnYield: false,
-    presentedAt: now,
-  };
-  const updatedProject = {
-    ...projState.project,
-    pendingUserDecision: updatedPending,
-    updatedAt: now,
-  };
-  atomicWriteJson(projState.path, updatedProject);
-  writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
-  return {
-    flipped: true,
-    decisionId: updatedPending.decisionId,
-    presentedAt: now,
-  };
+  return withDecisionLock(canonicalRoot, slug, () => {
+    const projState = readProjectConfig(canonicalRoot, slug);
+    if (!projState.exists || projState.corrupt || !projState.project) {
+      return { flipped: false, reason: 'no-project' };
+    }
+    const pending = projState.project.pendingUserDecision;
+    if (!isPlainObject(pending) || pending.awaitingTurnYield !== true) {
+      return { flipped: false, reason: 'not-awaiting-yield' };
+    }
+
+    const now = new Date().toISOString();
+    const updatedPending = {
+      ...pending,
+      awaitingTurnYield: false,
+      presentedAt: now,
+    };
+    const updatedProject = {
+      ...projState.project,
+      pendingUserDecision: updatedPending,
+      updatedAt: now,
+    };
+    atomicWriteJson(projState.path, updatedProject);
+    writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+    return {
+      flipped: true,
+      decisionId: updatedPending.decisionId,
+      presentedAt: now,
+    };
+  });
 }
 
 function activateCandidateTopicOnApproval(canonicalRoot, slug, project, pending, normChoice, now) {
@@ -1387,156 +1707,171 @@ export function approveDecision({
   const slug = pluginSlug();
   assertCoordinatorGovernanceAuthority(cwd, slug);
   const canonicalRoot = resolveCanonicalProjectRoot(cwd, slug);
-  const projState = readProjectConfig(canonicalRoot, slug);
-  if (projState.exists && projState.corrupt) {
-    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
-  }
-  if (!projState.exists || !projState.project) {
-    throw makeError('PROJECT_MANIFEST', `project.json not found at "${projState.path}". Run "project-init" first.`);
-  }
-
-  const project = { ...projState.project };
-  const pending = project.pendingUserDecision;
-  if (!isPlainObject(pending)) {
-    throw makeError('NO_PENDING_USER_DECISION', 'No pending user decision is currently active in project.json.');
-  }
-
-  const requestedId = String(decisionId || id || '').trim().toUpperCase();
-  if (requestedId && requestedId !== String(pending.decisionId).toUpperCase()) {
-    throw makeError(
-      'DECISION_ID_MISMATCH',
-      `Requested --id "${requestedId}" does not match active pendingUserDecision "${pending.decisionId}".`
-    );
-  }
-
-  if (pending.awaitingTurnYield === true) {
-    throw makeError(
-      'SELF_APPROVAL_SAME_TURN_BLOCKED',
-      `Same-turn self-approval of "${pending.decisionId}" is hardware-blocked! Present "${DECISION_BRIEF_REL_PATH}" (options A / B / C) to the user and end your current turn so the Stop hook certifies prompt handoff before running "decision approve".`
-    );
-  }
-
-  const normChoice = normalizeUserChoiceInput(choice);
-  const cleanNote = String(note ?? '').replace(/\r?\n+/g, ' ').trim();
-  const prevMode = project.interactionMode || 'interactive';
-  const hasSwitchMode = switchMode !== undefined && switchMode !== null && String(switchMode).trim() !== '';
-  const nextInteractionMode = hasSwitchMode ? normalizeInteractionMode(switchMode) : prevMode;
-  const now = new Date().toISOString();
-
-  let activatedNextTopic = null;
-  let shouldIssueToken = true;
-  let tokenPreConsumed = false;
-
-  if (pending.kind === 'TOPIC_SWITCH') {
-    if (pending.context?.alreadyConcluded === true) {
-      const actRes = activateCandidateTopicOnApproval(canonicalRoot, slug, project, pending, normChoice, now);
-      activatedNextTopic = actRes.activatedNextTopic;
-      tokenPreConsumed = true;
-    } else if (normChoice === 'B') {
-      shouldIssueToken = false;
+  const result = withDecisionLock(canonicalRoot, slug, () => {
+    const projState = readProjectConfig(canonicalRoot, slug);
+    if (projState.exists && projState.corrupt) {
+      throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
     }
-  } else if (
-    (pending.kind === 'UNPLANNED_ROLE_FORGE' ||
+    if (!projState.exists || !projState.project) {
+      throw makeError('PROJECT_MANIFEST', `project.json not found at "${projState.path}". Run "project-init" first.`);
+    }
+
+    const project = { ...projState.project };
+    const pending = project.pendingUserDecision;
+    if (!isPlainObject(pending)) {
+      throw makeError('NO_PENDING_USER_DECISION', 'No pending user decision is currently active in project.json.');
+    }
+
+    const requestedId = String(decisionId || id || '').trim().toUpperCase();
+    if (requestedId && requestedId !== String(pending.decisionId).toUpperCase()) {
+      throw makeError(
+        'DECISION_ID_MISMATCH',
+        `Requested --id "${requestedId}" does not match active pendingUserDecision "${pending.decisionId}".`
+      );
+    }
+
+    if (pending.awaitingTurnYield === true) {
+      throw makeError(
+        'SELF_APPROVAL_SAME_TURN_BLOCKED',
+        `Same-turn self-approval of "${pending.decisionId}" is hardware-blocked! Present "${DECISION_BRIEF_REL_PATH}" (options A / B / C) to the user and end your current turn so the Stop hook certifies prompt handoff before running "decision approve".`
+      );
+    }
+
+    const normChoice = normalizeUserChoiceInput(choice);
+    const cleanNote = String(note ?? '').replace(/\r?\n+/g, ' ').trim();
+    const prevMode = project.interactionMode || 'interactive';
+    const hasSwitchMode = switchMode !== undefined && switchMode !== null && String(switchMode).trim() !== '';
+    const nextInteractionMode = hasSwitchMode ? normalizeInteractionMode(switchMode) : prevMode;
+    const now = new Date().toISOString();
+
+    let activatedNextTopic = null;
+    let shouldIssueToken = true;
+    // By default, post-mutation records (`NOVELTY_COLLISION`, `STRIKE_ESCALATION`, `BUDGET_ESCALATION`,
+    // `TACTICAL_PIVOT`, `STRATEGIC_REFRAME`, `CUSTOM_DEVIATION`) are pre-marked `consumed: true`
+    // so they can NEVER sit unconsumed and auto-bypass future rounds!
+    let tokenPreConsumed = true;
+
+    if (pending.kind === 'TOPIC_SWITCH') {
+      if (pending.context?.alreadyConcluded === true) {
+        const actRes = activateCandidateTopicOnApproval(canonicalRoot, slug, project, pending, normChoice, now);
+        activatedNextTopic = actRes.activatedNextTopic;
+        tokenPreConsumed = true;
+      } else if (normChoice === 'A' || normChoice === 'C') {
+        shouldIssueToken = true;
+        tokenPreConsumed = false;
+      } else {
+        shouldIssueToken = false;
+      }
+    } else if (
+      pending.kind === 'UNPLANNED_ROLE_FORGE' ||
       pending.kind === 'PROTOCOL_CHANGE' ||
-      pending.kind === 'BASELINE_SUBSTITUTION') &&
-    (normChoice === 'B' || normChoice === 'C')
-  ) {
-    // User explicitly declined the unplanned mutation; unlock workspace without authorizing the rejected mutation
-    shouldIssueToken = false;
-  }
+      pending.kind === 'BASELINE_SUBSTITUTION'
+    ) {
+      if (normChoice === 'A') {
+        shouldIssueToken = true;
+        tokenPreConsumed = false;
+      } else {
+        // User explicitly declined or gave custom alternative; unlock workspace without authorizing rejected mutation
+        shouldIssueToken = false;
+      }
+    }
 
-  if (pending.kind === 'STRATEGIC_REFRAME') {
-    project.strategicReframePending = false;
-  }
+    if (pending.kind === 'STRATEGIC_REFRAME') {
+      project.strategicReframePending = false;
+    }
 
-  applyApprovalSideEffectsToBlackboard(canonicalRoot, slug, pending, normChoice, cleanNote, now);
+    applyApprovalSideEffectsToBlackboard(canonicalRoot, slug, pending, normChoice, cleanNote, now);
 
-  const tokens = Array.isArray(project.approvedDecisionTokens) ? [...project.approvedDecisionTokens] : [];
-  let issuedToken = null;
-  if (shouldIssueToken) {
-    issuedToken = {
-      decisionId: pending.decisionId,
-      kind: pending.kind,
-      topicId: pending.topicId ?? null,
-      roundId: pending.roundId ?? null,
-      choice: normChoice,
-      targetSlug: pending.targetSlug ?? pending.context?.targetSlug ?? null,
-      note: cleanNote,
-      approvedAt: now,
-      consumed: tokenPreConsumed,
-      ...(tokenPreConsumed ? { consumedAt: now } : {}),
-    };
-    tokens.push(issuedToken);
-  }
+    const tokens = Array.isArray(project.approvedDecisionTokens) ? [...project.approvedDecisionTokens] : [];
+    let issuedToken = null;
+    if (shouldIssueToken) {
+      issuedToken = {
+        decisionId: pending.decisionId,
+        kind: pending.kind,
+        topicId: pending.topicId ?? null,
+        roundId: pending.roundId ?? null,
+        choice: normChoice,
+        targetSlug: pending.targetSlug ?? pending.context?.targetSlug ?? null,
+        note: cleanNote,
+        approvedAt: now,
+        consumed: tokenPreConsumed,
+        ...(tokenPreConsumed ? { consumedAt: now } : {}),
+      };
+      tokens.push(issuedToken);
+    }
 
-  const approvedRecord = appendDecisionRecord(
-    canonicalRoot,
-    {
-      schemaVersion: '2.1',
-      decisionId: pending.decisionId,
-      status: 'APPROVED',
-      event: 'APPROVED',
-      interactionMode: nextInteractionMode,
-      kind: pending.kind,
-      topicId: pending.topicId ?? null,
-      roundId: pending.roundId ?? null,
-      title: pending.title,
-      choice: normChoice,
-      note: cleanNote,
-      ...(pending.targetSlug ? { targetSlug: pending.targetSlug } : {}),
-      ...(activatedNextTopic ? { activatedNextTopic } : {}),
-      ...(hasSwitchMode && nextInteractionMode !== prevMode
-        ? { switchedInteractionModeFrom: prevMode, switchedInteractionModeTo: nextInteractionMode }
-        : {}),
-      timestamp: now,
-    },
-    slug
-  );
-
-  if (hasSwitchMode && nextInteractionMode !== prevMode) {
-    appendDecisionRecord(
+    const approvedRecord = appendDecisionRecord(
       canonicalRoot,
       {
         schemaVersion: '2.1',
         decisionId: pending.decisionId,
-        status: 'POLICY_SWITCH',
-        event: 'POLICY_SWITCH',
-        previousMode: prevMode,
+        status: 'APPROVED',
+        event: 'APPROVED',
         interactionMode: nextInteractionMode,
-        note: cleanNote || `Switched interaction mode during approval of ${pending.decisionId}.`,
+        kind: pending.kind,
+        topicId: pending.topicId ?? null,
+        roundId: pending.roundId ?? null,
+        title: pending.title,
+        choice: normChoice,
+        note: cleanNote,
+        ...(pending.targetSlug ? { targetSlug: pending.targetSlug } : {}),
+        ...(activatedNextTopic ? { activatedNextTopic } : {}),
+        ...(hasSwitchMode && nextInteractionMode !== prevMode
+          ? { switchedInteractionModeFrom: prevMode, switchedInteractionModeTo: nextInteractionMode }
+          : {}),
         timestamp: now,
       },
       slug
     );
-  }
 
-  const updatedProject = {
-    ...project,
-    interactionMode: nextInteractionMode,
-    pendingUserDecision: null,
-    approvedDecisionTokens: tokens,
-    updatedAt: now,
-  };
-  atomicWriteJson(projState.path, updatedProject);
-  writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+    if (hasSwitchMode && nextInteractionMode !== prevMode) {
+      appendDecisionRecord(
+        canonicalRoot,
+        {
+          schemaVersion: '2.1',
+          decisionId: pending.decisionId,
+          status: 'POLICY_SWITCH',
+          event: 'POLICY_SWITCH',
+          previousMode: prevMode,
+          interactionMode: nextInteractionMode,
+          note: cleanNote || `Switched interaction mode during approval of ${pending.decisionId}.`,
+          timestamp: now,
+        },
+        slug
+      );
+    }
+
+    const updatedProject = {
+      ...project,
+      interactionMode: nextInteractionMode,
+      pendingUserDecision: null,
+      approvedDecisionTokens: tokens,
+      updatedAt: now,
+    };
+    atomicWriteJson(projState.path, updatedProject);
+    writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+
+    return {
+      ok: true,
+      status: 'APPROVED',
+      decisionId: pending.decisionId,
+      kind: pending.kind,
+      choice: normChoice,
+      note: cleanNote,
+      interactionMode: nextInteractionMode,
+      previousInteractionMode: prevMode,
+      activatedNextTopic,
+      nextActiveTopic: activatedNextTopic,
+      token: issuedToken,
+      pendingUserDecision: null,
+      record: approvedRecord,
+      project: updatedProject,
+    };
+  });
+
+  // Trigger wakeup/reactor nudge right after releasing `decision.lock` so resumed workers never contend on it
   nudgeSwarmBoardOnGovernanceUnlock(canonicalRoot, slug);
-
-  return {
-    ok: true,
-    status: 'APPROVED',
-    decisionId: pending.decisionId,
-    kind: pending.kind,
-    choice: normChoice,
-    note: cleanNote,
-    interactionMode: nextInteractionMode,
-    previousInteractionMode: prevMode,
-    activatedNextTopic,
-    nextActiveTopic: activatedNextTopic,
-    token: issuedToken,
-    pendingUserDecision: null,
-    record: approvedRecord,
-    project: updatedProject,
-  };
+  return result;
 }
 
 export function setDecisionPolicy({
@@ -1547,64 +1882,67 @@ export function setDecisionPolicy({
   const slug = pluginSlug();
   assertCoordinatorGovernanceAuthority(cwd, slug);
   const canonicalRoot = resolveCanonicalProjectRoot(cwd, slug);
-  const projState = readProjectConfig(canonicalRoot, slug);
-  if (projState.exists && projState.corrupt) {
-    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
-  }
-  if (!projState.exists || !projState.project) {
-    throw makeError('PROJECT_MANIFEST', `project.json not found at "${projState.path}". Run "project-init" first.`);
-  }
+  const out = withDecisionLock(canonicalRoot, slug, () => {
+    const projState = readProjectConfig(canonicalRoot, slug);
+    if (projState.exists && projState.corrupt) {
+      throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+    }
+    if (!projState.exists || !projState.project) {
+      throw makeError('PROJECT_MANIFEST', `project.json not found at "${projState.path}". Run "project-init" first.`);
+    }
 
-  const project = projState.project;
-  if (isPlainObject(project.pendingUserDecision) && project.pendingUserDecision.awaitingTurnYield === true) {
-    throw makeError(
-      'SELF_APPROVAL_SAME_TURN_BLOCKED',
-      `Cannot switch interaction policy in the same turn while "${project.pendingUserDecision.decisionId}" has not been yielded to the user yet.`
+    const project = projState.project;
+    if (isPlainObject(project.pendingUserDecision) && project.pendingUserDecision.awaitingTurnYield === true) {
+      throw makeError(
+        'SELF_APPROVAL_SAME_TURN_BLOCKED',
+        `Cannot switch interaction policy in the same turn while "${project.pendingUserDecision.decisionId}" has not been yielded to the user yet.`
+      );
+    }
+
+    const normMode = normalizeInteractionMode(mode);
+    const prevMode = project.interactionMode || 'autonomous';
+    const cleanNote = String(note ?? '').replace(/\r?\n+/g, ' ').trim();
+    const history = readDecisionHistory(canonicalRoot, slug);
+    const switchId = allocateNextDecisionId(history, project);
+    const now = new Date().toISOString();
+
+    const record = appendDecisionRecord(
+      canonicalRoot,
+      {
+        schemaVersion: '2.1',
+        decisionId: switchId,
+        status: 'POLICY_SWITCH',
+        event: 'POLICY_SWITCH',
+        previousMode: prevMode,
+        interactionMode: normMode,
+        note: cleanNote,
+        timestamp: now,
+      },
+      slug
     );
-  }
 
-  const normMode = normalizeInteractionMode(mode);
-  const prevMode = project.interactionMode || 'autonomous';
-  const cleanNote = String(note ?? '').replace(/\r?\n+/g, ' ').trim();
-  const history = readDecisionHistory(canonicalRoot, slug);
-  const switchId = allocateNextDecisionId(history, project);
-  const now = new Date().toISOString();
+    const updatedProject = {
+      ...project,
+      interactionMode: normMode,
+      updatedAt: now,
+    };
+    atomicWriteJson(projState.path, updatedProject);
+    writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
 
-  const record = appendDecisionRecord(
-    canonicalRoot,
-    {
-      schemaVersion: '2.1',
-      decisionId: switchId,
+    return {
+      ok: true,
       status: 'POLICY_SWITCH',
-      event: 'POLICY_SWITCH',
+      decisionId: switchId,
       previousMode: prevMode,
       interactionMode: normMode,
+      pendingUserDecision: updatedProject.pendingUserDecision || null,
       note: cleanNote,
-      timestamp: now,
-    },
-    slug
-  );
-
-  const updatedProject = {
-    ...project,
-    interactionMode: normMode,
-    updatedAt: now,
-  };
-  atomicWriteJson(projState.path, updatedProject);
-  writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+      record,
+      project: updatedProject,
+    };
+  });
   touchBoardWakeupSeq(canonicalRoot, slug);
-
-  return {
-    ok: true,
-    status: 'POLICY_SWITCH',
-    decisionId: switchId,
-    previousMode: prevMode,
-    interactionMode: normMode,
-    pendingUserDecision: updatedProject.pendingUserDecision || null,
-    note: cleanNote,
-    record,
-    project: updatedProject,
-  };
+  return out;
 }
 
 /**
@@ -1612,51 +1950,53 @@ export function setDecisionPolicy({
  * while enforcing coordinator authority and turn-yield anti-self-approval.
  */
 export function resolveStrategicDecisionOnKickoffApprove(canonicalRoot, prevProject, updatedProject, cleanNote, slug = pluginSlug()) {
-  const resolvedMain = path.resolve(canonicalRoot);
-  const pending = isPlainObject(prevProject?.pendingUserDecision) ? prevProject.pendingUserDecision : null;
-  if (pending && pending.awaitingTurnYield === true) {
-    throw makeError(
-      'SELF_APPROVAL_SAME_TURN_BLOCKED',
-      `Same-turn self-approval of "${pending.decisionId}" via kickoff approve is blocked until the Stop hook certifies prompt handoff.`
-    );
-  }
+  const resolvedMain = resolveCanonicalSafe(canonicalRoot, slug);
+  return withDecisionLock(resolvedMain, slug, () => {
+    const pending = isPlainObject(prevProject?.pendingUserDecision) ? prevProject.pendingUserDecision : null;
+    if (pending && pending.awaitingTurnYield === true) {
+      throw makeError(
+        'SELF_APPROVAL_SAME_TURN_BLOCKED',
+        `Same-turn self-approval of "${pending.decisionId}" via kickoff approve is blocked until the Stop hook certifies prompt handoff.`
+      );
+    }
 
-  if (pending && pending.kind === 'STRATEGIC_REFRAME') {
-    const now = updatedProject.updatedAt || new Date().toISOString();
-    appendDecisionRecord(
-      resolvedMain,
-      {
-        schemaVersion: '2.1',
-        decisionId: pending.decisionId,
-        status: 'APPROVED',
-        event: 'APPROVED',
-        interactionMode: updatedProject.interactionMode || 'autonomous',
-        kind: 'STRATEGIC_REFRAME',
-        topicId: pending.topicId ?? null,
-        roundId: pending.roundId ?? null,
-        title: pending.title,
-        choice: 'A',
-        resolvedVia: 'kickoff-approve',
-        note: cleanNote || 'Resolved via kickoff approve on updated work/PORTFOLIO.md.',
-        timestamp: now,
-      },
-      slug
-    );
-    updatedProject.pendingUserDecision = null;
-    if (pending.topicId) {
-      const bbFile = path.join(resolvedMain, `.${slug}`, 'memory', 'topics', pending.topicId, 'blackboard.json');
-      if (fs.existsSync(bbFile)) {
-        try {
-          const bb = sanitizePlainManifest(JSON.parse(fs.readFileSync(bbFile, 'utf8')));
-          if (bb.strategicReframePending === true) {
-            bb.strategicReframePending = false;
-            bb.updatedAt = now;
-            atomicWriteJson(bbFile, bb);
+    if (pending && pending.kind === 'STRATEGIC_REFRAME') {
+      const now = updatedProject.updatedAt || new Date().toISOString();
+      appendDecisionRecord(
+        resolvedMain,
+        {
+          schemaVersion: '2.1',
+          decisionId: pending.decisionId,
+          status: 'APPROVED',
+          event: 'APPROVED',
+          interactionMode: updatedProject.interactionMode || 'autonomous',
+          kind: 'STRATEGIC_REFRAME',
+          topicId: pending.topicId ?? null,
+          roundId: pending.roundId ?? null,
+          title: pending.title,
+          choice: 'A',
+          resolvedVia: 'kickoff-approve',
+          note: cleanNote || 'Resolved via kickoff approve on updated work/PORTFOLIO.md.',
+          timestamp: now,
+        },
+        slug
+      );
+      updatedProject.pendingUserDecision = null;
+      if (pending.topicId) {
+        const bbFile = path.join(resolvedMain, `.${slug}`, 'memory', 'topics', pending.topicId, 'blackboard.json');
+        if (fs.existsSync(bbFile)) {
+          try {
+            const bb = sanitizePlainManifest(JSON.parse(fs.readFileSync(bbFile, 'utf8')));
+            if (bb.strategicReframePending === true) {
+              bb.strategicReframePending = false;
+              bb.updatedAt = now;
+              atomicWriteJson(bbFile, bb);
+            }
+          } catch {
+            /* ignore */
           }
-        } catch {
-          /* ignore */
         }
       }
     }
-  }
+  });
 }

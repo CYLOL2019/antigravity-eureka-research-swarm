@@ -23,6 +23,7 @@ import {
   parseSafeFlags,
   pluginRoot,
   pluginSlug,
+  resolveCanonicalProjectRoot,
   resolveDeepestRealPath,
   safeOwnGet,
 } from './lib-swarm-scope.mjs';
@@ -379,11 +380,12 @@ export function forgeAgent(options = {}) {
     `.${slug}/**`,
   ];
 
+  const canonicalRoot = resolveCanonicalProjectRoot(resolvedCwd, slug);
   const frontmatterName = target === 'plugin' ? `${slug}-${roleName}` : roleName;
   const skillPath =
     target === 'plugin'
       ? path.join(pluginRoot(), 'skills', `${slug}-${roleName}`, 'SKILL.md')
-      : path.join(resolvedCwd, `.${slug}`, 'custom-skills', roleName, 'SKILL.md');
+      : path.join(canonicalRoot, `.${slug}`, 'custom-skills', roleName, 'SKILL.md');
   const skillReadRef =
     target === 'plugin'
       ? `<plugin-root>/skills/${slug}-${roleName}/SKILL.md`
@@ -409,10 +411,18 @@ export function forgeAgent(options = {}) {
 
   let decisionInfo = null;
   if (projState.exists && projState.project) {
-    if (findUnconsumedDecisionToken(projState.project, { kind: 'UNPLANNED_ROLE_FORGE', targetSlug: roleName })) {
+    const forgeTopicId = projState.project.activeTopic || null;
+    if (
+      findUnconsumedDecisionToken(projState.project, {
+        kind: 'UNPLANNED_ROLE_FORGE',
+        topicId: forgeTopicId,
+        targetSlug: roleName,
+      })
+    ) {
       consumeApprovedDecisionToken({
         cwd: resolvedCwd,
         kind: 'UNPLANNED_ROLE_FORGE',
+        topicId: forgeTopicId,
         targetSlug: roleName,
         slug,
       });
@@ -420,7 +430,7 @@ export function forgeAgent(options = {}) {
       decisionInfo = requestOrRecordDecision({
         cwd: resolvedCwd,
         kind: 'UNPLANNED_ROLE_FORGE',
-        topicId: projState.project.activeTopic || null,
+        topicId: forgeTopicId,
         title: `临时新增特种扩展角色 @${roleName}`,
         originalPlan: '仅使用开题排期内的 13 个内置标准科研角色完成任务',
         empiricalFinding: `当前专项任务（${title}：${goal}）需要独立扩展沙箱 ${outputDir}/ 与专属验收契约`,
@@ -432,6 +442,11 @@ export function forgeAgent(options = {}) {
 
   fs.mkdirSync(path.dirname(skillPath), { recursive: true });
   fs.writeFileSync(skillPath, skillContent, 'utf8');
+  if (target === 'workspace' && canonicalRoot !== resolvedCwd) {
+    const localSkillPath = path.join(resolvedCwd, `.${slug}`, 'custom-skills', roleName, 'SKILL.md');
+    fs.mkdirSync(path.dirname(localSkillPath), { recursive: true });
+    fs.writeFileSync(localSkillPath, skillContent, 'utf8');
+  }
   const lineCount = skillContent.trimEnd().split(/\r?\n/).length;
 
   ownershipMap[roleName] = { allow, deny };
@@ -469,6 +484,11 @@ export function forgeAgent(options = {}) {
     '',
   ].join('\n');
   fs.writeFileSync(specPath, specMd, 'utf8');
+  if (canonicalRoot !== resolvedCwd) {
+    const mainSpecPath = path.join(canonicalRoot, 'work', 'plan', 'foundry', `${roleName}-spec.md`);
+    fs.mkdirSync(path.dirname(mainSpecPath), { recursive: true });
+    fs.writeFileSync(mainSpecPath, specMd, 'utf8');
+  }
 
   return {
     ok: true,

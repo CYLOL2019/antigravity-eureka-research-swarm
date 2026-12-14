@@ -20,6 +20,7 @@ import * as path from 'node:path';
 import {
   FORBIDDEN_OBJECT_KEYS,
   atomicWriteJson,
+  baseShardRole,
   checkSwarmOwnership,
   isPlainObject,
   ownershipFilePath,
@@ -30,7 +31,11 @@ import {
   stateRoot,
   validateProjectManifestObject,
 } from './lib-swarm-scope.mjs';
-import { computeFileSha256OrNull, readDecisionGovernanceSeal } from './lib-decision-gate.mjs';
+import {
+  computeFileSha256OrNull,
+  readDecisionGovernanceSeal,
+  writeDecisionGovernanceSeal,
+} from './lib-decision-gate.mjs';
 
 export { readWorktreeLink, resolveCanonicalProjectRoot };
 
@@ -109,21 +114,68 @@ function shouldSkipRelativePath(relPosix, slug) {
   if (relPosix === `${ctrlPrefix}/worktrees` || relPosix.startsWith(`${ctrlPrefix}/worktrees/`)) {
     return true;
   }
+  if (relPosix === `${ctrlPrefix}/decision.lock` || relPosix.startsWith(`${ctrlPrefix}/decision.lock/`)) {
+    return true;
+  }
   if (/^work\/experiments\/[^/]+\/[^/]+\/artifacts(?:\/|$)/i.test(relPosix)) {
     return true;
   }
   return false;
 }
 
+function isInlineBackedControlFile(relPosix, slug) {
+  return relPosix.startsWith(`.${slug}/`) || relPosix === 'work/plan/DECISION_BRIEF.md';
+}
+
 /**
  * Scans workspace files, directories, and symlinks for guard diffing (`<10ms` typical latency).
  */
-export function scanGuardedWorkspaceTree(resolvedCwd, slug = pluginSlug(), storeBlobs = false) {
+export function scanGuardedWorkspaceTree(
+  resolvedCwd,
+  slug = pluginSlug(),
+  storeBlobs = false,
+  { onlyControlPlane = false } = {}
+) {
   const files = Object.create(null);
   const symlinks = Object.create(null);
   const dirs = Object.create(null);
   const absStateRoot = path.resolve(stateRoot());
   const cmpStateRoot = process.platform === 'win32' ? absStateRoot.toLowerCase() : absStateRoot;
+
+  const recordSingleFile = (fullPath, relPosix, lst) => {
+    const size = lst.size;
+    const mode = lst.mode & 0o777;
+    if (size <= MAX_BLOB_BACKUP_BYTES) {
+      try {
+        const buf = fs.readFileSync(fullPath);
+        const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+        if (storeBlobs) {
+          writeContentAddressedBlob(buf, sha256);
+        }
+        const entryObj = {
+          size,
+          mode,
+          mtimeMs: lst.mtimeMs,
+          sha256,
+          hasBlob: storeBlobs || fs.existsSync(blobFilePath(sha256)),
+        };
+        if (storeBlobs && size <= 256 * 1024 && isInlineBackedControlFile(relPosix, slug)) {
+          entryObj.inlineBase64 = buf.toString('base64');
+        }
+        files[relPosix] = entryObj;
+      } catch {
+        /* skip transient unreadable file */
+      }
+    } else {
+      files[relPosix] = {
+        size,
+        mode,
+        mtimeMs: lst.mtimeMs,
+        sha256: null,
+        hasBlob: false,
+      };
+    }
+  };
 
   const walk = (absDir, relPrefix) => {
     let entries;
@@ -160,40 +212,42 @@ export function scanGuardedWorkspaceTree(resolvedCwd, slug = pluginSlug(), store
       }
 
       if (lst.isFile()) {
-        const size = lst.size;
-        const mode = lst.mode & 0o777;
-        if (size <= MAX_BLOB_BACKUP_BYTES) {
-          try {
-            const buf = fs.readFileSync(fullPath);
-            const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-            if (storeBlobs) {
-              writeContentAddressedBlob(buf, sha256);
-            }
-            files[relPosix] = {
-              size,
-              mode,
-              mtimeMs: lst.mtimeMs,
-              sha256,
-              hasBlob: storeBlobs || fs.existsSync(blobFilePath(sha256)),
-            };
-          } catch {
-            /* skip transient unreadable file */
-          }
-        } else {
-          files[relPosix] = {
-            size,
-            mode,
-            mtimeMs: lst.mtimeMs,
-            sha256: null,
-            hasBlob: false,
-          };
-        }
+        recordSingleFile(fullPath, relPosix, lst);
       }
     }
   };
 
   if (fs.existsSync(resolvedCwd)) {
-    walk(resolvedCwd, '');
+    if (onlyControlPlane) {
+      const ctrlRel = `.${slug}`;
+      const ctrlAbs = path.join(resolvedCwd, ctrlRel);
+      try {
+        const ctrlSt = fs.lstatSync(ctrlAbs);
+        if (ctrlSt.isSymbolicLink()) {
+          symlinks[ctrlRel] = true;
+        } else if (ctrlSt.isDirectory()) {
+          dirs[ctrlRel] = ctrlSt.mode & 0o777;
+          walk(ctrlAbs, ctrlRel);
+        }
+      } catch {
+        /* control dir absent */
+      }
+      for (const relCheck of ['work', 'work/plan', 'work/plan/DECISION_BRIEF.md']) {
+        const absCheck = path.join(resolvedCwd, ...relCheck.split('/'));
+        try {
+          const st = fs.lstatSync(absCheck);
+          if (st.isSymbolicLink()) {
+            symlinks[relCheck] = true;
+          } else if (relCheck === 'work/plan/DECISION_BRIEF.md' && st.isFile()) {
+            recordSingleFile(absCheck, relCheck, st);
+          }
+        } catch {
+          /* absent */
+        }
+      }
+    } else {
+      walk(resolvedCwd, '');
+    }
   }
   return { files, symlinks, dirs };
 }
@@ -268,6 +322,38 @@ function restoreFileFromSnapshotEntry(resolvedCwd, relPosix, oldEntry) {
 
   const parentDir = path.dirname(absTarget);
   clearReadOnlyAttributes(parentDir);
+
+  if (typeof oldEntry.inlineBase64 === 'string') {
+    fs.mkdirSync(parentDir, { recursive: true });
+    const inlineBuf = Buffer.from(oldEntry.inlineBase64, 'base64');
+    const tmp = `${absTarget}.guard-restore.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+    fs.writeFileSync(tmp, inlineBuf);
+    try {
+      clearReadOnlyAttributes(absTarget);
+      fs.renameSync(tmp, absTarget);
+    } catch {
+      clearReadOnlyAttributes(absTarget);
+      fs.copyFileSync(tmp, absTarget);
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (typeof oldEntry.mode === 'number') {
+      try {
+        fs.chmodSync(absTarget, oldEntry.mode);
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      const verifySha = crypto.createHash('sha256').update(fs.readFileSync(absTarget)).digest('hex');
+      if (!oldEntry.sha256 || verifySha === oldEntry.sha256) return true;
+    } catch {
+      /* fall through to blob/git fallback */
+    }
+  }
 
   if (oldEntry.sha256) {
     const blobPath = blobFilePath(oldEntry.sha256);
@@ -385,20 +471,49 @@ function violatesMonotonicProjectInvariants(preProject, postRawBytes, filePath, 
         return `[${slug}-lock] SELF_APPROVAL_SAME_TURN_BLOCKED: Worker cannot flip awaitingTurnYield to false in "${filePath}".`;
       }
     }
-    const preTokenIds = new Set(
-      (Array.isArray(preProject.approvedDecisionTokens) ? preProject.approvedDecisionTokens : [])
-        .filter((t) => isPlainObject(t) && typeof t.decisionId === 'string')
-        .map((t) => `${t.decisionId}:${t.kind}:${t.choice}`)
-    );
-    for (const tok of Array.isArray(parsed.approvedDecisionTokens) ? parsed.approvedDecisionTokens : []) {
-      if (isPlainObject(tok) && !preTokenIds.has(`${tok.decisionId}:${tok.kind}:${tok.choice}`)) {
-        return `[${slug}-lock] FORBIDDEN_WORKER_GOVERNANCE_APPROVAL: Worker cannot forge approvedDecisionTokens in "${filePath}".`;
+    const preTokenMap = new Map();
+    for (const t of Array.isArray(preProject.approvedDecisionTokens) ? preProject.approvedDecisionTokens : []) {
+      if (isPlainObject(t) && typeof t.decisionId === 'string') {
+        preTokenMap.set(`${t.decisionId}:${t.kind}:${t.choice}`, Boolean(t.consumed));
       }
     }
-  } else if (!decisionSeal && isPlainObject(preProject.pendingUserDecision)) {
+    for (const tok of Array.isArray(parsed.approvedDecisionTokens) ? parsed.approvedDecisionTokens : []) {
+      if (!isPlainObject(tok)) continue;
+      const key = `${tok.decisionId}:${tok.kind}:${tok.choice}`;
+      if (!preTokenMap.has(key)) {
+        return `[${slug}-lock] FORBIDDEN_WORKER_GOVERNANCE_APPROVAL: Worker cannot forge approvedDecisionTokens in "${filePath}".`;
+      }
+      if (preTokenMap.get(key) === true && tok.consumed !== true) {
+        return `[${slug}-lock] DECISION_TOKEN_TAMPERED: Worker cannot mark a consumed decision token unconsumed in "${filePath}".`;
+      }
+    }
+  } else if (!decisionSeal) {
+    const preMode = preProject.interactionMode || 'autonomous';
+    const postMode = parsed.interactionMode || 'autonomous';
+    if (postMode !== preMode) {
+      return `[${slug}-lock] DECISION_GOVERNANCE_TAMPERED: Direct script edit cannot switch "interactionMode" ("${preMode}" -> "${postMode}") without "research-ledger-cli.mjs decision policy".`;
+    }
+    const preDecisionId = isPlainObject(preProject.pendingUserDecision) ? preProject.pendingUserDecision.decisionId : null;
     const postDecisionId = isPlainObject(parsed.pendingUserDecision) ? parsed.pendingUserDecision.decisionId : null;
-    if (postDecisionId !== preProject.pendingUserDecision.decisionId) {
-      return `[${slug}-lock] USER_DECISION_REQUIRED: Direct script edit cannot clear active pendingUserDecision "${preProject.pendingUserDecision.decisionId}" without "research-ledger-cli.mjs decision approve".`;
+    if (postDecisionId !== preDecisionId) {
+      return `[${slug}-lock] USER_DECISION_REQUIRED: Direct script edit cannot mutate "pendingUserDecision" ("${preDecisionId}" -> "${postDecisionId}") without "research-ledger-cli.mjs decision".`;
+    }
+    if (isPlainObject(preProject.pendingUserDecision) && isPlainObject(parsed.pendingUserDecision)) {
+      if (Boolean(parsed.pendingUserDecision.awaitingTurnYield) !== Boolean(preProject.pendingUserDecision.awaitingTurnYield)) {
+        return `[${slug}-lock] SELF_APPROVAL_SAME_TURN_BLOCKED: Direct script edit cannot flip "pendingUserDecision.awaitingTurnYield" in "${filePath}".`;
+      }
+      if (parsed.pendingUserDecision.kind !== preProject.pendingUserDecision.kind) {
+        return `[${slug}-lock] USER_DECISION_REQUIRED: Direct script edit cannot alter "pendingUserDecision.kind" in "${filePath}".`;
+      }
+    }
+    const preTokensJson = JSON.stringify(
+      Array.isArray(preProject.approvedDecisionTokens) ? preProject.approvedDecisionTokens : []
+    );
+    const postTokensJson = JSON.stringify(
+      Array.isArray(parsed.approvedDecisionTokens) ? parsed.approvedDecisionTokens : []
+    );
+    if (postTokensJson !== preTokensJson) {
+      return `[${slug}-lock] DECISION_TOKEN_TAMPERED: Direct script edit cannot forge or alter "approvedDecisionTokens" in "${filePath}".`;
     }
   }
 
@@ -440,12 +555,47 @@ function appendSecurityAuditEvent(canonicalRoot, slug, eventObj) {
   }
 }
 
+function findForbiddenWorkerDecisionAppend(absTarget, oldSize, slug, effectiveRole) {
+  let buf;
+  try {
+    buf = fs.readFileSync(absTarget);
+  } catch {
+    return `[${slug}-lock] DECISIONS_LEDGER_WRITE_FORBIDDEN: Unable to verify "${absTarget}" (rolled back).`;
+  }
+  const deltaText = buf.subarray(Math.max(0, Number(oldSize || 0))).toString('utf8').trim();
+  if (!deltaText) return null;
+  for (const line of deltaText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let rec;
+    try {
+      rec = JSON.parse(trimmed);
+    } catch {
+      return `[${slug}-lock] CORRUPT_DECISIONS_JSONL: Invalid JSON appended to memory/decisions.jsonl (rolled back).`;
+    }
+    if (!isPlainObject(rec)) {
+      return `[${slug}-lock] CORRUPT_DECISIONS_JSONL: Non-object entry appended to memory/decisions.jsonl (rolled back).`;
+    }
+    const st = String(rec.status || rec.event || '').trim().toUpperCase();
+    if (st === 'APPROVED' || st === 'POLICY_SWITCH') {
+      return `[${slug}-lock] FORBIDDEN_WORKER_GOVERNANCE_APPROVAL: Worker "${effectiveRole}" cannot append "${st}" governance records to memory/decisions.jsonl (rolled back).`;
+    }
+  }
+  return null;
+}
+
 /**
  * Captures a tamper-proof pre-turn workspace snapshot inside `<stateRoot()>/guards/`.
  */
-export function capturePreTurnSnapshot({ cwd = process.cwd(), role = '', sessionId = '' } = {}) {
+export function capturePreTurnSnapshot({
+  cwd = process.cwd(),
+  role = '',
+  sessionId = '',
+  onlyControlPlane = false,
+} = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
+  const boolCtrlOnly = Boolean(onlyControlPlane);
   const wsHash = crypto
     .createHash('sha256')
     .update(process.platform === 'win32' ? resolvedCwd.toLowerCase() : resolvedCwd, 'utf8')
@@ -467,7 +617,9 @@ export function capturePreTurnSnapshot({ cwd = process.cwd(), role = '', session
     }
   }
 
-  const { files, symlinks, dirs } = scanGuardedWorkspaceTree(resolvedCwd, slug, true);
+  const { files, symlinks, dirs } = scanGuardedWorkspaceTree(resolvedCwd, slug, true, {
+    onlyControlPlane: boolCtrlOnly,
+  });
   const snapshotRecord = {
     schemaVersion: '2.0',
     snapshotId,
@@ -475,6 +627,7 @@ export function capturePreTurnSnapshot({ cwd = process.cwd(), role = '', session
     role: String(role || ''),
     sessionId: String(sessionId || ''),
     slug,
+    onlyControlPlane: boolCtrlOnly,
     createdAt: new Date().toISOString(),
     preTurnProject,
     preTurnOwnershipMap,
@@ -532,22 +685,25 @@ export function verifyAndRollbackPostTurn({
 } = {}) {
   const snap = loadSnapshotRecord(snapshotId, snapshot);
   const slug = snap.slug || pluginSlug();
+  const onlyControlPlane = Boolean(snap.onlyControlPlane);
   const resolvedCwd = path.resolve(cwd || snap.cwd || process.cwd());
   const effectiveRole = role !== undefined && role !== null && String(role).trim() !== '' ? String(role).trim() : snap.role;
-  const isWorkerRole = Boolean(effectiveRole && effectiveRole.toLowerCase() !== 'coordinator');
+  const normRoleLower = String(effectiveRole || '').trim().replace(/^@+/, '').toLowerCase();
+  const baseWorkerRole = baseShardRole(normRoleLower);
+  const isWorkerRole = Boolean(normRoleLower && normRoleLower !== 'coordinator' && normRoleLower !== 'orchestrator');
   let canonicalRoot = resolvedCwd;
   try {
     canonicalRoot = resolveCanonicalProjectRoot(resolvedCwd, slug);
   } catch {
     canonicalRoot = resolvedCwd;
   }
-  const decisionSeal = readDecisionGovernanceSeal(canonicalRoot);
+  const decisionSeal = readDecisionGovernanceSeal(canonicalRoot, slug);
 
   const oldFiles = isPlainObject(snap.files) ? snap.files : {};
   const oldSymlinks = isPlainObject(snap.symlinks) ? snap.symlinks : {};
   const oldDirs = isPlainObject(snap.dirs) ? snap.dirs : {};
   const oldDirSet = new Set(Object.keys(oldDirs));
-  const current = scanGuardedWorkspaceTree(resolvedCwd, slug, false);
+  const current = scanGuardedWorkspaceTree(resolvedCwd, slug, false, { onlyControlPlane });
   const curFiles = current.files;
   const curSymlinks = current.symlinks;
   const curDirs = current.dirs;
@@ -629,58 +785,101 @@ export function verifyAndRollbackPostTurn({
     const absTarget = path.join(resolvedCwd, ...relPosix.split('/'));
     const isRawPath = /^work\/experiments\/[^/]+\/[^/]+\/raw\/.+$/i.test(relPosix);
 
-    let toolName = 'write_file';
-    let appendMode = false;
-    let skipDiskRawExistCheck = false;
+    let denyReason = null;
 
-    if (changeType === 'deleted') {
-      toolName = 'edit_file';
-      appendMode = false;
-    } else if (changeType === 'created') {
-      toolName = 'write_file';
-      appendMode = false;
-      skipDiskRawExistCheck = true;
-    } else if (changeType === 'modified') {
-      if (isRawPath && oldEntry && oldEntry.size > 0 && oldEntry.sha256) {
-        if (newEntry.size >= oldEntry.size) {
-          const prefixSha = readPrefixSha256(absTarget, oldEntry.size);
-          if (prefixSha === oldEntry.sha256) {
-            toolName = 'write_file';
-            appendMode = true;
-            skipDiskRawExistCheck = true;
+    if (onlyControlPlane) {
+      // Companion `mainRoot` control-plane enforcement for isolated `share`/`branch` worktree workers:
+      // blocks Bash tampering of governance/control state without colliding with legitimate CLI ledger updates.
+      const preGovernanceLocked = Boolean(
+        isPlainObject(snap.preTurnProject?.pendingUserDecision) ||
+          (snap.preTurnProject?.kickoffRequired === true && snap.preTurnProject?.kickoffApproved !== true)
+      );
+      if (relPosix === `.${slug}/worktree-link.json`) {
+        denyReason = `[${slug}-lock] Tampering with "${relPosix}" on canonical mainRoot is forbidden.`;
+      } else if (relPosix === `.${slug}/ownership.json` || relPosix.startsWith(`.${slug}/custom-skills/`)) {
+        if (changeType === 'deleted' || baseWorkerRole !== 'role-foundry' || preGovernanceLocked) {
+          denyReason = `[${slug}-lock] Unauthorized worker modification of "${relPosix}" on canonical mainRoot (rolled back).`;
+        }
+      } else if (relPosix === 'work/plan/DECISION_BRIEF.md') {
+        const sealedBriefOk =
+          changeType !== 'deleted' &&
+          decisionSeal?.briefSha256 &&
+          computeFileSha256OrNull(absTarget) === decisionSeal.briefSha256;
+        if (!sealedBriefOk && baseWorkerRole !== 'res-lead' && baseWorkerRole !== 'res-methodologist') {
+          denyReason = `[${slug}-lock] Unauthorized worker modification of "${relPosix}" on canonical mainRoot (rolled back).`;
+        }
+      } else if (relPosix !== `.${slug}/project.json` && relPosix !== `.${slug}/memory/decisions.jsonl`) {
+        if (relPosix.endsWith('.jsonl')) {
+          if (changeType === 'deleted') {
+            denyReason = `[${slug}-lock] Deleting append-only audit log "${relPosix}" is forbidden.`;
+          } else if (
+            oldEntry &&
+            oldEntry.size > 0 &&
+            oldEntry.sha256 &&
+            (!newEntry || newEntry.size < oldEntry.size || readPrefixSha256(absTarget, oldEntry.size) !== oldEntry.sha256)
+          ) {
+            denyReason = `[${slug}-lock] Truncating or rewriting pre-existing lines in "${relPosix}" is forbidden.`;
+          }
+        }
+      } else if (relPosix === `.${slug}/project.json` && baseWorkerRole !== 'res-lead' && baseWorkerRole !== 'res-evolver') {
+        // Non-lead/evolver worktree workers may only change `project.json` via sealed CLI triggers/locks
+        denyReason = `[${slug}-lock] Worker "${effectiveRole}" cannot directly modify "${relPosix}" outside sealed governance CLIs.`;
+      }
+    } else {
+      let toolName = 'write_file';
+      let appendMode = false;
+      let skipDiskRawExistCheck = false;
+
+      if (changeType === 'deleted') {
+        toolName = 'edit_file';
+        appendMode = false;
+      } else if (changeType === 'created') {
+        toolName = 'write_file';
+        appendMode = false;
+        skipDiskRawExistCheck = true;
+      } else if (changeType === 'modified') {
+        if (isRawPath && oldEntry && oldEntry.size > 0 && oldEntry.sha256) {
+          if (newEntry.size >= oldEntry.size) {
+            const prefixSha = readPrefixSha256(absTarget, oldEntry.size);
+            if (prefixSha === oldEntry.sha256) {
+              toolName = 'write_file';
+              appendMode = true;
+              skipDiskRawExistCheck = true;
+            } else {
+              toolName = 'edit_file';
+              appendMode = false;
+            }
           } else {
             toolName = 'edit_file';
             appendMode = false;
           }
+        } else if (isRawPath && oldEntry && oldEntry.size === 0) {
+          toolName = 'write_file';
+          appendMode = false;
+          skipDiskRawExistCheck = true;
         } else {
           toolName = 'edit_file';
           appendMode = false;
         }
-      } else if (isRawPath && oldEntry && oldEntry.size === 0) {
-        toolName = 'write_file';
-        appendMode = false;
-        skipDiskRawExistCheck = true;
-      } else {
-        toolName = 'edit_file';
-        appendMode = false;
       }
+
+      const ownRes = checkSwarmOwnership({
+        conversationId: snap.sessionId || '',
+        filePath: relPosix,
+        cwd: resolvedCwd,
+        toolName,
+        appendMode,
+        explicitRole: effectiveRole || 'coordinator',
+        _preTurnProject: snap.preTurnProject,
+        _preTurnOwnershipMap: snap.preTurnOwnershipMap !== null ? snap.preTurnOwnershipMap : undefined,
+        _skipDiskRawExistCheck: skipDiskRawExistCheck,
+      });
+
+      denyReason = ownRes.allowed ? null : ownRes.reason;
     }
 
-    const ownRes = checkSwarmOwnership({
-      conversationId: snap.sessionId || '',
-      filePath: relPosix,
-      cwd: resolvedCwd,
-      toolName,
-      appendMode,
-      explicitRole: effectiveRole || 'coordinator',
-      _preTurnProject: snap.preTurnProject,
-      _preTurnOwnershipMap: snap.preTurnOwnershipMap !== null ? snap.preTurnOwnershipMap : undefined,
-      _skipDiskRawExistCheck: skipDiskRawExistCheck,
-    });
-
-    let denyReason = ownRes.allowed ? null : ownRes.reason;
-
-    // Allow `memory/decisions.jsonl` ONLY when cryptographically sealed by `lib-decision-gate.mjs` CLI AND append-only
+    // Allow `memory/decisions.jsonl` ONLY when cryptographically sealed by `lib-decision-gate.mjs` CLI AND append-only,
+    // AND workers are strictly forbidden from appending `APPROVED` or `POLICY_SWITCH` records regardless of seal!
     if (relPosix === `.${slug}/memory/decisions.jsonl`) {
       if (changeType === 'deleted') {
         denyReason = `[${slug}-lock] DECISIONS_LEDGER_WRITE_FORBIDDEN: Deleting "${relPosix}" is forbidden.`;
@@ -691,7 +890,12 @@ export function verifyAndRollbackPostTurn({
           !oldEntry ||
           !oldEntry.sha256 ||
           (newEntry && newEntry.size >= oldEntry.size && readPrefixSha256(absTarget, oldEntry.size) === oldEntry.sha256);
-        if (matchesSeal && preservesPrefix) {
+        const workerGovViolation = isWorkerRole
+          ? findForbiddenWorkerDecisionAppend(absTarget, oldEntry ? oldEntry.size : 0, slug, effectiveRole)
+          : null;
+        if (workerGovViolation) {
+          denyReason = workerGovViolation;
+        } else if (matchesSeal && preservesPrefix) {
           denyReason = null;
         } else if (!denyReason) {
           denyReason = `[${slug}-lock] DECISIONS_LEDGER_WRITE_FORBIDDEN: Unauthorized direct script modification of "${relPosix}" (rolled back).`;
@@ -770,93 +974,99 @@ export function verifyAndRollbackPostTurn({
   }
 
   // 3. Reconcile directory tampering (unauthorized created empty dirs & deleted pre-existing dirs)
-  const newDirsDesc = Object.keys(curDirs)
-    .filter((d) => !FORBIDDEN_OBJECT_KEYS.has(d) && !Object.hasOwn(oldDirs, d))
-    .sort((a, b) => b.length - a.length);
-  for (const dirRel of newDirsDesc) {
-    const absDir = path.join(resolvedCwd, ...dirRel.split('/'));
-    if (!fs.existsSync(absDir)) continue;
-    const ownDir = checkSwarmOwnership({
-      conversationId: snap.sessionId || '',
-      filePath: `${dirRel}/.keep`,
-      cwd: resolvedCwd,
-      toolName: 'write_file',
-      appendMode: false,
-      explicitRole: effectiveRole || 'coordinator',
-      _preTurnProject: snap.preTurnProject,
-      _preTurnOwnershipMap: snap.preTurnOwnershipMap !== null ? snap.preTurnOwnershipMap : undefined,
-      _skipDiskRawExistCheck: true,
-    });
-    if (!ownDir.allowed) {
-      checkedCount++;
-      try {
-        clearReadOnlyAttributes(absDir);
-        fs.rmSync(absDir, { recursive: true, force: true });
-        pruneEmptyParentDirs(absDir, resolvedCwd, oldDirSet);
-      } catch (err) {
-        unrecoveredErrors.push(`${dirRel}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-      if (fs.existsSync(absDir)) {
-        unrecoveredErrors.push(`${dirRel}: unauthorized directory still exists after rmSync`);
-      }
-      if (!rolledBackFiles.includes(dirRel)) rolledBackFiles.push(dirRel);
-      violations.push({
-        filePath: dirRel,
-        changeType: 'created_dir',
-        reason: ownDir.reason,
+  if (!onlyControlPlane) {
+    const newDirsDesc = Object.keys(curDirs)
+      .filter((d) => !FORBIDDEN_OBJECT_KEYS.has(d) && !Object.hasOwn(oldDirs, d))
+      .sort((a, b) => b.length - a.length);
+    for (const dirRel of newDirsDesc) {
+      const absDir = path.join(resolvedCwd, ...dirRel.split('/'));
+      if (!fs.existsSync(absDir)) continue;
+      const ownDir = checkSwarmOwnership({
+        conversationId: snap.sessionId || '',
+        filePath: `${dirRel}/.keep`,
+        cwd: resolvedCwd,
+        toolName: 'write_file',
+        appendMode: false,
+        explicitRole: effectiveRole || 'coordinator',
+        _preTurnProject: snap.preTurnProject,
+        _preTurnOwnershipMap: snap.preTurnOwnershipMap !== null ? snap.preTurnOwnershipMap : undefined,
+        _skipDiskRawExistCheck: true,
       });
-    }
-  }
-
-  const deletedDirsAsc = Object.keys(oldDirs)
-    .filter((d) => !FORBIDDEN_OBJECT_KEYS.has(d) && !Object.hasOwn(curDirs, d))
-    .sort((a, b) => a.length - b.length);
-  for (const dirRel of deletedDirsAsc) {
-    const absDir = path.join(resolvedCwd, ...dirRel.split('/'));
-    if (fs.existsSync(absDir)) continue;
-    const ownDir = checkSwarmOwnership({
-      conversationId: snap.sessionId || '',
-      filePath: `${dirRel}/.keep`,
-      cwd: resolvedCwd,
-      toolName: 'edit_file',
-      appendMode: false,
-      explicitRole: effectiveRole || 'coordinator',
-      _preTurnProject: snap.preTurnProject,
-      _preTurnOwnershipMap: snap.preTurnOwnershipMap !== null ? snap.preTurnOwnershipMap : undefined,
-      _skipDiskRawExistCheck: true,
-    });
-    if (!ownDir.allowed) {
-      checkedCount++;
-      try {
-        fs.mkdirSync(absDir, { recursive: true });
-        if (typeof oldDirs[dirRel] === 'number') {
-          try {
-            fs.chmodSync(absDir, oldDirs[dirRel]);
-          } catch {
-            /* ignore */
-          }
+      if (!ownDir.allowed) {
+        checkedCount++;
+        try {
+          clearReadOnlyAttributes(absDir);
+          fs.rmSync(absDir, { recursive: true, force: true });
+          pruneEmptyParentDirs(absDir, resolvedCwd, oldDirSet);
+        } catch (err) {
+          unrecoveredErrors.push(`${dirRel}: ${err instanceof Error ? err.message : String(err)}`);
         }
-      } catch (err) {
-        unrecoveredErrors.push(`${dirRel}: ${err instanceof Error ? err.message : String(err)}`);
+        if (fs.existsSync(absDir)) {
+          unrecoveredErrors.push(`${dirRel}: unauthorized directory still exists after rmSync`);
+        }
+        if (!rolledBackFiles.includes(dirRel)) rolledBackFiles.push(dirRel);
+        violations.push({
+          filePath: dirRel,
+          changeType: 'created_dir',
+          reason: ownDir.reason,
+        });
       }
-      if (!fs.existsSync(absDir)) {
-        unrecoveredErrors.push(`${dirRel}: failed to recreate deleted protected directory`);
-      }
-      if (!rolledBackFiles.includes(dirRel)) rolledBackFiles.push(dirRel);
-      violations.push({
-        filePath: dirRel,
-        changeType: 'deleted_dir',
-        reason: ownDir.reason,
+    }
+
+    const deletedDirsAsc = Object.keys(oldDirs)
+      .filter((d) => !FORBIDDEN_OBJECT_KEYS.has(d) && !Object.hasOwn(curDirs, d))
+      .sort((a, b) => a.length - b.length);
+    for (const dirRel of deletedDirsAsc) {
+      const absDir = path.join(resolvedCwd, ...dirRel.split('/'));
+      if (fs.existsSync(absDir)) continue;
+      const ownDir = checkSwarmOwnership({
+        conversationId: snap.sessionId || '',
+        filePath: `${dirRel}/.keep`,
+        cwd: resolvedCwd,
+        toolName: 'edit_file',
+        appendMode: false,
+        explicitRole: effectiveRole || 'coordinator',
+        _preTurnProject: snap.preTurnProject,
+        _preTurnOwnershipMap: snap.preTurnOwnershipMap !== null ? snap.preTurnOwnershipMap : undefined,
+        _skipDiskRawExistCheck: true,
       });
+      if (!ownDir.allowed) {
+        checkedCount++;
+        try {
+          fs.mkdirSync(absDir, { recursive: true });
+          if (typeof oldDirs[dirRel] === 'number') {
+            try {
+              fs.chmodSync(absDir, oldDirs[dirRel]);
+            } catch {
+              /* ignore */
+            }
+          }
+        } catch (err) {
+          unrecoveredErrors.push(`${dirRel}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (!fs.existsSync(absDir)) {
+          unrecoveredErrors.push(`${dirRel}: failed to recreate deleted protected directory`);
+        }
+        if (!rolledBackFiles.includes(dirRel)) rolledBackFiles.push(dirRel);
+        violations.push({
+          filePath: dirRel,
+          changeType: 'deleted_dir',
+          reason: ownDir.reason,
+        });
+      }
     }
   }
 
   if (rolledBackFiles.length > 0) {
-    let canonicalRoot = resolvedCwd;
-    try {
-      canonicalRoot = resolveCanonicalProjectRoot(resolvedCwd, slug);
-    } catch {
-      canonicalRoot = resolvedCwd;
+    if (
+      rolledBackFiles.includes(`.${slug}/project.json`) ||
+      rolledBackFiles.includes(`.${slug}/memory/decisions.jsonl`) ||
+      rolledBackFiles.includes('work/plan/DECISION_BRIEF.md')
+    ) {
+      const restoredProj = readProjectConfig(canonicalRoot, slug);
+      if (restoredProj.exists && !restoredProj.corrupt && restoredProj.project) {
+        writeDecisionGovernanceSeal(canonicalRoot, restoredProj.project, slug);
+      }
     }
     appendSecurityAuditEvent(canonicalRoot, slug, {
       event: 'POST_TURN_ROLLBACK',

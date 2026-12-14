@@ -557,11 +557,12 @@ export function consumeBudget({
     budget.softAlert80Triggered = true;
     atomicWriteJson(budgetFilePath(resolvedCwd), budget);
     if (projState.exists && projState.project) {
-      if (!consumeApprovedDecisionToken({ cwd: resolvedCwd, kind: 'BUDGET_ESCALATION', slug })) {
+      const budgetTopicId = projState.project.activeTopic || null;
+      if (!consumeApprovedDecisionToken({ cwd: resolvedCwd, kind: 'BUDGET_ESCALATION', topicId: budgetTopicId, slug })) {
         decRes = requestOrRecordDecision({
           cwd: resolvedCwd,
           kind: 'BUDGET_ESCALATION',
-          topicId: projState.project.activeTopic || null,
+          topicId: budgetTopicId,
           title: '累计实验资源消耗已达 80% 预警线',
           originalPlan: '在预设资源额度内完成多轮探索与完备性实验',
           empiricalFinding: `当前资源最大使用率已达 ${(nextEval.maxRatio * 100).toFixed(1)}%，首次跨过 80% 预算预警线`,
@@ -1192,6 +1193,7 @@ export function appendLedgerEntry({
   debugDepth,
   evidencePaths = [],
   externalBlocker = false,
+  topic = '',
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
   const slug = pluginSlug();
@@ -1324,7 +1326,20 @@ export function appendLedgerEntry({
 
   let decRes = null;
   if (computedDebugDepth === 3 && projState.exists && projState.project) {
-    if (!consumeApprovedDecisionToken({ cwd: resolvedCwd, kind: 'STRIKE_ESCALATION', slug })) {
+    const strikeTopicId =
+      topic !== undefined && topic !== null && String(topic).trim() !== ''
+        ? String(topic).trim()
+        : projState.project.activeTopic || null;
+    const strikeRoundId = numRound === 0 ? 'R0' : `r${String(Math.floor(numRound)).padStart(2, '0')}`;
+    if (
+      !consumeApprovedDecisionToken({
+        cwd: resolvedCwd,
+        kind: 'STRIKE_ESCALATION',
+        topicId: strikeTopicId,
+        roundId: strikeRoundId,
+        slug,
+      })
+    ) {
       const safeRefs = [];
       for (const ref of normEvidence) {
         try {
@@ -1339,8 +1354,8 @@ export function appendLedgerEntry({
       decRes = requestOrRecordDecision({
         cwd: resolvedCwd,
         kind: 'STRIKE_ESCALATION',
-        topicId: projState.project.activeTopic || null,
-        roundId: numRound === 0 ? 'R0' : `r${String(Math.floor(numRound)).padStart(2, '0')}`,
+        topicId: strikeTopicId,
+        roundId: strikeRoundId,
         title: `路线 ${normRoute} 连续 3 次排障失败触发熔断`,
         originalPlan: `在路线 ${normRoute} 修复实现缺陷并跑通实验`,
         empiricalFinding: `路线 ${normRoute} 已连续 3 次排障仍未跑通（${
@@ -5514,8 +5529,17 @@ export function checkHumanDocs({
     }
   }
 
-  const decisionBriefMd = path.join(resolvedCwd, 'work', 'plan', 'DECISION_BRIEF.md');
-  const decisionBriefStat = safeLstat(decisionBriefMd);
+  let canonicalDocRoot = resolvedCwd;
+  try {
+    canonicalDocRoot = resolveCanonicalProjectRoot(resolvedCwd, slug);
+  } catch {
+    canonicalDocRoot = resolvedCwd;
+  }
+  const localBriefMd = path.join(resolvedCwd, 'work', 'plan', 'DECISION_BRIEF.md');
+  const mainBriefMd = path.join(canonicalDocRoot, 'work', 'plan', 'DECISION_BRIEF.md');
+  const localBriefStat = safeLstat(localBriefMd);
+  const decisionBriefMd = localBriefStat ? localBriefMd : mainBriefMd;
+  const decisionBriefStat = localBriefStat || (canonicalDocRoot !== resolvedCwd ? safeLstat(mainBriefMd) : null);
   if (decisionBriefStat) {
     if (decisionBriefStat.isSymbolicLink()) {
       pushDocSymlink(DECISION_BRIEF_REL_PATH);
@@ -5764,7 +5788,6 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'q2',
   'q3',
   'reopen-kickoff',
-  'require-turn-yield',
   'substituted',
 ]);
 
@@ -5931,7 +5954,6 @@ if (isMain) {
         evidenceRefs: flags['evidence-refs'] ?? flags['evidence-ref'] ?? flags.evidence ?? '',
         options: flags.options,
         recommended: flags.recommended || 'A',
-        requireTurnYield: flags['require-turn-yield'],
         targetSlug: flags['target-slug'] || '',
       });
       console.log(
@@ -6351,6 +6373,7 @@ if (isMain) {
         debugDepth: flags['debug-depth'],
         evidencePaths: flags.evidence || '',
         externalBlocker: parseStrictBoolean(flags['external-blocker'], 'external-blocker', false),
+        topic: flags.topic || '',
       });
       console.log(asJson ? JSON.stringify(res, null, 2) : `LEDGER_APPENDED: ${res.entry.entryId} (${res.entry.evolveDecision})`);
     } else if (cmd === 'ledger' && sub === 'summary') {

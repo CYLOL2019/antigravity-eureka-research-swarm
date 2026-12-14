@@ -56,7 +56,9 @@ import {
   DECISION_BRIEF_MAX_CODE_LINES,
   DECISION_BRIEF_MAX_LINES,
   DECISION_BRIEF_REL_PATH,
+  hasActiveWorkingCliWorker,
   markDecisionTurnYielded,
+  recordHostHookSessionStamp,
 } from './lib-decision-gate.mjs';
 import { checkHumanDocs } from './research-ledger-cli.mjs';
 
@@ -240,7 +242,10 @@ export const ROLE_CONTRACTS = {
       if (status === 'NEEDS_INPUT') return { ok: true };
       if (ctx.hasExplicitCwd) {
         if (status === 'AWAITING_USER_DECISION') {
-          const briefAbs = path.join(ctx.cwd, 'work', 'plan', 'DECISION_BRIEF.md');
+          const ctrlRoot = safeControlRoot(ctx.cwd, ctx.slug);
+          const localBriefAbs = path.join(ctx.cwd, 'work', 'plan', 'DECISION_BRIEF.md');
+          const mainBriefAbs = path.join(ctrlRoot, 'work', 'plan', 'DECISION_BRIEF.md');
+          const briefAbs = hasNonEmptyFile(localBriefAbs) ? localBriefAbs : mainBriefAbs;
           if (!hasNonEmptyFile(briefAbs) || fs.readFileSync(briefAbs, 'utf8').trim().length === 0) {
             return {
               ok: false,
@@ -248,22 +253,28 @@ export const ROLE_CONTRACTS = {
                 'claimed LEAD_STATUS: AWAITING_USER_DECISION, but non-empty "work/plan/DECISION_BRIEF.md" was not found on disk — generate or write the <=35-line decision brief first',
             };
           }
-          const projState = readProjectConfig(ctx.cwd, ctx.slug);
+          const projState = readProjectConfig(ctrlRoot, ctx.slug);
           if (projState.exists && projState.corrupt) {
             return { ok: false, detail: projState.reason };
           }
-          const briefViolations = inspectSingleHumanMarkdown(
-            briefAbs,
-            DECISION_BRIEF_REL_PATH,
-            DECISION_BRIEF_MAX_LINES,
-            DECISION_BRIEF_MAX_CODE_LINES
-          );
-          if (briefViolations.length > 0) {
-            const first = briefViolations[0];
-            return {
-              ok: false,
-              detail: `decision brief purity check failed (${first.rule}): ${first.detail}`,
-            };
+          const briefTargets = [briefAbs];
+          if (briefAbs !== mainBriefAbs && hasNonEmptyFile(mainBriefAbs)) {
+            briefTargets.push(mainBriefAbs);
+          }
+          for (const targetBrief of briefTargets) {
+            const briefViolations = inspectSingleHumanMarkdown(
+              targetBrief,
+              DECISION_BRIEF_REL_PATH,
+              DECISION_BRIEF_MAX_LINES,
+              DECISION_BRIEF_MAX_CODE_LINES
+            );
+            if (briefViolations.length > 0) {
+              const first = briefViolations[0];
+              return {
+                ok: false,
+                detail: `decision brief purity check failed (${first.rule}): ${first.detail}`,
+              };
+            }
           }
           return { ok: true };
         }
@@ -854,11 +865,149 @@ function isSubagentStopEvent(payload) {
   return ev === 'subagentstop' || ev === 'subagent_stop';
 }
 
-function tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug) {
+function isTopLevelPortableStopEvent(payload) {
+  if (isSubagentStopEvent(payload)) return false;
+  const ev = String(payload?.hook_event_name || payload?.hookEventName || payload?.event || '')
+    .trim()
+    .toLowerCase();
+  if (ev === 'stop' || ev === 'afteragent' || ev === 'after_agent' || ev === 'session.idle') {
+    return true;
+  }
+  const act = String(payload?.agent_action_name || '')
+    .trim()
+    .toLowerCase();
+  return act === 'post_cascade_response';
+}
+
+function isSubpathOrSame(baseAbs, targetAbs) {
+  const rel = path.relative(baseAbs, targetAbs);
+  if (!rel || rel === '.') return true;
+  return !rel.startsWith(`..${path.sep}`) && rel !== '..' && !rel.startsWith('../') && !path.isAbsolute(rel) && !/^[a-zA-Z]:/.test(rel);
+}
+
+function isVerifiedExternalRegularTranscript(rawPath, canonicalRoot, slug) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return false;
+  let lst = null;
+  try {
+    lst = fs.lstatSync(rawPath);
+  } catch {
+    return false;
+  }
+  if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size === 0) return false;
+  const realTp = resolveDeepestRealPath(path.resolve(rawPath));
+  const realMain = resolveDeepestRealPath(path.resolve(canonicalRoot));
+  if (isSubpathOrSame(path.join(realMain, 'work'), realTp)) return false;
+  if (isSubpathOrSame(path.join(realMain, `.${slug}`), realTp)) return false;
+  return true;
+}
+
+function isSessionBoundToSwarmWorker(canonicalRoot, slug, sessionId) {
+  if (!sessionId) return false;
+  const rosterPath = path.join(path.resolve(canonicalRoot), `.${slug}`, 'board', 'roster.json');
+  if (!fs.existsSync(rosterPath)) return false;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(rosterPath, 'utf8'));
+    const members = isPlainObject(parsed?.members) ? parsed.members : isPlainObject(parsed) ? parsed : null;
+    if (!members) return false;
+    const normSess = String(sessionId).trim();
+    const lowerSess = normSess.toLowerCase();
+    for (const [mName, mVal] of Object.entries(members)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(mName) || !isPlainObject(mVal)) continue;
+      if (mName.toLowerCase() === lowerSess) return true;
+      if (mVal.cliSessionId === normSess || mVal.sessionId === normSess) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function tryCertifyTopLevelCoordinatorYield(
+  resolvedCwd,
+  payload,
+  slug,
+  { norm = null, isAntigravity = false, verifiedAntigravityCoordinator = false, stateless = false } = {}
+) {
+  if (stateless) return;
   if (isSubagentStopEvent(payload)) return;
   if (String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') return;
+  const rawEnvRole = String(process.env.EUREKA_SWARM_ROLE || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+  if (rawEnvRole && rawEnvRole !== 'coordinator' && rawEnvRole !== 'orchestrator') return;
+  if (payload?.subagent_type || payload?.parent_session_id || payload?.parent_tool_use_id) return;
+  if (payload?.agent_type || payload?.agent) {
+    const ai = normalizeAgentTypeToRole(String(payload?.agent_type || payload?.agent), slug);
+    if (!ai || !ai.isCoordinator) return;
+  }
+
+  let canonicalRoot;
   try {
-    markDecisionTurnYielded(resolvedCwd, slug);
+    const wt = readWorktreeLink(path.resolve(resolvedCwd), slug);
+    if (wt.isWorktree) return;
+    const procWt = readWorktreeLink(path.resolve(process.cwd()), slug);
+    if (procWt.isWorktree) return;
+    canonicalRoot = wt.mainRoot;
+  } catch {
+    return;
+  }
+
+  if (hasActiveWorkingCliWorker(canonicalRoot, slug)) return;
+
+  if (isAntigravity) {
+    if (!verifiedAntigravityCoordinator) return;
+    if (
+      payload?.continuationActive === true ||
+      payload?.terminationReason !== 'NO_TOOL_CALL' ||
+      payload?.fullyIdle === false
+    ) {
+      return;
+    }
+    if (!isVerifiedExternalRegularTranscript(payload?.transcriptPath, canonicalRoot, slug)) {
+      return;
+    }
+  } else {
+    if (!isTopLevelPortableStopEvent(payload)) return;
+    const rawTp = payload?.transcript_path ?? payload?.transcriptPath;
+    let hasValidExternalTranscript = false;
+    if (rawTp !== undefined && rawTp !== null && String(rawTp).trim() !== '') {
+      if (!isVerifiedExternalRegularTranscript(String(rawTp), canonicalRoot, slug)) return;
+      hasValidExternalTranscript = true;
+    }
+    const sessId = String(
+      norm?.sessionId ||
+        payload?.session_id ||
+        payload?.conversation_id ||
+        payload?.trajectory_id ||
+        payload?.sessionID ||
+        ''
+    ).trim();
+    if (sessId && isSessionBoundToSwarmWorker(canonicalRoot, slug, sessId)) return;
+    if (!hasValidExternalTranscript) {
+      if (sessId.length < 4 || !/^[a-zA-Z0-9._:-]+$/.test(sessId)) return;
+      const assistantMsg = String(
+        norm?.lastAssistantMessage ||
+          payload?.last_assistant_message ||
+          payload?.response ||
+          payload?.assistant_message ||
+          ''
+      ).trim();
+      if (!assistantMsg) return;
+    }
+  }
+
+  try {
+    recordHostHookSessionStamp(
+      canonicalRoot,
+      {
+        host: norm?.host || (isAntigravity ? 'antigravity' : ''),
+        sessionId: String(norm?.sessionId || payload?.conversationId || payload?.session_id || ''),
+        transcriptPath: String(payload?.transcript_path || payload?.transcriptPath || ''),
+      },
+      slug
+    );
+    markDecisionTurnYielded(canonicalRoot, slug);
   } catch {
     /* non-fatal yield certification */
   }
@@ -867,18 +1016,19 @@ function tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug) {
 function evaluatePortableStopContract(payload, options, slug) {
   const norm = normalizeStopInput(payload, options.argv || [], options.host || null);
   const resolvedCwd = path.resolve(options.cwd || norm.cwd || process.cwd());
+  const stateless = Boolean(options.stateless);
 
   // Priority 1: `options.explicitRole` or `process.env.EUREKA_SWARM_ROLE` (Mode A O(1))
   const envRoleInfo = normalizeExplicitRoleEnv(options.explicitRole ?? process.env.EUREKA_SWARM_ROLE ?? '', slug);
   if (envRoleInfo.active && envRoleInfo.isCoordinator) {
-    tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug);
+    tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug, { norm, stateless });
     return {};
   }
 
   // Priority 2: Host `agent_type` (`eureka-research-swarm-reviewer` -> `res-reviewer`)
   const agentRoleInfo = !envRoleInfo.active ? normalizeAgentTypeToRole(norm.agentType, slug) : null;
   if (agentRoleInfo && agentRoleInfo.isCoordinator) {
-    tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug);
+    tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug, { norm, stateless });
     return {};
   }
 
@@ -908,7 +1058,7 @@ function evaluatePortableStopContract(payload, options, slug) {
     const hasAntigravityTranscript =
       typeof payload?.transcriptPath === 'string' && fs.existsSync(payload.transcriptPath);
     if (!hasSubagentHint && !hasAntigravityTranscript) {
-      tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug);
+      tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug, { norm, stateless });
       return {};
     }
     return null; // Fall back to Priority 3 (Antigravity transcriptPath)
@@ -1056,9 +1206,6 @@ export function evaluateStopContract(payload, options = {}) {
   const convId = payload?.conversationId || 'unknown';
   const antigravityCwd = path.resolve(options.cwd || payload?.cwd || process.cwd());
   if (typeof transcriptPath !== 'string' || !fs.existsSync(transcriptPath)) {
-    if (options.cwd || payload?.cwd) {
-      tryCertifyTopLevelCoordinatorYield(antigravityCwd, payload, slug);
-    }
     return {};
   }
 
@@ -1067,12 +1214,15 @@ export function evaluateStopContract(payload, options = {}) {
   // do not have an `@<role>` Swarm worker dispatch as their first input.
   const roleLookupId = payload?.conversationId ? convId : transcriptPath;
   const workerRole = detectSwarmWorkerRole(roleLookupId, transcriptPath);
-  if (!workerRole) {
-    tryCertifyTopLevelCoordinatorYield(antigravityCwd, payload, slug);
+
+  let rawTranscript = '';
+  try {
+    const tLst = fs.lstatSync(transcriptPath);
+    if (tLst.isSymbolicLink() || !tLst.isFile()) return {};
+    rawTranscript = fs.readFileSync(transcriptPath, 'utf8');
+  } catch {
     return {};
   }
-
-  const rawTranscript = fs.readFileSync(transcriptPath, 'utf8');
   const rawLines = rawTranscript.trim().split('\n').filter(Boolean);
   const steps = [];
   for (const line of rawLines) {
@@ -1095,6 +1245,9 @@ export function evaluateStopContract(payload, options = {}) {
 
   // Foreign Swarm Guard: never intercept workers explicitly belonging to another Swarm plugin
   const firstInputStep = steps.find((s) => typeof s?.content === 'string' && s.content.trim());
+  const hasWorkerSwarmBriefTag = Boolean(
+    firstInputStep && /\[swarm:[a-z0-9-]+\]/i.test(String(firstInputStep.content))
+  );
   if (firstInputStep) {
     const swarmTagMatch = /\[swarm:([a-z0-9-]+)\]/i.exec(firstInputStep.content);
     if (swarmTagMatch && swarmTagMatch[1].toLowerCase() !== slug.toLowerCase()) {
@@ -1160,8 +1313,25 @@ export function evaluateStopContract(payload, options = {}) {
     }
   }
 
+  if (!workerRole) {
+    // Only certify top-level user/coordinator transcript — never unrecognized subagents with `[swarm:...]` briefs
+    // or subagents that loaded a worker role skill without explicit coordinator markers!
+    if (!hasWorkerSwarmBriefTag && (isCoordinator || loadedSkillHistory.length === 0)) {
+      tryCertifyTopLevelCoordinatorYield(antigravityCwd, payload, slug, {
+        isAntigravity: true,
+        verifiedAntigravityCoordinator: true,
+        stateless: Boolean(options.stateless),
+      });
+    }
+    return {};
+  }
+
   if (isCoordinator) {
-    tryCertifyTopLevelCoordinatorYield(antigravityCwd, payload, slug);
+    tryCertifyTopLevelCoordinatorYield(antigravityCwd, payload, slug, {
+      isAntigravity: true,
+      verifiedAntigravityCoordinator: true,
+      stateless: Boolean(options.stateless),
+    });
     return {};
   }
 

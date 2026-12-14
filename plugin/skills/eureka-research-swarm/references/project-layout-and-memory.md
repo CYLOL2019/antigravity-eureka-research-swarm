@@ -82,7 +82,7 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" decision status --cwd <dir> [
 node "<plugin-root>/hooks/research-ledger-cli.mjs" decision request --cwd <dir> \
   --kind <TACTICAL_PIVOT|TOPIC_SWITCH|STRATEGIC_REFRAME|NOVELTY_COLLISION|PROTOCOL_CHANGE|BASELINE_SUBSTITUTION|UNPLANNED_ROLE_FORGE|BUDGET_ESCALATION|STRIKE_ESCALATION|CUSTOM_DEVIATION> \
   [--topic "T1"] [--round <r>] --original-plan "<原定计划>" --finding "<实测发生了什么>" [--evidence-refs "<work/...>"] \
-  [--options '<json-or-pipe-list>'] [--recommended <A|B|C>] [--require-turn-yield <true|false>] [--json]
+  [--options '<json-or-pipe-list>'] [--recommended <A|B|C>] [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" decision approve --cwd <dir> [--id <DEC-xxx>] \
   --choice "<A|B|C|custom>" [--note "<用户决定>"] [--switch-mode <interactive|autonomous>] [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" decision policy --cwd <dir> --mode <interactive|autonomous> [--note "<reason>"] [--json]
