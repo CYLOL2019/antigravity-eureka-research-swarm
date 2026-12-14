@@ -1,6 +1,6 @@
-# Eureka Research Swarm `v2.0.0` Universal Cross-Host & Zero-Trust Architecture
+# Eureka Research Swarm `v2.1.0` Universal Cross-Host & Dual-Mode Decision-Gate Architecture
 
-本文档定义 **`antigravity-eureka-research-swarm` v2.0.0** 横跨 **9 大 CLI 与 AI 编辑器**（Google Antigravity、Claude Code、OpenAI Codex CLI、Google Gemini CLI、Cursor、VS Code Copilot、Windsurf、OpenCode、Roo Code / Cline）的五层系统架构、单一事实源薄壳安装拓扑、三环纵深零信任安全防线、Phase 0 开题把关与主控四问自省引擎、以及纯 Node.js（`>=20`）零依赖控制面契约（历史规范见 [`docs/specs/`](./docs/specs/)）。
+本文档定义 **`antigravity-eureka-research-swarm` v2.1.0** 横跨 **9 大 CLI 与 AI 编辑器**（Google Antigravity、Claude Code CLI、OpenAI Codex CLI、Google Gemini CLI、Cursor、VS Code Copilot、Windsurf、OpenCode、Roo Code / Cline）的五层系统架构、**双模交互档位（`interactive` / `autonomous`）与 7 类计划外变更硬件决策门（`lib-decision-gate.mjs`）**、针对 Codex CLI 与 Claude Code CLI 的防自批与零卡顿 Reactor 冻结/续跑机制、三环纵深零信任防线，以及纯 Node.js（`>=20`）零依赖控制面契约（历史规范见 [`docs/specs/`](./docs/specs/)）。
 
 ---
 
@@ -9,67 +9,74 @@
 ```text
 +---------------------------------------------------------------------------------------------+
 | Layer 4: Dynamic Role Extension Plane (role-foundry + forge-agent-cli.mjs)                  |
-|   - Lexical Reuse-Before-Forge gate; mints 65~85 line custom-skills/ext-<slug>/             |
-|   - Atomically merges 4-quadrant ownership.json + Screenshot & @res-reviewer loop           |
+|   - Lexical Reuse-Before-Forge gate + interactive UNPLANNED_ROLE_FORGE decision gate        |
+|   - Atomically mints 65~85L custom-skills/ext-<slug>/ + 4-quadrant ownership.json           |
 +---------------------------------------------------------------------------------------------+
-| Layer 3: Objective Self-Reflective Brain & Single-Source 14-Role SOP (plugin/skills/)       |
-|   - 10-line Cross-Host Primitives Bridge in orchestrator SKILL.md (zero role skill bloat)   |
+| Layer 3: Dual-Mode Self-Reflective Brain & Single-Source 14-Role SOP (plugin/skills/)       |
+|   - Cross-Host Primitives & Native Decision UX (ask_question / AskUserQuestion / Codex CLI) |
 |   - Phase 0 Light-Cavalry Brief (PORTFOLIO.md <=80L) + Whistleblowing x 4-Question Audit    |
-|   - P1 1-Wave Dedup -> P2 Multi-GPU Sharded Run -> P3 Unfair-Gain Check & Clean Prune       |
+|   - Dual-Mode Governance: interactive (<=35L DECISION_BRIEF.md pause) vs autonomous         |
 +---------------------------------------------------------------------------------------------+
-| Layer 2: Evolutionary Ledger, Kickoff, Audit & Steward CLI Plane (Zero npm deps)            |
-|   - research-ledger-cli.mjs (+ lib-evolution-core.mjs): project-init, kickoff approve,      |
+| Layer 2: Decision Gate, Evolutionary Ledger, Kickoff & Steward CLI Plane (Zero npm deps)    |
+|   - lib-decision-gate.mjs: 7 unplanned-change triggers, one-time approvedDecisionTokens,    |
+|     append-only memory/decisions.jsonl, <=35L plain-language work/plan/DECISION_BRIEF.md    |
+|   - research-ledger-cli.mjs (+ lib-evolution-core.mjs): project-init, kickoff, decision,    |
 |     propose/freeze-matrix/challenge/audit-challenge, dual-pool memory, R04+ BigInt replay   |
 |   - resource-steward-cli.mjs: probe, recommend-branches (k=auto 1..3), allocate, auto-GC,   |
 |     run-managed, prune-round & cleanup-sweep (canonical root via worktree-link.json)        |
 +---------------------------------------------------------------------------------------------+
-| Layer 1: Three-Ring Zero-Trust Defense Engine                                               |
+| Layer 1: Three-Ring Zero-Trust & Turn-Yield Anti-Self-Approval Engine                       |
 |   - Ring 1: lib-hook-adapter.mjs -> pre-tool-write.mjs & stop-gate.mjs (8 host dialects,    |
-|     Codex apply_patch parser, Gemini 15000ms pure JSON, EUREKA_SWARM_ROLE O(1) identity)    |
-|   - Ring 2: lib-worktree-guard.mjs external TCB pre/post-turn snapshot & <10ms rollback     |
+|     USER_DECISION_REQUIRED write lock, Stop turn-yield awaitingTurnYield=false stamp)       |
+|   - Ring 2: lib-worktree-guard.mjs external TCB snapshot & <10ms rollback (protects         |
+|     project.json pendingUserDecision/interactionMode & memory/decisions.jsonl from Bash)    |
 |   - Ring 3: Transactional snapshot & Stop-contract gate on post_message & worktree merge    |
 +---------------------------------------------------------------------------------------------+
 | Layer 0: Dual Runtime Substrate & 9-Host Thin Shells (host-adapters.mjs + install.mjs)      |
 |   - Antigravity 2.0: 100% native /swarm + share worktrees (zero portable MCP mounted)       |
-|   - CLI & IDE Hosts: swarm-mcp-server.mjs (eureka-research-swarm-board stdio MCP + CLI)     |
-|     Smart Mode A (0MB idle --resume CLI workers + cross-CLI mix + git worktree) & Mode B    |
+|   - CLI & IDE Hosts: swarm-mcp-server.mjs (0ms swarm_wait userDecisionRequired interrupt,   |
+|     0-token Reactor freeze while locked, automatic codex exec resume / claude -p --resume)  |
 +---------------------------------------------------------------------------------------------+
 ```
 
 ---
 
-## 2. Single Source of Truth, Thin Host Shells & Portable `/swarm` Runtime
+## 2. Single Source of Truth, Multi-CLI Decision Reactor & Three-Ring Anti-Self-Approval
 
 ### 2.1 单一事实源与本机薄壳部署拓扑（`scripts/host-adapters.mjs` & `install.mjs`）
 1. **零仓库膨胀与 `../../hooks/` 同级不变式**：Git 仓库仅保留 `plugin/` 一套源码。`install.mjs` 先将 `plugin/` 原子同步至 `<home>/.eureka-research-swarm/runtime/`，再为各目标宿主生成极薄清单壳；所有宿主壳内均保持 `skills/` 与 `hooks/` **同级并列**（Windows 免管理员 NTFS `junction` / POSIX `dir` symlink，异常自动回退带版本标记原子拷贝），使任意宿主加载 `.../skills/<role>/SKILL.md` 时向上两级 `<plugin-root>/hooks/` `100%` 原样直达！
-2. **九大宿主方言与物理隔离铁律**：
-   - **Antigravity**：纯拷贝至 `~/.gemini/config/plugins/<slug>`（严禁挂载 `eureka-research-swarm-board` MCP，杜绝与内置 `/swarm` 冲突）；
-   - **Claude Code**：生成 `~/.eureka-research-swarm/hosts/claude/`（`.claude-plugin/{plugin,marketplace}.json`、`.mcp.json`、`hooks/hooks.json` [超时 `10s`]、`commands/swarm.md`、`agents/*.md`）并增量注册至 `~/.claude/settings.json`；
-   - **Codex CLI**：生成 `hosts/codex/` + 同步 `~/.codex/skills/`（13 个专职角色自动注入 `agents/openai.yaml` `allow_implicit_invocation: false`，仅总控为 `true`），无损增量合并 `~/.codex/config.toml` 与 `~/.codex/hooks.json`（含 `apply_patch|Edit|Write` 与 `commandWindows`）；
-   - **Gemini CLI**：独立生成 `~/.gemini/extensions/<slug>/`（`BeforeTool` + `AfterAgent` 超时严格写 `15000` 毫秒，**严禁触碰 `~/.gemini/settings.json`** 以免干扰 Antigravity）；
-   - **Cursor / VS Code / Windsurf / OpenCode / Roo & `.agents`**：精确适配异构配置——Cursor（`"version": 1, "failClosed": true`，审稿员 `readonly: true`）、**VS Code Copilot `.vscode/mcp.json` 顶层 `"servers"`**、**OpenCode `opencode.json` 顶层 `"mcp"`（`"type": "local"`, 数组 `"command"`, `"environment"`）+ `.opencode/plugins/eureka-guard.js`**、Windsurf `pre_write_code`、Roo `.roomodes` 正则写锁；所有增量修改均生成 `.eureka.bak` 并记入 `install-receipt.json`，由 `uninstall.mjs` 精确无损剥离。
+2. **九大宿主方言与原生交互对齐**：
+   - **Antigravity**：纯拷贝至 `~/.gemini/config/plugins/<slug>`（严禁挂载 `eureka-research-swarm-board` MCP）；挂锁时总控通过原生 `ask_question` 呈现 `A / B / C` 选项；
+   - **Claude Code CLI**：生成 `~/.eureka-research-swarm/hosts/claude/`（`.mcp.json`、`hooks/hooks.json` [超时 `10s`]、`commands/swarm.md`、`agents/*.md`）并增量注册至 `~/.claude/settings.json`；挂锁时总控优先调原生方向键选择器 `AskUserQuestion` 并结束回合触发 `Stop`；
+   - **OpenAI Codex CLI**：生成 `hosts/codex/` + 同步 `~/.codex/skills/`（13 个专职角色注入 `agents/openai.yaml` `allow_implicit_invocation: false`，仅总控为 `true`），增量合并 `~/.codex/config.toml` 与 `~/.codex/hooks.json`（`apply_patch|Edit|Write` + `Stop` + `SubagentStop`）；挂锁时总控调 `request_user_input` 或打印 `<=35` 行 `A / B / C` 终端卡片并立即结束回合交还提示符；
+   - **Gemini CLI & 五大 IDE（Cursor / VS Code / Windsurf / OpenCode / Roo）**：Gemini 扩展独立装入 `~/.gemini/extensions/<slug>/`（超时严格 `15000ms`，零改动 `~/.gemini/settings.json`）；VS Code 顶层 `"servers"`、OpenCode 顶层 `"mcp"` + `eureka-guard.js`、Cursor `failClosed: true`、Windsurf `pre_write_code`、Roo `.roomodes` 均支持无痕卸载。
 
-### 2.2 可移植看板 MCP、跨 CLI 混编与三环同源零信任防线
-1. **双栖看板与智能双模（`swarm-mcp-server.mjs`）**：自适应解析 `Content-Length` 与 NDJSON JSON-RPC 2.0 帧，100% 同名复刻 `swarm` / `post_message` / `read_board` / `swarm_wait` 及等价 CLI。Mode A 下通过 `EUREKA_HOST_CLI` 或显式 `runner: "claude|codex|gemini"` 支持同款或跨家 CLI 混编，空闲 Worker 退出进程占 `0MB` 内存，被 `@mention` 时由轻量 Reactor 包裹快照拉起 `--resume` 短进程；`workspace: "share"` 创建真实 `git worktree` 并写入无软链 `worktree-link.json`，使子工作树内的 `research-ledger-cli.mjs` 与 `resource-steward-cli.mjs` 自动路由回主工作区共享账本与 GPU 租约；无 CLI 的纯编辑器自动切 Mode B 内置 Subagent。
-2. **三环同源零信任防线（共用 `checkSwarmOwnership` & `evaluateStopContract`）**：
-   - **Ring 1（实时钩子）**：`lib-hook-adapter.mjs` 按 `--host` 与 stdin 指纹归一化八端协议，优先以 `EUREKA_SWARM_ROLE` / 原生 `agent_type` $O(1)$ 锁定身份，并硬禁任何写工具直改 `.eureka-research-swarm/board/**` 与 `worktree-link.json`；
-   - **Ring 2（域外 TCB 快照回滚）**：`lib-worktree-guard.mjs` 将回合前哈希与高危备份存于工作区外 `<stateRoot()>/guards/`（沙箱内进程不可写），对 `raw/**` 校验前缀 SHA-256 只追加不覆写，回合结束 `<10ms` 内字节级回滚任何 `Bash / python -c` 旁路越界改动；
-   - **Ring 3（看板与合入事务门禁）**：在 `post_message` 与 `swarm{action: "merge"}` 强制校验快照与交付状态码，封死无钩子宿主盲区。
+### 2.2 可移植看板 MCP 零延迟决策中断、Reactor 冻结续跑与三环防自批状态机
+1. **便携看板 `0ms` 决策中断与 Reactor 零空耗冻结（`swarm-mcp-server.mjs`）**：
+   - 一旦任何后台 `codex` / `claude` / `gemini` Worker 触发计划外偏离置上 `pendingUserDecision`（或被 `decision approve` 解锁），底层立即触碰 `board/wakeup.seq`：主控阻塞中的 `swarm_wait` **`0ms` 瞬时返回** `{ woke: true, userDecisionRequired: true, interactionMode, pendingUserDecision, decisionBrief }`，彻底消除 CLI 终端 `55s` 轮询卡顿；
+   - 挂锁期间，`drainReactorPendingTurns` 与 `executeSingleWorkerTurnIfPending` 自动冻结所有执行类 CLI 子进程（`res-specialist*`、`fw-developer*`、`fw-integrator`、`res-scheduler`、`res-evolver`、`res-synthesizer`、`ext-*`）并拒绝 `add` 新执行 Worker，确保后台 **`0` 进程空转、`0` Token 浪费**；
+   - 当用户拍板、主控运行 `decision approve` 解锁的瞬间，自动唤醒后台 Reactor 守护进程，通过已持久化的会话 ID（`codex exec resume -- <thread_id>` / `claude -p --resume <session_id>`）携带完整上下文无缝接着干！
+2. **三环同源零信任 + 防同回合自批闸门（Turn-Yield Anti-Self-Approval）**：
+   - **子代理越权硬拒**：凡处于无头 CLI Worker（`EUREKA_SWARM_WORKER_MODE=cli`）或任何非总控角色（`EUREKA_SWARM_ROLE` 为 `res-*`/`fw-*`/`role-foundry`/`ext-*`），调用 `decision approve`、`decision policy`、`kickoff approve` 均被硬拒（`FORBIDDEN_WORKER_GOVERNANCE_APPROVAL`）；
+   - **主控同回合防自批锁**：活跃看板会话创建 `pendingUserDecision` 时默认置 `awaitingTurnYield: true`；若 Codex（GPT）或 Claude 主控未向用户展示卡片并结束回合，而是同回合直接调 `Bash` 跑 `decision approve`，立即硬拒 **`SELF_APPROVAL_SAME_TURN_BLOCKED`**；唯当主控真正结束回合交还输入框、宿主触发 `stop-gate.mjs`（`Stop` 而非 `SubagentStop`）原子翻转 `awaitingTurnYield = false`（记录 `presentedAt`）后，下一回合凭用户真实回复才允许 `decision approve` 解锁！
+   - **三环写锁与 TCB 字节级回滚**：挂锁期间八端 `pre-tool-write.mjs` 硬拦代码/实验/基线/框架/交付区写入（`USER_DECISION_REQUIRED`）并永久禁直写 `memory/decisions.jsonl`；若子进程用 `Bash` 脚本偷抹 `project.json` 中的 `pendingUserDecision` 或篡改 `decisions.jsonl`，回合结束瞬间由域外 `lib-worktree-guard.mjs` `<10ms` 字节级还原。
 
 ---
 
-## 3. Epistemic Research Engine & Role Contracts（科研引擎与角色门禁）
+## 3. Epistemic Research Engine, Dual-Mode Decision Gate & Role Contracts
 
-### 3.1 开题把关 × 一线吹哨 × 四问自省 × 多分支净室演化
-1. **Phase 0 开题硬门禁（`kickoff`）**：`project-init --require-kickoff` 在 `kickoff approve`（强验 `work/PORTFOLIO.md <=80` 行、零软链、零机器黑话）前硬锁代码/实验写入与重算力分配（`KICKOFF_APPROVAL_REQUIRED`），同时保持 `livingHypothesisOnly: true, tacticsLocked: false`。
-2. **一线吹哨与主控四问自省（`challenge` & `audit-challenge`）**：一线凭真实 `work/` 证据与 `--sanity-checked true` 上报异常；主控核查 Q1 实现干净度（驳回粗糙试错 `REJECT_SLOPPY_TRY`）、Q2 公平性对等（硬拒失衡假涨分 `UNFAIR_GAIN_REJECTED`）、Q3 沉没成本与 Q4 分级裁决（`APPROVE_TACTICAL_PIVOT` ｜ 凭 `--reviewer-ref` 独立报告批 `EARLY_STOP_SWITCH_TOPIC` 解锁 `<10` 轮 `VERIFIED_DEAD_END` 早停 ｜ `ESCALATE_STRATEGIC_REFRAME`）。
-3. **自适应 `k=auto(1..3)` 与轮末双清（`prune-round`）**：`P1` 最多 `1` 波去重（`evidence/correction` `0` 波），硬拦逐样本事后包络拼盘（`POST_HOC_ENVELOPE_FORBIDDEN`）；`R04+` 基于有界 `BigInt` 有理数运行零未来偷看 `memory replay`；每轮封板前 `prune-round` 物理删净淘汰分支 `methods/rXX/b*/` 并清空 `experiments/<T>/rXX/artifacts/**` 全部大权重/缓存。
+### 3.1 双模计划外变更硬件决策门 × 独立四问自省 × 轮末净室双清
+1. **统一双治理入口（`assertUserGovernanceClear`）**：所有推进型命令优先校验 Phase 0 `KICKOFF_APPROVAL_REQUIRED`，其次校验 Phase 1~3 `USER_DECISION_REQUIRED`（exit `2`）。Swarm 默认以 `--require-kickoff --interaction-mode interactive` 启动，支持 `decision policy --mode <interactive|autonomous>` 实时双向切换。
+2. **7 大计划外偏离触发器与一次性令牌（`approvedDecisionTokens`）**：
+   - `interactive` 默认档下，① `APPROVE_TACTICAL_PIVOT`（`TACTICAL_PIVOT`）、② `EARLY_STOP_SWITCH_TOPIC` 与 `conclude-topic -> PIVOTED_*`（`TOPIC_SWITCH`，早停获批即签发 `conclude-topic` 令牌免二次打扰，选 `C` 则停在 `nextActiveTopic: null` 转负结果 `paper-kit/`）、③ `ESCALATE_STRATEGIC_REFRAME`（`STRATEGIC_REFRAME`）、④ `check-novelty` 非 `CLEAR`（`NOVELTY_COLLISION`）、⑤ `freeze-matrix --mode correction`（`PROTOCOL_CHANGE`）与 `lock-baselines --substituted true`（`BASELINE_SUBSTITUTION`）、⑥ `forge-agent-cli.mjs forge`（`UNPLANNED_ROLE_FORGE`）、⑦ `budget consume >80%`（`BUDGET_ESCALATION`）与 `debugDepth === 3`（`STRIKE_ESCALATION`）自动挂锁并生成 `<=35` 行 4 段大白话 `work/plan/DECISION_BRIEF.md`；
+   - `autonomous` 低交互档下，过完独立四问核查（Q1 拦粗糙试错 `REJECT_SLOPPY_TRY`、Q2 拦失衡假涨分 `UNFAIR_GAIN_REJECTED`、Q3 反沉没成本、Q4 分级裁决）后常规改道/切题/查重/纠偏自动记入 `decisions.jsonl`（`AUTO_APPROVED`）推进，**但 `STRATEGIC_REFRAME`（大前提/数据集硬伤）在双档下均强制挂锁停等用户**！
+3. **自适应 `k=auto(1..3)` 与轮末双清（`prune-round`）**：硬拦事后包络拼盘（`POST_HOC_ENVELOPE_FORBIDDEN`）；`R04+` 运行有界 `BigInt` 零未来偷看 `memory replay`；每轮封板前物理删净淘汰分支 `methods/rXX/b*/` 并清空 `experiments/<T>/rXX/artifacts/**`。
 
 ### 3.2 `13 + 1` 角色 `Stop` 门禁与防幻觉校验矩阵
 
 | 技能标识 | Roster 角色名 | 必填状态码正则 | 磁盘防幻觉、净室与纯净度校验 |
 | :--- | :--- | :--- | :--- |
-| `lead` / `librarian` | `res-lead` / `res-librarian` | `(?:LEAD\|PLAN)_STATUS: (KICKOFF_READY\|READY\|CONCLUDE\|NEEDS_INPUT)` ｜ `LIT_STATUS: (READY\|BLOCKED)` | `KICKOFF_READY` 验 `PORTFOLIO.md` + `doc check`；`READY` 验 `ownership.json` + `plan/` ｜ `literature/` 非空 |
+| `lead` / `librarian` | `res-lead` / `res-librarian` | `(?:LEAD\|PLAN)_STATUS: (KICKOFF_READY\|AWAITING_USER_DECISION\|READY\|CONCLUDE\|NEEDS_INPUT)` ｜ `LIT_STATUS: (READY\|BLOCKED)` | `KICKOFF_READY` 验 `PORTFOLIO.md`；`AWAITING_USER_DECISION` 强验 `DECISION_BRIEF.md <=35L` + `doc check`；`READY` 验 `ownership.json` + `plan/` ｜ `literature/` 非空 |
 | `methodologist` | `res-methodologist` | `METHOD_STATUS: (READY\|BLOCKED)` | `work/plan/` 协议或 `rXX-matrix.json` 非空 |
 | `specialist` | `res-specialist` (`-1..k`) | `(?:EXPERIMENT\|DELIVERABLE)_STATUS: (READY_FOR_REVIEW\|READY_FOR_AUDIT\|REVISED\|BLOCKED)` | `work/experiments/`（或 `Lite` 下 `deliverables/`）非空、紧凑文本合规、`doc check` |
 | `synthesizer` | `res-synthesizer` | `(?:SYNTHESIS\|DELIVERABLE)_STATUS: (READY_FOR_REVIEW\|READY_FOR_AUDIT\|REVISED\|BLOCKED)` | `paper-kit/` 四大件齐备非空、零黑话、禁独立 Intro/Related Work、含三要素 |
@@ -84,5 +91,5 @@
 ## 4. Zero-Dependency CLI & Installer Tooling Reference（控制面与安装工具总览）
 
 1. **全平台安装与薄壳引擎**：`install.mjs`（`--home / --workspace / --target / --dry-run / --skip-tests / --doctor / --json`）、`uninstall.mjs`（基于 `install-receipt.json` 与 `.eureka.bak` 无损剥离）、`scripts/host-adapters.mjs`、`scripts/validate-plugin.mjs`（13 个岗位 `SKILL.md` 严控 `64..84` 行，总控 `SKILL.md` `96..116` 行，`AGENTS.md < 1024` bytes）。
-2. **可移植看板与三环守卫**：`plugin/hooks/swarm-mcp-server.mjs`（`--mcp` 及 `title|status|models|add|model|kill|merge|post|read|wait|watch`）、`lib-hook-adapter.mjs`、`lib-worktree-guard.mjs`、`lib-swarm-scope.mjs`、`pre-tool-write.mjs`、`stop-gate.mjs`。
-3. **科研账本、资源管家与角色铸造**：`research-ledger-cli.mjs`（含 `lib-evolution-core.mjs`）、`resource-steward-cli.mjs`、`forge-agent-cli.mjs`、`plot_evolution.py`（`<=120` 行）。
+2. **可移植看板与三环守卫**：`plugin/hooks/swarm-mcp-server.mjs`（`--mcp` 及 `title|status|models|add|model|kill|merge|post|read|wait|watch`）、`lib-decision-gate.mjs`、`lib-hook-adapter.mjs`、`lib-worktree-guard.mjs`、`lib-swarm-scope.mjs`、`pre-tool-write.mjs`、`stop-gate.mjs`。
+3. **科研账本、决策门、资源管家与角色铸造**：`research-ledger-cli.mjs`（含 `decision <status|request|approve|policy>` 与 `lib-evolution-core.mjs`）、`resource-steward-cli.mjs`、`forge-agent-cli.mjs`、`plot_evolution.py`（`<=120` 行）。

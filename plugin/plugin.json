@@ -1,8 +1,8 @@
 {
   "name": "eureka-research-swarm",
   "displayName": "Eureka Research Swarm",
-  "version": "2.0.0",
-  "description": "Autonomous zero-trust multi-agent CS research swarm (v2.0.0) across Google Antigravity 2.0 native /swarm, Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code Copilot, Windsurf, OpenCode, and Roo Code—uniting Phase 0 kickoff gates, living-route whistleblowing, 4-question self-reflection, cross-CLI mixed squads, and clean-room paper-kit deliverables.",
+  "version": "2.1.0",
+  "description": "Autonomous zero-trust multi-agent CS research swarm (v2.1.0) across Google Antigravity 2.0 native /swarm, Claude Code, OpenAI Codex CLI, Gemini CLI, Cursor, VS Code Copilot, Windsurf, OpenCode, and Roo Code—uniting dual-mode (interactive/autonomous) unplanned-change hardware decision gates, Phase 0 kickoff gates, 4-question self-reflection, cross-CLI mixed squads, and clean-room paper-kit deliverables.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "cxbrucewayen",
@@ -14,8 +14,8 @@
     "url": "https://github.com/cxbrucewayen/antigravity-eureka-research-swarm"
   },
   "suggestedPrompts": [
-    "/swarm 启动 eureka-research-swarm（开题调研确认与活路线攻关）：围绕【研究方向或目标指标】先查顶会论文与开源 SOTA 并头脑风暴产出 <=80 行开题简报供确认，解锁后完成 R0 防捷径锁分与多分支自适应演化（支持实证吹哨与独立四问纠偏），每轮净室清理并交付 paper-kit 论文素材包。",
+    "/swarm 启动 eureka-research-swarm（默认高交互共创档）：围绕【研究方向或目标指标】先查顶会论文与开源 SOTA 产出 <=80 行开题简报供确认；解锁后完成 R0 防捷径锁分与多分支演化，凡遇计划外改道/切题/撞车均生成 <=35 行大白话 A/B/C 决策卡等你拍板，终局交付 paper-kit 论文素材包。",
     "/swarm 启动 eureka-research-swarm（起点 A 论文复核与边界探查）：核查【论文标题/arXiv ID/开源仓库】的核心主张、增强基线公平性与隐含前提，执行 15 分钟冒烟复现并实事求是探测收益反转边界或改进切口。",
-    "/swarm 启动 eureka-research-swarm（起点 C 假说验证与免确认直跑）：针对命题「【待证定理、系统优化设想、评测基准或综述主题】」启用免确认直跑，按五类主贡献匹配决定性证据，执行零信任实验/证明与独立科学评审。"
+    "/swarm 启动 eureka-research-swarm（低交互全自动挂机档）：针对命题「【待证定理、系统优化设想、评测基准或综述主题】」启用 autonomous 低交互档（可选免开题确认直跑），常规战术改道经独立四问核查后自动留痕推进，仅在大前提崩塌时暂停请示。"
   ]
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Pure Host Thin-Shell Manifest & Config Adapter Engine (v2.0.0).
+ * Pure Host Thin-Shell Manifest & Config Adapter Engine (v2.1.0).
  *
  * Generates zero-bloat host configuration shells from the single `plugin/` source of truth
  * for all 9 supported platforms + the universal `.agents/skills` open standard:
@@ -209,7 +209,7 @@ export function readPluginMetadata(pluginDir) {
     throw new Error(`Invalid plugin name "${slug}" in "${manifestPath}".`);
   }
   const displayName = String(manifest.displayName || slug).trim();
-  const version = String(manifest.version || '2.0.0').trim();
+  const version = String(manifest.version || '2.1.0').trim();
   const description = String(manifest.description || `${displayName} autonomous multi-agent swarm`).trim();
   const authorName = String(manifest.author?.name || slug).trim();
 
@@ -352,11 +352,11 @@ export function buildClaudeShellSpecs({ meta, claudeHostDir }) {
   };
   const commandSwarmMd = [
     '---',
-    `description: "Launch ${meta.displayName} autonomous zero-trust CS research workflow"`,
-    'argument-hint: "<research topic, arXiv ID, or hypothesis>"',
+    `description: "Launch ${meta.displayName} autonomous zero-trust CS research workflow (dual-mode interactive/autonomous)"`,
+    'argument-hint: "<research topic, arXiv ID, or hypothesis [--interaction-mode interactive|autonomous]>"',
     '---',
     '',
-    `Activate the \`${meta.slug}\` orchestrator skill and execute the 4-phase zero-trust research workflow (using MCP \`${meta.mcpServerName}\` or \`swarm-mcp-server.mjs\`) for:`,
+    `Activate the \`${meta.slug}\` orchestrator skill and execute the 4-phase zero-trust research workflow (using MCP \`${meta.mcpServerName}\` or \`swarm-mcp-server.mjs\`, defaulting to \`--require-kickoff --interaction-mode interactive\` unless \`autonomous\` is requested). When \`swarm_wait\` returns \`userDecisionRequired: true\`, present \`work/plan/DECISION_BRIEF.md\` via \`AskUserQuestion\` (or crisp \`A / B / C\` options) and end your turn immediately for user approval before running \`decision approve\`:`,
     '',
     '$ARGUMENTS',
     '',
@@ -392,7 +392,7 @@ export function buildClaudeShellSpecs({ meta, claudeHostDir }) {
 
 export function buildCodexOpenAiYaml(skill, meta) {
   const defaultPrompt = skill.isOrchestrator
-    ? `Use $${meta.slug} to orchestrate a zero-trust Computer Science research workflow.`
+    ? `Use $${meta.slug} to run a zero-trust CS research workflow (--interaction-mode interactive by default, or autonomous on request); on userDecisionRequired pause with work/plan/DECISION_BRIEF.md (request_user_input or A/B/C card) and yield the turn.`
     : `Internal worker role spec (${skill.rosterName}) for ${meta.slug}; invoked by swarm dispatch only.`;
   const safeName = skill.displayTitle.replace(/"/g, '\\"');
   const safeDesc = skill.shortDesc.slice(0, 140).replace(/"/g, '\\"');
@@ -634,10 +634,10 @@ export function buildGeminiExtensionSpecs({ meta, extDir }) {
     },
   };
   const commandToml = [
-    `description = "Launch ${meta.displayName} autonomous zero-trust CS research workflow"`,
+    `description = "Launch ${meta.displayName} autonomous zero-trust CS research workflow (dual-mode interactive/autonomous)"`,
     'prompt = """',
     `以 ${meta.displayName} (v${meta.version}) 总控身份启动科研任务：{{args}}`,
-    `请先读取已加载的 \`${meta.slug}\` 技能 \`SKILL.md\`，通过 \`${meta.mcpServerName}\` 看板工具按四阶段零信任规程推进。`,
+    `请先读取已加载的 \`${meta.slug}\` 技能 \`SKILL.md\`，通过 \`${meta.mcpServerName}\` 看板工具按四阶段零信任规程推进（默认 \`--require-kickoff --interaction-mode interactive\`，用户要求少打扰挂机时传 \`--interaction-mode autonomous\`；遇 \`userDecisionRequired: true\` 时展示 \`work/plan/DECISION_BRIEF.md\` A/B/C 选项并立即结束当前回合等待用户拍板）。`,
     '"""',
     '',
   ].join('\n');
@@ -675,7 +675,7 @@ export function buildGeminiExtensionSpecs({ meta, extDir }) {
     `# ${meta.displayName} Extension Routing Rule`,
     '',
     `- Activate \`${meta.slug}\` ONLY when the user invokes \`/${meta.slug}\` or explicitly requests autonomous Computer Science research.`,
-    `- Yield completely to unrelated tasks or other Swarm extensions; default to Phase 0 \`work/PORTFOLIO.md\` kickoff confirmation unless waived.`,
+    `- Yield completely to unrelated tasks or other Swarm extensions; default to Phase 0 \`work/PORTFOLIO.md\` kickoff confirmation and \`--interaction-mode interactive\` (\`work/plan/DECISION_BRIEF.md\` A/B/C user pause on unplanned deviations) unless waived or switched to \`autonomous\`.`,
     '',
   ].join('\n');
   const agents = {};
@@ -1075,7 +1075,7 @@ export function removePathForce(targetPath) {
   return true;
 }
 
-export function linkOrCopyDir(targetDir, linkPath, version = '2.0.0') {
+export function linkOrCopyDir(targetDir, linkPath, version = '2.1.0') {
   const absTarget = path.resolve(targetDir);
   const absLink = path.resolve(linkPath);
   fs.mkdirSync(path.dirname(absLink), { recursive: true });

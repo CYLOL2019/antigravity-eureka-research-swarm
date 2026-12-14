@@ -1,16 +1,16 @@
-# 跨宿主看板 MCP、CS 全领域 MCP Server 与零依赖控制面 CLI 指南（MCP & Tooling Guide · v2.0）
+# 跨宿主看板 MCP、多端原生决策交互、CS 全领域 MCP Server 与控制面 CLI 指南（MCP & Tooling Guide · v2.1）
 
 > **全局命名空间与宿主隔离硬约束**：
-> 1. **Antigravity 原生插件严禁挂载便携看板 MCP**：Google Antigravity 2.0 内置原生 `/swarm`（`swarm` / `post_message` / `read_board` / `swarm_wait`），因此 `plugin/mcp_config.json` **严禁注册 `eureka-research-swarm-board`** 以免同名工具冲突；所有非 Antigravity 宿主（Claude Code、Codex CLI、Gemini CLI、Cursor、VS Code Copilot `"servers"`、Windsurf、OpenCode `"mcp"`、Roo Code）均由 `node install.mjs` 自动注册 `eureka-research-swarm-board`（启动命令 `node "<hooksDir>/swarm-mcp-server.mjs" --mcp`）。
+> 1. **Antigravity 原生插件严禁挂载便携看板 MCP**：Google Antigravity 2.0 内置原生 `/swarm`（`swarm` / `post_message` / `read_board` / `swarm_wait`），因此 `plugin/mcp_config.json` **严禁注册 `eureka-research-swarm-board`** 以免同名工具冲突；所有非 Antigravity 宿主（Claude Code、OpenAI Codex CLI、Gemini CLI、Cursor、VS Code Copilot `"servers"`、Windsurf、OpenCode `"mcp"`、Roo Code）均由 `node install.mjs` 自动注册 `eureka-research-swarm-board`（启动命令 `node "<hooksDir>/swarm-mcp-server.mjs" --mcp`）。
 > 2. **全局域名前缀校验**：用户在复制 `plugin/mcp_config.example.json` 为 `plugin/mcp_config.json` 启用外部学术/工具链 MCP 时，**每一个 Server 键名必须保留 `eureka-research-swarm-` 前缀**（`npm run validate` 与 `forge-agent-cli.mjs` 强制校验）。
 
 ---
 
 ## 一、内置便携看板 MCP + 10 大标准 `eureka-research-swarm-*` 领域 MCP 服务清单
 
-| 标准 MCP 服务键名 | 启动方式与开源包 | 核心科研与协同能力（v2.0 关键应用场景） | 适用平台 / 方向 | 凭据要求 |
+| 标准 MCP 服务键名 | 启动方式与开源包 | 核心科研与协同能力（v2.1 关键应用场景） | 适用平台 / 方向 | 凭据要求 |
 | :--- | :--- | :--- | :--- | :--- |
-| `eureka-research-swarm-board` | `node "<hooksDir>/swarm-mcp-server.mjs" --mcp` | **内置零依赖跨平台 `/swarm` 看板与并发调度引擎**：同名暴露 `swarm` / `post_message` / `read_board` / `swarm_wait` + `git worktree` + 跨 CLI 混编（**仅挂载于非 Antigravity 宿主**） | Claude / Codex / Gemini / 全系列 IDE | 免密钥（纯本地） |
+| `eureka-research-swarm-board` | `node "<hooksDir>/swarm-mcp-server.mjs" --mcp` | **内置零依赖跨平台 `/swarm` 看板、决策门中断与并发调度引擎**：同名暴露 `swarm` / `post_message` / `read_board` / `swarm_wait`（挂锁时 **`0ms` 瞬时中断返回 `userDecisionRequired: true` 与 `DECISION_BRIEF.md`**，自动冻结后台 CLI 子进程零空耗，解锁后自动 `codex exec resume` / `claude -p --resume` 无损续跑） | Claude / Codex / Gemini / 全系列 IDE | 免密钥（纯本地） |
 | `eureka-research-swarm-arxiv` | `uvx arxiv-mcp-server --storage-path .eureka-research-swarm/papers` | 拉取预印本**作者原始 LaTeX `.tex` 源码**（`1+2+1` 解剖表格/附录超参与定理公式，零 PDF 解析错位） | CS 全领域 | 免密钥 |
 | `eureka-research-swarm-semantic-scholar` | `uvx semantic-scholar-mcp` | 2亿+ 文献元数据、**拉取开源 SOTA 正向施引图谱（Citing Papers）执行五通道去黑话查重第 5 通道过滤** | CS 全领域 | 可选 API Key |
 | `eureka-research-swarm-openalex` | `npx -y @cyanheads/openalex-mcp-server` | 开放学术知识图谱、正向施引交叉补全、跨领域同构机制检索与论文撤稿核验 | CS 全领域 | 免密钥 |
@@ -24,14 +24,14 @@
 
 ---
 
-## 二、`13 + 1` 角色 × MCP 与 v2.0 零依赖控制面 CLI 精确绑定矩阵
+## 二、`13 + 1` 角色 × MCP 与 v2.1 零依赖控制面 CLI 精确绑定矩阵
 
 > **上下文精简与 `<plugin-root>` 路径原则**：按岗位职责精确选用工具；调用本插件脚本时，`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录（切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量）。
 
 | 角色名称 | 推荐 `eureka-research-swarm-*` MCP | 本插件控制面 CLI（`<plugin-root>/hooks/`）与按需脚本 | 角色工具与清盘红线 |
 | :--- | :--- | :--- | :--- |
-| `coordinator` | 非 Antigravity 下挂 `board` | `research-ledger-cli.mjs project-init / kickoff / layout-check / memory / doc check`、`resource-steward-cli.mjs probe / cleanup-sweep`、`swarm-mcp-server.mjs` | 禁亲自跑长实验或代替评审签核 |
-| `res-lead` | `openalex`、`semantic-scholar` | `research-ledger-cli.mjs memory <add-topic\|query\|conclude-topic>`、`evolution audit-challenge`、`doc check` | 禁改源码、`raw/` 或最终交付物 |
+| `coordinator` | 非 Antigravity 下挂 `board` | `research-ledger-cli.mjs project-init / kickoff / decision <status\|request\|approve\|policy> / layout-check / memory / doc check`、`resource-steward-cli.mjs probe / cleanup-sweep`、`swarm-mcp-server.mjs` | 禁同回合自批 `decision approve`；禁亲自跑长实验或代审签核 |
+| `res-lead` | `openalex`、`semantic-scholar` | `research-ledger-cli.mjs memory <add-topic\|query\|conclude-topic>`、`evolution audit-challenge`、`decision <status\|request>`、`doc check` | 禁调 `decision approve`/`policy`；禁改源码、`raw/` 或交付物 |
 | `res-librarian` | `arxiv`、`semantic-scholar`、`openalex`、`dblp-crossref`、`zotero`、`github` | `research-ledger-cli.mjs memory check-novelty`（兼容 `novelty-check`）、内置联网检索工具 | 禁手搓闭源基线；引文必核真实 DOI/arXiv |
 | `res-methodologist` | `arxiv`、`github`、`smt-solver` | `research-ledger-cli.mjs memory query <brief\|blacklist\|checklist>`、`evolution freeze-matrix` | 禁碰 `splits/test`；`search` 轮仅 1 波去重即冻结 |
 | `res-specialist` | 按领域：`lean-lsp`、`smt-solver`、`semgrep`、`playwright`、`github` | `research-ledger-cli.mjs evolution <propose\|challenge> / smoke-gate / memory <lock-baselines\|query best> / layout-check / doc check`、`resource-steward-cli.mjs run-managed / release` | `P1` 禁抢跑编造预测分；禁删测试样本或覆写 `raw/` |
@@ -45,7 +45,20 @@
 
 ---
 
-## 三、外部 MCP 或本地环境受限时的三级优雅降级守则（零伪造输出）
+## 三、全平台计划外变更原生终端/界面交互协议（Antigravity + Codex CLI + Claude Code + Gemini CLI）
+
+当 `swarm_wait` 在 `0ms` 内返回 `userDecisionRequired: true`（附 `work/plan/DECISION_BRIEF.md` 全文，同时后台 Reactor 已冻结所有执行类 CLI 子进程且激活 `SELF_APPROVAL_SAME_TURN_BLOCKED` 防自批锁）时，Coordinator 按宿主执行原生交互并交还输入框：
+
+| 宿主环境 | 总控（Coordinator）原生交互呈交方式 | 话筒交接认证（Turn-Yield）与拍板解锁续跑 |
+| :--- | :--- | :--- |
+| **Google Antigravity** | 展示 `DECISION_BRIEF.md` 4 段摘要，调用原生 `ask_question` 选择器（或清爽 `A / B / C` 聊天选项）后**立即结束本回合** | 根级 `hooks.json` `Stop` 钩子核验放行；下回合按用户回复调 `decision approve` |
+| **Claude Code CLI (`claude`)** | 展示 4 段摘要，优先调用原生方向键菜单 **`AskUserQuestion`**（`A / B / C` 及自定义输入）后**立即结束本回合** | `hooks/hooks.json` `Stop` 钩子翻转 `awaitingTurnYield = false`；解锁后后台自动唤醒 `claude -p --resume <session_id>` |
+| **OpenAI Codex CLI (`codex` / GPT)** | 若当前会话可用 `request_user_input` 则弹出原生单选框；否则打印 `<=35` 行 `A / B / C` 终端卡片并**立即结束本回合交还提示符**（严禁同回合再调 `swarm_wait` 或自跑 `decision approve`！） | `~/.codex/hooks.json` `Stop` 钩子完成交接盖章；下一回合解锁后自动唤醒 `codex exec resume -- <thread_id>` 无损接着干 |
+| **Gemini CLI / Cursor / VS Code / Windsurf / OpenCode / Roo** | 输出同一张 `<=35` 行 `A / B / C` 决策卡并立即结束回合等待用户输入（`watch` 直播面板同步高亮 `[PAUSED · DEC-xxx]`） | `AfterAgent` / `stop` 钩子（或无钩子宿主下一回合交互）解锁后恢复执行 |
+
+---
+
+## 四、外部 MCP 或本地环境受限时的三级优雅降级守则（零伪造输出）
 
 1. **Level 1 — 等价无损替代（自主降级并记入说明）**：未挂载看板 MCP 时自动降级调 `node "<plugin-root>/hooks/swarm-mcp-server.mjs" <subcommand>`；未装外部 CLI 的纯编辑器自动切内置 Subagent 模式；未挂载学术 MCP 时用联网检索核验 `arxiv.org / dblp.org / openreview.net / github.com`；无 `matplotlib` 时 `plot_evolution.py` 零依赖直出 `.svg`；无 NVIDIA GPU 时 `allocate` 自动降级 `CPU_ONLY_APPROVED`。
 2. **Level 2 — 单机/单卡算力受限时的「保瓶颈等比缩尺」**：单 GPU 跑 `heavy-train` 时 `recommend-branches` 自动收为 `k=1` 避免串行拖慢 3 倍耗时，锁死核心物理比例同底座重跑全部开源 SOTA 公平对比，在「适用条件」透明声明规模边界。
