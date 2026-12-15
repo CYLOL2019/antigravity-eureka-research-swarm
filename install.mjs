@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.0.0).
+ * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.2.0).
  *
  * Usage:
  *   node install.mjs                                   # Auto-detects installed CLIs/IDEs and configures all
@@ -484,6 +484,7 @@ export function installEurekaSwarm({
   const hubRoot = path.join(resolvedHome, `.${meta.slug}`);
   const runtimeDir = path.join(hubRoot, 'runtime');
   const runtimeHooksDir = path.join(runtimeDir, 'hooks');
+  const wisdomDir = path.join(hubRoot, 'wisdom');
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
   const receipt = readExistingReceipt(receiptPath, meta);
   receipt.version = meta.version;
@@ -497,6 +498,30 @@ export function installEurekaSwarm({
     copyTreeSync(pluginDir, tmpRuntime);
     removePathForce(runtimeDir);
     fs.renameSync(tmpRuntime, runtimeDir);
+
+    // Non-destructively initialize persistent Two-Layer Scientist Wisdom Hub (<home>/.<slug>/wisdom).
+    // CRITICAL: NEVER pass wisdomDir to recordOwnedPath(receipt, ...), so wisdom/ survives upgrades & normal uninstalls!
+    let wisdomIsSymlink = false;
+    try {
+      wisdomIsSymlink = fs.lstatSync(wisdomDir).isSymbolicLink();
+    } catch {
+      wisdomIsSymlink = false;
+    }
+    if (wisdomIsSymlink) {
+      throw new Error(`Refusing symlinked wisdom directory: ${wisdomDir}`);
+    }
+    fs.mkdirSync(wisdomDir, { recursive: true });
+    if (fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-retro-curator.mjs'))) {
+      spawnSync(
+        process.execPath,
+        [path.join(runtimeDir, 'hooks', 'research-ledger-cli.mjs'), 'retro', 'init', '--home', resolvedHome, '--json'],
+        {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          env: { ...process.env, EUREKA_WISDOM_DIR: wisdomDir },
+        }
+      );
+    }
   }
 
   const deployedSummary = [];
@@ -1014,6 +1039,7 @@ export function installEurekaSwarm({
     homeDir: resolvedHome,
     workspaceDir: resolvedWorkspace || null,
     runtimeDir,
+    wisdomDir,
     receiptPath,
     installedTargets: selectedTargets,
     deployed: deployedSummary,
@@ -1066,6 +1092,39 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
         : `Missing core hooks/skills in ${runtimeDir}`,
     });
 
+    if (fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-retro-curator.mjs'))) {
+      const wisdomDir = path.join(hubRoot, 'wisdom');
+      let wisdomHubReady = false;
+      let wisdomDetail = `Missing or uninitialized wisdom hub at ${wisdomDir}`;
+      try {
+        const lst = fs.existsSync(wisdomDir) ? fs.lstatSync(wisdomDir) : null;
+        const indexPath = path.join(wisdomDir, 'index.json');
+        const methDir = path.join(wisdomDir, '01-methodology');
+        const kbDir = path.join(wisdomDir, '02-knowledge-base');
+        if (
+          lst &&
+          lst.isDirectory() &&
+          !lst.isSymbolicLink() &&
+          fs.existsSync(indexPath) &&
+          fs.existsSync(methDir) &&
+          fs.existsSync(kbDir)
+        ) {
+          const idx = sanitizePlainObject(JSON.parse(fs.readFileSync(indexPath, 'utf8')));
+          if (Array.isArray(idx.methodology) && Array.isArray(idx.cards)) {
+            wisdomHubReady = true;
+            wisdomDetail = `Two-Layer Wisdom Hub ready at ${wisdomDir} (${idx.methodology.length} methodology rules, ${idx.cards.length} KB cards)`;
+          }
+        }
+      } catch (err) {
+        wisdomDetail = `Corrupt wisdom hub at ${wisdomDir}: ${err instanceof Error ? err.message : String(err)}`;
+      }
+      checks.push({
+        check: 'wisdom-hub-ready',
+        ok: wisdomHubReady,
+        detail: wisdomDetail,
+      });
+    }
+
     const receipt = readExistingReceipt(receiptPath, meta);
     for (const m of receipt.mergedConfigs) {
       if (resolvedWorkspace && m.scope === 'workspace' && path.resolve(m.workspace || '') !== resolvedWorkspace) {
@@ -1117,7 +1176,7 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
 }
 
 function printHelp() {
-  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.0.0)
+  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.2.0)
 
 Usage:
   node install.mjs [options]
