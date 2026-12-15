@@ -22,6 +22,7 @@ import {
   atomicWriteJson,
   baseShardRole,
   checkSwarmOwnership,
+  isCuratorRole,
   isPlainObject,
   ownershipFilePath,
   pluginSlug,
@@ -36,6 +37,11 @@ import {
   readDecisionGovernanceSeal,
   writeDecisionGovernanceSeal,
 } from './lib-decision-gate.mjs';
+import {
+  readRetroGovernanceSeal,
+  resolveEffectiveRetroMode,
+  writeRetroGovernanceSeal,
+} from './lib-retro-curator.mjs';
 
 export { readWorktreeLink, resolveCanonicalProjectRoot };
 
@@ -117,6 +123,9 @@ function shouldSkipRelativePath(relPosix, slug) {
   if (relPosix === `${ctrlPrefix}/decision.lock` || relPosix.startsWith(`${ctrlPrefix}/decision.lock/`)) {
     return true;
   }
+  if (relPosix === `${ctrlPrefix}/retro.lock` || relPosix.startsWith(`${ctrlPrefix}/retro.lock/`)) {
+    return true;
+  }
   if (/^work\/experiments\/[^/]+\/[^/]+\/artifacts(?:\/|$)/i.test(relPosix)) {
     return true;
   }
@@ -124,7 +133,11 @@ function shouldSkipRelativePath(relPosix, slug) {
 }
 
 function isInlineBackedControlFile(relPosix, slug) {
-  return relPosix.startsWith(`.${slug}/`) || relPosix === 'work/plan/DECISION_BRIEF.md';
+  return (
+    relPosix.startsWith(`.${slug}/`) ||
+    relPosix === 'work/plan/DECISION_BRIEF.md' ||
+    relPosix === 'work/plan/RETRO_REPORT.md'
+  );
 }
 
 /**
@@ -232,13 +245,16 @@ export function scanGuardedWorkspaceTree(
       } catch {
         /* control dir absent */
       }
-      for (const relCheck of ['work', 'work/plan', 'work/plan/DECISION_BRIEF.md']) {
+      for (const relCheck of ['work', 'work/plan', 'work/plan/DECISION_BRIEF.md', 'work/plan/RETRO_REPORT.md']) {
         const absCheck = path.join(resolvedCwd, ...relCheck.split('/'));
         try {
           const st = fs.lstatSync(absCheck);
           if (st.isSymbolicLink()) {
             symlinks[relCheck] = true;
-          } else if (relCheck === 'work/plan/DECISION_BRIEF.md' && st.isFile()) {
+          } else if (
+            (relCheck === 'work/plan/DECISION_BRIEF.md' || relCheck === 'work/plan/RETRO_REPORT.md') &&
+            st.isFile()
+          ) {
             recordSingleFile(absCheck, relCheck, st);
           }
         } catch {
@@ -411,7 +427,16 @@ function restoreFileFromSnapshotEntry(resolvedCwd, relPosix, oldEntry) {
   }
 }
 
-function violatesMonotonicProjectInvariants(preProject, postRawBytes, filePath, slug, isWorkerRole, decisionSeal = null) {
+function violatesMonotonicProjectInvariants(
+  preProject,
+  postRawBytes,
+  filePath,
+  slug,
+  isWorkerRole,
+  decisionSeal = null,
+  retroSeal = null,
+  isCuratorWorker = false
+) {
   let parsed;
   try {
     parsed = JSON.parse(postRawBytes.toString('utf8'));
@@ -420,6 +445,29 @@ function violatesMonotonicProjectInvariants(preProject, postRawBytes, filePath, 
   }
   const schemaCheck = validateProjectManifestObject(parsed, filePath, slug);
   if (!schemaCheck.ok) return schemaCheck.reason;
+
+  // v2.2 Cryptographic TCB Retro Seal Guard: rolls back any Bash/jq/python or rogue worktree tampering with
+  // `retroMode`, `pendingRetroApproval`, or `pendingRetroApproval.awaitingTurnYield`.
+  if (isPlainObject(retroSeal)) {
+    const postRetroMode = resolveEffectiveRetroMode(parsed);
+    const sealRetroMode = retroSeal.retroMode || resolveEffectiveRetroMode(preProject || {});
+    if (postRetroMode !== sealRetroMode) {
+      return `[${slug}-lock] RETRO_GOVERNANCE_TAMPERED: Unauthorized modification of "retroMode" ("${sealRetroMode}" -> "${postRetroMode}") in "${filePath}" outside retro policy CLI.`;
+    }
+    const postRetroId = isPlainObject(parsed.pendingRetroApproval) ? parsed.pendingRetroApproval.retroId : null;
+    const sealRetroId = retroSeal.pendingRetroId || null;
+    if (postRetroId !== sealRetroId) {
+      return `[${slug}-lock] RETRO_APPROVAL_REQUIRED: Unauthorized tampering of "pendingRetroApproval" ("${sealRetroId}" -> "${postRetroId}") in "${filePath}" outside retro CLI.`;
+    }
+    if (isPlainObject(parsed.pendingRetroApproval) && isPlainObject(retroSeal.pendingRetroApproval)) {
+      if (
+        Boolean(parsed.pendingRetroApproval.awaitingTurnYield) !==
+        Boolean(retroSeal.pendingRetroApproval.awaitingTurnYield)
+      ) {
+        return `[${slug}-lock] SELF_APPROVAL_SAME_TURN_BLOCKED: Unauthorized tampering of "pendingRetroApproval.awaitingTurnYield" in "${filePath}".`;
+      }
+    }
+  }
 
   // v2.1 Cryptographic TCB Decision Seal Guard: rolls back any Bash/jq/python script tampering with
   // `interactionMode`, `pendingUserDecision`, `awaitingTurnYield`, or `approvedDecisionTokens`.
@@ -487,6 +535,27 @@ function violatesMonotonicProjectInvariants(preProject, postRawBytes, filePath, 
         return `[${slug}-lock] DECISION_TOKEN_TAMPERED: Worker cannot mark a consumed decision token unconsumed in "${filePath}".`;
       }
     }
+    const preRetroMode = resolveEffectiveRetroMode(preProject);
+    const postRetroMode = resolveEffectiveRetroMode(parsed);
+    if (postRetroMode !== preRetroMode) {
+      return `[${slug}-lock] FORBIDDEN_WORKER_GOVERNANCE_APPROVAL: Worker cannot switch retroMode in "${filePath}".`;
+    }
+    if (isPlainObject(preProject.pendingRetroApproval)) {
+      if (
+        !isPlainObject(parsed.pendingRetroApproval) ||
+        parsed.pendingRetroApproval.retroId !== preProject.pendingRetroApproval.retroId
+      ) {
+        return `[${slug}-lock] RETRO_APPROVAL_REQUIRED: Worker cannot clear or overwrite active pendingRetroApproval "${preProject.pendingRetroApproval.retroId}" in "${filePath}".`;
+      }
+      if (
+        preProject.pendingRetroApproval.awaitingTurnYield === true &&
+        parsed.pendingRetroApproval.awaitingTurnYield !== true
+      ) {
+        return `[${slug}-lock] SELF_APPROVAL_SAME_TURN_BLOCKED: Worker cannot flip pendingRetroApproval.awaitingTurnYield to false in "${filePath}".`;
+      }
+    } else if (isPlainObject(parsed.pendingRetroApproval) && !isCuratorWorker) {
+      return `[${slug}-lock] FORBIDDEN_WORKER_RETRO_PROPOSAL: Non-curator worker cannot set pendingRetroApproval in "${filePath}".`;
+    }
   } else if (!decisionSeal) {
     const preMode = preProject.interactionMode || 'autonomous';
     const postMode = parsed.interactionMode || 'autonomous';
@@ -514,6 +583,27 @@ function violatesMonotonicProjectInvariants(preProject, postRawBytes, filePath, 
     );
     if (postTokensJson !== preTokensJson) {
       return `[${slug}-lock] DECISION_TOKEN_TAMPERED: Direct script edit cannot forge or alter "approvedDecisionTokens" in "${filePath}".`;
+    }
+  }
+
+  if (!isWorkerRole && !retroSeal && preProject) {
+    const preRetroMode = resolveEffectiveRetroMode(preProject);
+    const postRetroMode = resolveEffectiveRetroMode(parsed);
+    if (postRetroMode !== preRetroMode) {
+      return `[${slug}-lock] RETRO_GOVERNANCE_TAMPERED: Direct script edit cannot switch "retroMode" ("${preRetroMode}" -> "${postRetroMode}") without "research-ledger-cli.mjs retro policy".`;
+    }
+    const preRetroId = isPlainObject(preProject.pendingRetroApproval) ? preProject.pendingRetroApproval.retroId : null;
+    const postRetroId = isPlainObject(parsed.pendingRetroApproval) ? parsed.pendingRetroApproval.retroId : null;
+    if (postRetroId !== preRetroId) {
+      return `[${slug}-lock] RETRO_APPROVAL_REQUIRED: Direct script edit cannot mutate "pendingRetroApproval" ("${preRetroId}" -> "${postRetroId}") without "research-ledger-cli.mjs retro".`;
+    }
+    if (isPlainObject(preProject.pendingRetroApproval) && isPlainObject(parsed.pendingRetroApproval)) {
+      if (
+        Boolean(parsed.pendingRetroApproval.awaitingTurnYield) !==
+        Boolean(preProject.pendingRetroApproval.awaitingTurnYield)
+      ) {
+        return `[${slug}-lock] SELF_APPROVAL_SAME_TURN_BLOCKED: Direct script edit cannot flip "pendingRetroApproval.awaitingTurnYield" in "${filePath}".`;
+      }
     }
   }
 
@@ -579,6 +669,35 @@ function findForbiddenWorkerDecisionAppend(absTarget, oldSize, slug, effectiveRo
     const st = String(rec.status || rec.event || '').trim().toUpperCase();
     if (st === 'APPROVED' || st === 'POLICY_SWITCH') {
       return `[${slug}-lock] FORBIDDEN_WORKER_GOVERNANCE_APPROVAL: Worker "${effectiveRole}" cannot append "${st}" governance records to memory/decisions.jsonl (rolled back).`;
+    }
+  }
+  return null;
+}
+
+function findForbiddenWorkerRetroHistoryAppend(absTarget, oldSize, slug, effectiveRole) {
+  let buf;
+  try {
+    buf = fs.readFileSync(absTarget);
+  } catch {
+    return `[${slug}-lock] RETRO_HISTORY_WRITE_FORBIDDEN: Unable to verify "${absTarget}" (rolled back).`;
+  }
+  const deltaText = buf.subarray(Math.max(0, Number(oldSize || 0))).toString('utf8').trim();
+  if (!deltaText) return null;
+  for (const line of deltaText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let rec;
+    try {
+      rec = JSON.parse(trimmed);
+    } catch {
+      return `[${slug}-lock] CORRUPT_RETRO_HISTORY_JSONL: Invalid JSON appended to memory/retro-history.jsonl (rolled back).`;
+    }
+    if (!isPlainObject(rec)) {
+      return `[${slug}-lock] CORRUPT_RETRO_HISTORY_JSONL: Non-object entry appended to memory/retro-history.jsonl (rolled back).`;
+    }
+    const st = String(rec.status || rec.event || '').trim().toUpperCase();
+    if (['APPROVED', 'SELECTIVE_APPLIED', 'AUTO_APPLIED', 'SKIPPED', 'POLICY_SWITCH'].includes(st)) {
+      return `[${slug}-lock] FORBIDDEN_WORKER_GOVERNANCE_APPROVAL: Worker "${effectiveRole}" cannot append "${st}" governance records to memory/retro-history.jsonl (rolled back).`;
     }
   }
   return null;
@@ -691,6 +810,7 @@ export function verifyAndRollbackPostTurn({
   const normRoleLower = String(effectiveRole || '').trim().replace(/^@+/, '').toLowerCase();
   const baseWorkerRole = baseShardRole(normRoleLower);
   const isWorkerRole = Boolean(normRoleLower && normRoleLower !== 'coordinator' && normRoleLower !== 'orchestrator');
+  const isCuratorWorker = isCuratorRole(normRoleLower, baseWorkerRole);
   let canonicalRoot = resolvedCwd;
   try {
     canonicalRoot = resolveCanonicalProjectRoot(resolvedCwd, slug);
@@ -698,6 +818,7 @@ export function verifyAndRollbackPostTurn({
     canonicalRoot = resolvedCwd;
   }
   const decisionSeal = readDecisionGovernanceSeal(canonicalRoot, slug);
+  const retroSeal = readRetroGovernanceSeal(canonicalRoot, slug);
 
   const oldFiles = isPlainObject(snap.files) ? snap.files : {};
   const oldSymlinks = isPlainObject(snap.symlinks) ? snap.symlinks : {};
@@ -792,6 +913,7 @@ export function verifyAndRollbackPostTurn({
       // blocks Bash tampering of governance/control state without colliding with legitimate CLI ledger updates.
       const preGovernanceLocked = Boolean(
         isPlainObject(snap.preTurnProject?.pendingUserDecision) ||
+          isPlainObject(snap.preTurnProject?.pendingRetroApproval) ||
           (snap.preTurnProject?.kickoffRequired === true && snap.preTurnProject?.kickoffApproved !== true)
       );
       if (relPosix === `.${slug}/worktree-link.json`) {
@@ -808,7 +930,38 @@ export function verifyAndRollbackPostTurn({
         if (!sealedBriefOk && baseWorkerRole !== 'res-lead' && baseWorkerRole !== 'res-methodologist') {
           denyReason = `[${slug}-lock] Unauthorized worker modification of "${relPosix}" on canonical mainRoot (rolled back).`;
         }
-      } else if (relPosix !== `.${slug}/project.json` && relPosix !== `.${slug}/memory/decisions.jsonl`) {
+      } else if (relPosix === 'work/plan/RETRO_REPORT.md') {
+        const sealedRetroReportOk =
+          changeType !== 'deleted' &&
+          retroSeal?.reportSha256 &&
+          computeFileSha256OrNull(absTarget) === retroSeal.reportSha256 &&
+          isCuratorWorker;
+        if (!sealedRetroReportOk) {
+          denyReason = `[${slug}-lock] Unauthorized worker modification of "${relPosix}" on canonical mainRoot (rolled back).`;
+        }
+      } else if (relPosix === `.${slug}/memory/retro-proposal.json`) {
+        const sealedProposalOk =
+          changeType !== 'deleted' &&
+          retroSeal?.proposalSha256 &&
+          computeFileSha256OrNull(absTarget) === retroSeal.proposalSha256 &&
+          isCuratorWorker;
+        if (!sealedProposalOk) {
+          denyReason = `[${slug}-lock] Unauthorized worker modification of "${relPosix}" on canonical mainRoot (rolled back).`;
+        }
+      } else if (relPosix === `.${slug}/memory/retro-harvest.json`) {
+        const sealedHarvestOk =
+          changeType !== 'deleted' &&
+          retroSeal?.harvestSha256 &&
+          computeFileSha256OrNull(absTarget) === retroSeal.harvestSha256 &&
+          isCuratorWorker;
+        if (!sealedHarvestOk) {
+          denyReason = `[${slug}-lock] Unauthorized worker modification of "${relPosix}" on canonical mainRoot (rolled back).`;
+        }
+      } else if (
+        relPosix !== `.${slug}/project.json` &&
+        relPosix !== `.${slug}/memory/decisions.jsonl` &&
+        relPosix !== `.${slug}/memory/retro-history.jsonl`
+      ) {
         if (relPosix.endsWith('.jsonl')) {
           if (changeType === 'deleted') {
             denyReason = `[${slug}-lock] Deleting append-only audit log "${relPosix}" is forbidden.`;
@@ -822,7 +975,7 @@ export function verifyAndRollbackPostTurn({
           }
         }
       } else if (relPosix === `.${slug}/project.json` && baseWorkerRole !== 'res-lead' && baseWorkerRole !== 'res-evolver') {
-        // Non-lead/evolver worktree workers may only change `project.json` via sealed CLI triggers/locks
+        // Non-lead/evolver worktree workers (including @res-curator) may only change `project.json` via sealed CLI triggers/locks
         denyReason = `[${slug}-lock] Worker "${effectiveRole}" cannot directly modify "${relPosix}" outside sealed governance CLIs.`;
       }
     } else {
@@ -903,6 +1056,31 @@ export function verifyAndRollbackPostTurn({
       }
     }
 
+    // Allow `memory/retro-history.jsonl` ONLY when cryptographically sealed by `lib-retro-curator.mjs` CLI AND append-only,
+    // AND workers are strictly forbidden from appending approval/policy records regardless of seal!
+    if (relPosix === `.${slug}/memory/retro-history.jsonl`) {
+      if (changeType === 'deleted') {
+        denyReason = `[${slug}-lock] RETRO_HISTORY_WRITE_FORBIDDEN: Deleting "${relPosix}" is forbidden.`;
+      } else {
+        const curSha = computeFileSha256OrNull(absTarget);
+        const matchesSeal = Boolean(retroSeal?.retroHistorySha256 && curSha === retroSeal.retroHistorySha256);
+        const preservesPrefix =
+          !oldEntry ||
+          !oldEntry.sha256 ||
+          (newEntry && newEntry.size >= oldEntry.size && readPrefixSha256(absTarget, oldEntry.size) === oldEntry.sha256);
+        const workerGovViolation = isWorkerRole
+          ? findForbiddenWorkerRetroHistoryAppend(absTarget, oldEntry ? oldEntry.size : 0, slug, effectiveRole)
+          : null;
+        if (workerGovViolation) {
+          denyReason = workerGovViolation;
+        } else if (matchesSeal && preservesPrefix) {
+          denyReason = null;
+        } else if (!denyReason) {
+          denyReason = `[${slug}-lock] RETRO_HISTORY_WRITE_FORBIDDEN: Unauthorized direct script modification of "${relPosix}" (rolled back).`;
+        }
+      }
+    }
+
     // Allow `work/plan/DECISION_BRIEF.md` when generated by a sealed CLI decision trigger from a non-lead worker
     if (
       denyReason &&
@@ -910,6 +1088,18 @@ export function verifyAndRollbackPostTurn({
       changeType !== 'deleted' &&
       decisionSeal?.briefSha256 &&
       computeFileSha256OrNull(absTarget) === decisionSeal.briefSha256
+    ) {
+      denyReason = null;
+    }
+
+    // Allow `work/plan/RETRO_REPORT.md` when generated by a sealed `retro propose` CLI call
+    if (
+      denyReason &&
+      relPosix === 'work/plan/RETRO_REPORT.md' &&
+      changeType !== 'deleted' &&
+      retroSeal?.reportSha256 &&
+      computeFileSha256OrNull(absTarget) === retroSeal.reportSha256 &&
+      (!isWorkerRole || isCuratorWorker)
     ) {
       denyReason = null;
     }
@@ -926,16 +1116,19 @@ export function verifyAndRollbackPostTurn({
           relPosix,
           slug,
           isWorkerRole,
-          decisionSeal
+          decisionSeal,
+          retroSeal,
+          isCuratorWorker
         );
         if (invViolation) {
           denyReason = invViolation;
-        } else if (
-          denyReason &&
-          decisionSeal?.projectSha256 &&
-          computeFileSha256OrNull(absTarget) === decisionSeal.projectSha256
-        ) {
-          denyReason = null;
+        } else if (denyReason) {
+          const curProjSha = computeFileSha256OrNull(absTarget);
+          const decMatch = Boolean(decisionSeal?.projectSha256 && curProjSha === decisionSeal.projectSha256);
+          const retroMatch = Boolean(retroSeal?.projectSha256 && curProjSha === retroSeal.projectSha256);
+          if (decMatch || retroMatch) {
+            denyReason = null;
+          }
         }
       }
     }
@@ -1061,11 +1254,16 @@ export function verifyAndRollbackPostTurn({
     if (
       rolledBackFiles.includes(`.${slug}/project.json`) ||
       rolledBackFiles.includes(`.${slug}/memory/decisions.jsonl`) ||
-      rolledBackFiles.includes('work/plan/DECISION_BRIEF.md')
+      rolledBackFiles.includes(`.${slug}/memory/retro-history.jsonl`) ||
+      rolledBackFiles.includes(`.${slug}/memory/retro-proposal.json`) ||
+      rolledBackFiles.includes(`.${slug}/memory/retro-harvest.json`) ||
+      rolledBackFiles.includes('work/plan/DECISION_BRIEF.md') ||
+      rolledBackFiles.includes('work/plan/RETRO_REPORT.md')
     ) {
       const restoredProj = readProjectConfig(canonicalRoot, slug);
       if (restoredProj.exists && !restoredProj.corrupt && restoredProj.project) {
         writeDecisionGovernanceSeal(canonicalRoot, restoredProj.project, slug);
+        writeRetroGovernanceSeal(canonicalRoot, restoredProj.project, slug);
       }
     }
     appendSecurityAuditEvent(canonicalRoot, slug, {

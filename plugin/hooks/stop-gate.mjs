@@ -31,6 +31,7 @@ import {
   FORBIDDEN_OBJECT_KEYS,
   baseShardRole,
   detectSwarmWorkerRole,
+  isCuratorRole,
   isDirectExecution,
   isPlainObject,
   isReproducerRole,
@@ -60,6 +61,13 @@ import {
   markDecisionTurnYielded,
   recordHostHookSessionStamp,
 } from './lib-decision-gate.mjs';
+import {
+  RETRO_EXTRA_JARGON_PATTERNS,
+  RETRO_REPORT_MAX_CODE_LINES,
+  RETRO_REPORT_MAX_LINES,
+  RETRO_REPORT_REL_PATH,
+  markRetroTurnYielded,
+} from './lib-retro-curator.mjs';
 import { checkHumanDocs } from './research-ledger-cli.mjs';
 
 export { BANNED_DOC_JARGON_PATTERNS };
@@ -664,6 +672,79 @@ export const ROLE_CONTRACTS = {
       `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, run forge-agent-cli.mjs and include "FOUNDRY_STATUS: FORGED" or "FOUNDRY_STATUS: REUSED_EXISTING".'}`,
   },
 
+  curator: {
+    check: (text, ctx) => {
+      const m = /CURATOR_STATUS:\s*(AWAITING_RETRO_APPROVAL|PROPOSED|APPLIED|AUTO_APPLIED|SKIPPED|READY|BLOCKED|NEEDS_INPUT)/i.exec(
+        text
+      );
+      if (!m) {
+        return {
+          ok: false,
+          detail:
+            'missing "CURATOR_STATUS: AWAITING_RETRO_APPROVAL|PROPOSED|APPLIED|AUTO_APPLIED|SKIPPED|READY|BLOCKED"',
+        };
+      }
+      const status = m[1].toUpperCase();
+      if (status === 'BLOCKED' || status === 'NEEDS_INPUT') return { ok: true };
+      if (ctx.hasExplicitCwd) {
+        const ctrlRoot = safeControlRoot(ctx.cwd, ctx.slug);
+        const localReport = path.join(ctx.cwd, 'work', 'plan', 'RETRO_REPORT.md');
+        const mainReport = path.join(ctrlRoot, 'work', 'plan', 'RETRO_REPORT.md');
+        const hasLocalReport = hasNonEmptyFile(localReport) && fs.readFileSync(localReport, 'utf8').trim().length > 0;
+        const hasMainReport = hasNonEmptyFile(mainReport) && fs.readFileSync(mainReport, 'utf8').trim().length > 0;
+        const hasHistory = hasNonEmptyFile(path.join(ctrlRoot, `.${ctx.slug}`, 'memory', 'retro-history.jsonl'));
+
+        if (status === 'AWAITING_RETRO_APPROVAL' || status === 'PROPOSED') {
+          if (!hasLocalReport && !hasMainReport) {
+            return {
+              ok: false,
+              detail: `claimed CURATOR_STATUS: ${status}, but non-empty "work/plan/RETRO_REPORT.md" was not found on disk — run "research-ledger-cli.mjs retro propose" first`,
+            };
+          }
+        } else if (!hasLocalReport && !hasMainReport && !hasHistory) {
+          return {
+            ok: false,
+            detail: `claimed CURATOR_STATUS: ${status}, but neither non-empty "work/plan/RETRO_REPORT.md" nor ".${ctx.slug}/memory/retro-history.jsonl" exists on disk`,
+          };
+        }
+
+        const reportTargets = [];
+        if (hasLocalReport) reportTargets.push(localReport);
+        if (hasMainReport && mainReport !== localReport) reportTargets.push(mainReport);
+        for (const targetReport of reportTargets) {
+          const violations = inspectSingleHumanMarkdown(
+            targetReport,
+            RETRO_REPORT_REL_PATH,
+            RETRO_REPORT_MAX_LINES,
+            RETRO_REPORT_MAX_CODE_LINES
+          );
+          if (violations.length > 0) {
+            const first = violations[0];
+            return {
+              ok: false,
+              detail: `retro report purity check failed (${first.rule}): ${first.detail}`,
+            };
+          }
+          const lines = fs.readFileSync(targetReport, 'utf8').replace(/\r\n/g, '\n').split('\n');
+          for (let i = 0; i < lines.length; i++) {
+            for (const re of RETRO_EXTRA_JARGON_PATTERNS) {
+              const jm = re.exec(lines[i]);
+              if (jm) {
+                return {
+                  ok: false,
+                  detail: `retro report purity check failed (MACHINE_JARGON_FORBIDDEN): "${RETRO_REPORT_REL_PATH}:${i + 1}" contains forbidden internal retro jargon "${jm[0]}".`,
+                };
+              }
+            }
+          }
+        }
+      }
+      return { ok: true };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, run "retro propose" to write plain-Chinese work/plan/RETRO_REPORT.md (<=55 lines) and include "CURATOR_STATUS: AWAITING_RETRO_APPROVAL|PROPOSED|APPLIED|BLOCKED".'}`,
+  },
+
   // --- 3 Legacy v0.2.0 Aliases (100% Backward Compatible) ---
   planner: {
     check: (text, ctx) => {
@@ -750,12 +831,30 @@ function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function resolveAgentTypeWithCurator(rawAgentType, slug) {
+  const baseRes = normalizeAgentTypeToRole(rawAgentType, slug);
+  if (baseRes.matchedPlugin || baseRes.isCoordinator) return baseRes;
+  if (typeof rawAgentType !== 'string' || !rawAgentType.trim()) return baseRes;
+  const tok = rawAgentType.trim().replace(/^@+/, '').toLowerCase();
+  const escaped = escapeRegExp(String(slug || 'eureka-research-swarm').toLowerCase());
+  const curatorRe = new RegExp(`^(?:(?:${escaped}|ers)[:\\s-]*)?(?:res-)?curator(-\\d+)?$`, 'i');
+  const m = curatorRe.exec(tok);
+  if (m) {
+    const hasPrefix = tok.startsWith(`${slug.toLowerCase()}`) || tok.startsWith('ers') || tok.startsWith('res-curator');
+    if (hasPrefix) {
+      return { role: `res-curator${m[1] || ''}`, isCoordinator: false, matchedPlugin: true };
+    }
+  }
+  return baseRes;
+}
+
 function expectedSuffixesForWorkerRole(workerRole) {
   const role = String(workerRole || '').toLowerCase();
   const base = baseShardRole(role);
   if (!role) return [];
   if (isVerifierRole(role, base)) return ['reviewer', 'verifier'];
   if (isReproducerRole(role, base)) return ['reproducer'];
+  if (isCuratorRole(role, base)) return ['curator'];
   if (base === 'res-lead') return ['lead', 'planner'];
   if (base === 'lead-planner' || base.endsWith('-planner') || base === 'planner') return ['planner', 'lead'];
   if (base === 'res-librarian') return ['librarian'];
@@ -938,7 +1037,7 @@ function tryCertifyTopLevelCoordinatorYield(
   if (rawEnvRole && rawEnvRole !== 'coordinator' && rawEnvRole !== 'orchestrator') return;
   if (payload?.subagent_type || payload?.parent_session_id || payload?.parent_tool_use_id) return;
   if (payload?.agent_type || payload?.agent) {
-    const ai = normalizeAgentTypeToRole(String(payload?.agent_type || payload?.agent), slug);
+    const ai = resolveAgentTypeWithCurator(String(payload?.agent_type || payload?.agent), slug);
     if (!ai || !ai.isCoordinator) return;
   }
 
@@ -1008,6 +1107,7 @@ function tryCertifyTopLevelCoordinatorYield(
       slug
     );
     markDecisionTurnYielded(canonicalRoot, slug);
+    markRetroTurnYielded(canonicalRoot, slug);
   } catch {
     /* non-fatal yield certification */
   }
@@ -1019,14 +1119,18 @@ function evaluatePortableStopContract(payload, options, slug) {
   const stateless = Boolean(options.stateless);
 
   // Priority 1: `options.explicitRole` or `process.env.EUREKA_SWARM_ROLE` (Mode A O(1))
-  const envRoleInfo = normalizeExplicitRoleEnv(options.explicitRole ?? process.env.EUREKA_SWARM_ROLE ?? '', slug);
+  const rawEnvInfo = normalizeExplicitRoleEnv(options.explicitRole ?? process.env.EUREKA_SWARM_ROLE ?? '', slug);
+  const envRoleInfo =
+    rawEnvInfo.active && rawEnvInfo.role && /^curator(-\d+)?$/i.test(rawEnvInfo.role)
+      ? { ...rawEnvInfo, role: `res-${rawEnvInfo.role.toLowerCase()}` }
+      : rawEnvInfo;
   if (envRoleInfo.active && envRoleInfo.isCoordinator) {
     tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug, { norm, stateless });
     return {};
   }
 
-  // Priority 2: Host `agent_type` (`eureka-research-swarm-reviewer` -> `res-reviewer`)
-  const agentRoleInfo = !envRoleInfo.active ? normalizeAgentTypeToRole(norm.agentType, slug) : null;
+  // Priority 2: Host `agent_type` (`eureka-research-swarm-reviewer` -> `res-reviewer`, `eureka-research-swarm-curator` -> `res-curator`)
+  const agentRoleInfo = !envRoleInfo.active ? resolveAgentTypeWithCurator(norm.agentType, slug) : null;
   if (agentRoleInfo && agentRoleInfo.isCoordinator) {
     tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug, { norm, stateless });
     return {};

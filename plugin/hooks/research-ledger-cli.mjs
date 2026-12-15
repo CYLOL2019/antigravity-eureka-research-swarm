@@ -83,13 +83,60 @@ import {
   setDecisionPolicy,
   writeDecisionGovernanceSeal,
 } from './lib-decision-gate.mjs';
+import {
+  RETRO_EXTRA_JARGON_PATTERNS,
+  RETRO_REPORT_MAX_CODE_LINES,
+  RETRO_REPORT_MAX_LINES,
+  RETRO_REPORT_REL_PATH,
+  applyRetro,
+  buildWorkerWisdomInjection,
+  ensureWisdomInitialized,
+  exportWisdomBundle,
+  getRetroStatus,
+  harvestSessionSignals,
+  importWisdomBundle,
+  inspectWisdomHealth,
+  isRetroApprovalPending,
+  markRetroTurnYielded,
+  normalizeRetroMode,
+  promoteMethodologyToPlugin,
+  proposeRetro,
+  queryWisdom,
+  renderWisdomTree,
+  resolveWisdomDir,
+  rollbackWisdom,
+  sanitizeWisdomText,
+  setRetroPolicy,
+  validateRetroProposal,
+  voteWisdom,
+  writeRetroGovernanceSeal,
+} from './lib-retro-curator.mjs';
 
 export {
+  applyRetro,
   approveDecision,
+  buildWorkerWisdomInjection,
   decisionStatus,
+  ensureWisdomInitialized,
+  exportWisdomBundle,
+  getRetroStatus,
+  harvestSessionSignals,
+  importWisdomBundle,
+  inspectWisdomHealth,
+  markRetroTurnYielded,
+  promoteMethodologyToPlugin,
+  proposeRetro,
+  queryWisdom,
   readDecisionHistory,
+  renderWisdomTree,
   requestOrRecordDecision,
+  resolveWisdomDir,
+  rollbackWisdom,
+  sanitizeWisdomText,
   setDecisionPolicy,
+  setRetroPolicy,
+  validateRetroProposal,
+  voteWisdom,
 };
 export { consumeBudget as budgetConsume, recordSmokeGate as smokeGate, appendLedgerEntry as ledgerAppend };
 
@@ -1881,6 +1928,18 @@ function buildDefaultOwnershipMatrix(preset, slug) {
         'work/repro-reports/**',
       ],
     },
+    'res-curator': {
+      allow: ['work/plan/**', `.${slug}/memory/**`],
+      deny: [
+        'work/deliverables/**',
+        'work/drafts/**',
+        'work/topics/**',
+        'work/baselines/**',
+        'work/framework/**',
+        'work/reviews/**',
+        'work/repro-reports/**',
+      ],
+    },
   };
   return matrix;
 }
@@ -2120,12 +2179,14 @@ export function initProjectWorkspace({
   kickoffGate = '',
   autoApproveKickoff = false,
   interactionMode = 'autonomous',
+  retroMode = '',
   force = false,
 } = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   fs.mkdirSync(resolvedCwd, { recursive: true });
   const normInteractionMode = normalizeInteractionMode(interactionMode, 'autonomous');
+  const normRetroMode = normalizeRetroMode(retroMode, normInteractionMode);
 
   const normKickoffGate = String(kickoffGate || '').trim().toLowerCase();
   if (normKickoffGate && !['require', 'auto', 'skip'].includes(normKickoffGate)) {
@@ -2314,7 +2375,9 @@ export function initProjectWorkspace({
     roundsPerTopic: numRoundsPerTopic,
     activeTopic: primaryTopic,
     interactionMode: normInteractionMode,
+    retroMode: normRetroMode,
     pendingUserDecision: null,
+    pendingRetroApproval: null,
     approvedDecisionTokens: [],
     kickoffRequired,
     kickoffApproved,
@@ -2426,10 +2489,12 @@ export function initProjectWorkspace({
 
   const activeProject = readProjectManifestStrict(projPath, slug);
   writeDecisionGovernanceSeal(resolvedCwd, activeProject, slug);
+  writeRetroGovernanceSeal(resolvedCwd, activeProject, slug);
   return {
     ok: true,
     mode: activeProject.mode,
     interactionMode: activeProject.interactionMode || normInteractionMode,
+    retroMode: activeProject.retroMode || normRetroMode,
     csDomain: activeProject.csDomain,
     preset: activeProject.preset,
     roundsPerTopic: activeProject.roundsPerTopic,
@@ -5460,6 +5525,8 @@ export function checkHumanDocs({
   checkDeliverables = true,
   requirePaperKit = false,
   requireDataProfile = false,
+  requireRetroReport = false,
+  targetFile = '',
 } = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
@@ -5554,6 +5621,54 @@ export function checkHumanDocs({
         )
       );
     }
+  }
+
+  const normTargetFile = String(targetFile || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '');
+  const mustHaveRetroReport = Boolean(requireRetroReport) || normTargetFile === RETRO_REPORT_REL_PATH;
+  const localRetroMd = path.join(resolvedCwd, 'work', 'plan', 'RETRO_REPORT.md');
+  const mainRetroMd = path.join(canonicalDocRoot, 'work', 'plan', 'RETRO_REPORT.md');
+  const localRetroStat = safeLstat(localRetroMd);
+  const retroReportMd = localRetroStat ? localRetroMd : mainRetroMd;
+  const retroReportStat = localRetroStat || (canonicalDocRoot !== resolvedCwd ? safeLstat(mainRetroMd) : null);
+  if (retroReportStat) {
+    if (retroReportStat.isSymbolicLink()) {
+      pushDocSymlink(RETRO_REPORT_REL_PATH);
+    } else if (retroReportStat.isFile()) {
+      checkedFiles.push(RETRO_REPORT_REL_PATH);
+      violations.push(
+        ...inspectSingleHumanMarkdown(
+          retroReportMd,
+          RETRO_REPORT_REL_PATH,
+          RETRO_REPORT_MAX_LINES,
+          RETRO_REPORT_MAX_CODE_LINES
+        )
+      );
+      const retroLines = fs.readFileSync(retroReportMd, 'utf8').replace(/\r\n/g, '\n').split('\n');
+      for (let i = 0; i < retroLines.length; i++) {
+        for (const re of RETRO_EXTRA_JARGON_PATTERNS) {
+          const jm = re.exec(retroLines[i]);
+          if (jm) {
+            violations.push({
+              file: RETRO_REPORT_REL_PATH,
+              rule: 'MACHINE_JARGON_FORBIDDEN',
+              term: jm[0],
+              line: i + 1,
+              detail: `"${RETRO_REPORT_REL_PATH}:${i + 1}" contains forbidden internal retro jargon "${jm[0]}".`,
+            });
+          }
+        }
+      }
+    }
+  } else if (mustHaveRetroReport) {
+    violations.push({
+      file: RETRO_REPORT_REL_PATH,
+      rule: 'MISSING_RETRO_REPORT',
+      line: 1,
+      detail: `Required experience retro report "${RETRO_REPORT_REL_PATH}" was not found on disk.`,
+    });
   }
 
   const topicsRoot = path.join(resolvedCwd, 'work', 'topics');
@@ -5789,6 +5904,10 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'q3',
   'reopen-kickoff',
   'substituted',
+  'transfer',
+  'auto',
+  'to-plugin',
+  'retro-report',
 ]);
 
 const KNOWN_POSITIONAL_CMDS = new Set([
@@ -5796,6 +5915,7 @@ const KNOWN_POSITIONAL_CMDS = new Set([
   'project-init',
   'kickoff',
   'decision',
+  'retro',
   'layout-check',
   'evolution',
   'memory',
@@ -5836,6 +5956,15 @@ const KNOWN_POSITIONAL_SUBS = new Set([
   'lookup',
   'record-success',
   'record-failure',
+  'tree',
+  'harvest',
+  'validate',
+  'apply',
+  'vote',
+  'rollback',
+  'export',
+  'import',
+  'promote',
 ]);
 
 function parseCliPositionalsAndFlags(argv) {
@@ -5926,12 +6055,13 @@ if (isMain) {
         kickoffGate: flags['kickoff-gate'] || '',
         autoApproveKickoff: flags['auto-approve-kickoff'],
         interactionMode: flags['interaction-mode'] || 'autonomous',
+        retroMode: flags['retro-mode'] || '',
         force: parseStrictBoolean(flags.force, 'force', false),
       });
       console.log(
         asJson
           ? JSON.stringify(res, null, 2)
-          : `PROJECT_INIT: mode=${res.mode} interactionMode=${res.interactionMode} domain=${res.csDomain} activeTopic=${res.activeTopic} kickoffApproved=${res.project.kickoffApproved} (${res.projectPath})`
+          : `PROJECT_INIT: mode=${res.mode} interactionMode=${res.interactionMode} retroMode=${res.retroMode} domain=${res.csDomain} activeTopic=${res.activeTopic} kickoffApproved=${res.project.kickoffApproved} (${res.projectPath})`
       );
     } else if (cmd === 'decision' && (sub === 'status' || !sub)) {
       const res = decisionStatus({ cwd });
@@ -6246,15 +6376,20 @@ if (isMain) {
     } else if (cmd === 'doc' && sub === 'check') {
       const boolPaperKit = parseStrictBoolean(flags['paper-kit'], 'paper-kit', false);
       const boolDataProfile = parseStrictBoolean(flags['data-profile'], 'data-profile', false);
+      const boolRetroReport = parseStrictBoolean(flags['retro-report'], 'retro-report', false);
+      const targetDocFile = flags.file ? String(flags.file) : '';
       const explicitDeliverables =
         flags.deliverables !== undefined ? parseStrictBoolean(flags.deliverables, 'deliverables', true) : undefined;
       const res = checkHumanDocs({
         cwd,
         topic: flags.topic || '',
-        requireTopicDoc: !boolPaperKit && !Boolean(explicitDeliverables) && !boolDataProfile,
+        requireTopicDoc:
+          !boolPaperKit && !Boolean(explicitDeliverables) && !boolDataProfile && !boolRetroReport && !targetDocFile,
         checkDeliverables: explicitDeliverables !== false,
         requirePaperKit: boolPaperKit,
         requireDataProfile: boolDataProfile,
+        requireRetroReport: boolRetroReport,
+        targetFile: targetDocFile,
       });
       if (asJson) {
         console.log(JSON.stringify(res, null, 2));
@@ -6410,9 +6545,207 @@ if (isMain) {
         maxRetries: flags['max-retries'] ?? 2,
       });
       console.log(asJson ? JSON.stringify(res, null, 2) : `CACHE_FAILURE_ACTION: ${res.action}`);
+    } else if (cmd === 'retro') {
+      const wisdomDirFlag = flags['wisdom-dir'] || flags.wisdom || undefined;
+      const homeDirFlag = flags.home || flags['home-dir'] || undefined;
+      const nowDateFlag = flags.now || flags['now-date'] || undefined;
+
+      if (sub === 'init') {
+        const res = ensureWisdomInitialized({
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          nowDate: nowDateFlag,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_WISDOM_READY: ${res.wisdomDir} (gen=${res.generation} M=${res.methodologyCount} KB=${res.cardCount})`
+        );
+      } else if (sub === 'status' || !sub) {
+        const res = getRetroStatus({
+          cwd,
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          nowDate: nowDateFlag,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_STATUS: healthy=${res.wisdom.healthy} gen=${res.wisdom.generation || 'uninitialized'} M=${res.wisdom.methodologyCount} KB=${res.wisdom.cardCount} stale=${res.wisdom.staleCardCount}${
+                res.project
+                  ? ` projectMode=${res.project.retroMode} pending=${res.project.pendingRetroApproval ? res.project.pendingRetroApproval.retroId : 'none'}`
+                  : ''
+              }`
+        );
+      } else if (sub === 'tree') {
+        const res = renderWisdomTree({
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          domain: flags.domain || '',
+          nowDate: nowDateFlag,
+        });
+        console.log(asJson ? JSON.stringify(res, null, 2) : res.formatted);
+      } else if (sub === 'query') {
+        const qStr = arg3 || flags.query || flags.q || '';
+        const res = queryWisdom({
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          domain: flags.domain || '',
+          topicFamily: flags['topic-family'] || flags.topic || '',
+          query: qStr,
+          phase: flags.phase || '',
+          role: flags.role || '',
+          transfer: parseStrictBoolean(flags.transfer, 'transfer', false),
+          limit: flags.limit ?? 5,
+          freshnessDays: flags['freshness-days'],
+          nowDate: nowDateFlag,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_QUERY (${res.elapsedMs}ms, gen=${res.generation}, transfer=${res.transfer}):\n${res.formatted || '(no matching entries)'}`
+        );
+      } else if (sub === 'harvest') {
+        const res = harvestSessionSignals({
+          cwd,
+          topicId: flags.topic || '',
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_HARVESTED [${res.harvest.topicId}]: userDecisions=${res.harvest.contrastivePairA.userDecisionCount} wins=${res.harvest.contrastivePairB.breakthroughRounds.length} fails=${res.harvest.contrastivePairB.failedOrDeadEndRounds.length} (${res.harvestPath})`
+        );
+      } else if (sub === 'validate') {
+        const propFile = flags['proposal-file'] || flags.file || '';
+        const propObj = propFile
+          ? JSON.parse(fs.readFileSync(path.resolve(cwd, String(propFile)), 'utf8'))
+          : parseJsonParam(flags.proposal, null);
+        const res = validateRetroProposal({
+          proposal: propObj,
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          nowDate: nowDateFlag,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_PROPOSAL_VALID: ops=${res.opCount} baseGen=${res.currentGeneration}`
+        );
+      } else if (sub === 'propose') {
+        const propFile = flags['proposal-file'] || flags.file || '';
+        const propObj = propFile ? null : parseJsonParam(flags.proposal, null);
+        const res = proposeRetro({
+          cwd,
+          proposal: propObj,
+          proposalFile: propFile ? String(propFile) : '',
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          nowDate: nowDateFlag,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_PROPOSED: ${res.retroId} status=${res.status} mode=${res.retroMode} ops=${res.opCount} report=${res.reportPath}`
+        );
+      } else if (sub === 'apply') {
+        const res = applyRetro({
+          cwd,
+          choice: flags.choice || 'A',
+          onlyIds: flags['only-ids'] || flags.only || '',
+          note: flags.note || '',
+          auto: parseStrictBoolean(flags.auto, 'auto', false),
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          nowDate: nowDateFlag,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_${res.status}: ${res.retroId} choice=${res.choice} applied=${res.appliedCount}${res.generation ? ` gen=${res.generation}` : ''}`
+        );
+      } else if (sub === 'vote') {
+        const res = voteWisdom({
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          id: flags.id || '',
+          vote: flags.vote || 'up',
+          topicId: flags.topic || '',
+          note: flags.note || '',
+          nowDate: nowDateFlag,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_VOTE: ${res.id} action=${res.action} updatedAt=${res.updatedAt}`
+        );
+      } else if (sub === 'rollback') {
+        const res = rollbackWisdom({
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          toGen: flags['to-gen'] || flags.to || flags.gen || arg3 || '',
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_ROLLBACK: restored=${res.restoredGeneration} M=${res.methodologyCount} KB=${res.cardCount}`
+        );
+      } else if (sub === 'policy') {
+        const res = setRetroPolicy({
+          cwd,
+          mode: flags.mode || flags['retro-mode'] || arg3 || '',
+          note: flags.note || '',
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_POLICY_UPDATED: ${res.previousMode} -> ${res.retroMode} (${res.retroId})`
+        );
+      } else if (sub === 'export') {
+        const res = exportWisdomBundle({
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          outPath: flags.out || flags['out-path'] || '',
+          domain: flags.domain || '',
+          nowDate: nowDateFlag,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_EXPORTED: M=${res.methodologyCount} KB=${res.cardCount} deprecated=${res.deprecatedCount}${res.outPath ? ` -> ${res.outPath}` : ''}`
+        );
+      } else if (sub === 'import') {
+        const res = importWisdomBundle({
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          inPath: flags.in || flags['in-path'] || flags.file || '',
+          nowDate: nowDateFlag,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_IMPORTED: gen=${res.generation} importedM=${res.importedMethodology} importedKB=${res.importedCards} mergedKB=${res.mergedCards} skippedDeprecated=${res.skippedDeprecated.length}`
+        );
+      } else if (sub === 'promote') {
+        const res = promoteMethodologyToPlugin({
+          wisdomDir: wisdomDirFlag,
+          homeDir: homeDirFlag,
+          id: flags.id || arg3 || '',
+          pluginDir: flags['plugin-dir'] || '',
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `RETRO_PROMOTED: ${res.id} -> ${res.targetPath} (total=${res.totalPromoted})`
+        );
+      } else {
+        throw makeError(
+          'UNKNOWN_RETRO_SUBCOMMAND',
+          `Unknown retro subcommand "${sub}" (expected init, status, tree, query, harvest, validate, propose, apply, vote, rollback, policy, export, import, or promote).`
+        );
+      }
     } else {
       console.log(
-        'Commands: project-init | kickoff <status|approve> | decision <status|request|approve|policy> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
+        'Commands: project-init | kickoff <status|approve> | decision <status|request|approve|policy> | retro <init|status|tree|query|harvest|validate|propose|apply|vote|rollback|policy|export|import|promote> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
       );
       process.exit(cmd ? 2 : 0);
     }

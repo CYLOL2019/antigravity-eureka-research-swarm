@@ -37,6 +37,7 @@ import {
   readProjectConfig,
   readWorktreeLink,
   resolveCanonicalProjectRoot,
+  sleepSyncMs,
   stateRoot,
 } from './lib-swarm-scope.mjs';
 import {
@@ -44,6 +45,12 @@ import {
   isKickoffApprovalPending,
   isUserDecisionPending,
 } from './lib-decision-gate.mjs';
+import {
+  RETRO_REPORT_REL_PATH,
+  buildWorkerWisdomInjection,
+  isRetroApprovalPending,
+  resolveEffectiveRetroMode,
+} from './lib-retro-curator.mjs';
 import {
   capturePreTurnSnapshot,
   clearReadOnlyAttributes,
@@ -111,33 +118,24 @@ function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function sleepSyncMs(ms) {
-  const wait = Math.max(1, Math.floor(Number(ms) || 1));
-  try {
-    const sab = new SharedArrayBuffer(4);
-    Atomics.wait(new Int32Array(sab), 0, 0, wait);
-  } catch {
-    const end = Date.now() + wait;
-    while (Date.now() < end) {
-      /* spin fallback */
-    }
-  }
-}
-
+let cachedPluginManifestRoot = null;
 let cachedPluginManifestVersion = null;
 function readPluginManifestVersion() {
-  if (cachedPluginManifestVersion) return cachedPluginManifestVersion;
+  const root = pluginRoot();
+  if (cachedPluginManifestVersion && cachedPluginManifestRoot === root) return cachedPluginManifestVersion;
   try {
-    const manifestPath = path.join(pluginRoot(), 'plugin.json');
+    const manifestPath = path.join(root, 'plugin.json');
     const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     if (isPlainObject(parsed) && typeof parsed.version === 'string' && parsed.version.trim()) {
+      cachedPluginManifestRoot = root;
       cachedPluginManifestVersion = parsed.version.trim();
       return cachedPluginManifestVersion;
     }
   } catch {
     /* fallback below */
   }
-  cachedPluginManifestVersion = '2.1.0';
+  cachedPluginManifestRoot = root;
+  cachedPluginManifestVersion = '2.2.0';
   return cachedPluginManifestVersion;
 }
 
@@ -1112,6 +1110,8 @@ function roleToSkillFolderName(workerName, slug) {
     'fw-integrator': 'integrator',
     'fw-reproducer': 'reproducer',
     'role-foundry': 'foundry',
+    'res-curator': 'curator',
+    curator: 'curator',
     'lead-planner': 'planner',
     planner: 'planner',
     producer: 'producer',
@@ -1120,6 +1120,35 @@ function roleToSkillFolderName(workerName, slug) {
   };
   const suffix = map[base];
   return suffix ? `${slug}-${suffix}` : null;
+}
+
+function resolveWorkspaceWisdomDigest(mainRoot, slug, roleName, unreadText = '') {
+  try {
+    const projState = readProjectConfig(mainRoot, slug);
+    const csDomain = projState.exists && !projState.corrupt ? projState.project?.csDomain || '' : '';
+    let topicTitle = projState.exists && !projState.corrupt ? projState.project?.activeTopic || '' : '';
+    const portFile = path.join(mainRoot, `.${slug}`, 'memory', 'portfolio.json');
+    if (fs.existsSync(portFile)) {
+      try {
+        const port = JSON.parse(fs.readFileSync(portFile, 'utf8'));
+        const active = Array.isArray(port?.topics)
+          ? port.topics.find((t) => t?.topicId === port?.activeTopic) || port.topics[0]
+          : null;
+        if (active?.title) topicTitle = String(active.title);
+      } catch {
+        /* ignore */
+      }
+    }
+    return buildWorkerWisdomInjection({
+      slug,
+      role: roleName,
+      csDomain,
+      topicTitle,
+      query: String(unreadText || '').slice(0, 240),
+    });
+  } catch {
+    return '';
+  }
 }
 
 function buildWorkerTurnPrompt({
@@ -1163,11 +1192,13 @@ function buildWorkerTurnPrompt({
     ].join('\n');
   }
 
+  const wisdomDigest = resolveWorkspaceWisdomDigest(mainRoot, slug, member.name, boardLines);
   return [
     `You are @${member.name} in Eureka Research Swarm (${slug}).`,
     `Assigned workspace: ${member.cwd}`,
     ...(skillHint ? [`Required role skill: ${skillHint}`] : []),
     `Board CLI fallback (if MCP tools are not bound): node "${mcpCliPath}" <read|post> --cwd "${member.cwd}"`,
+    ...(wisdomDigest ? ['', wisdomDigest] : []),
     '',
     '=== Unread Swarm Board Messages ===',
     boardLines,
@@ -1540,12 +1571,32 @@ function isAddBlockedOnDecisionWorker(workerName) {
   );
 }
 
+function isAddBlockedOnRetroWorker(workerName) {
+  const base = baseShardRole(String(workerName || '').trim().toLowerCase());
+  if (!base) return false;
+  if (base.startsWith('ext-')) return true;
+  return (
+    base === 'res-specialist' ||
+    base === 'producer' ||
+    base.endsWith('-producer') ||
+    base === 'fw-developer' ||
+    base === 'fw-integrator' ||
+    base === 'res-evolver' ||
+    base === 'res-synthesizer' ||
+    base === 'res-scheduler'
+  );
+}
+
 function isWorkerFrozenByGovernance(mainRoot, workerName, slug = pluginSlug()) {
   if (!isFrozenReactorExecutionWorker(workerName)) return false;
   const projState = readProjectConfig(mainRoot, slug);
   if (!projState.exists) return false;
   if (projState.corrupt) return true;
-  return isKickoffApprovalPending(projState.project) || isUserDecisionPending(projState.project);
+  return (
+    isKickoffApprovalPending(projState.project) ||
+    isUserDecisionPending(projState.project) ||
+    isRetroApprovalPending(projState.project)
+  );
 }
 
 async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
@@ -1995,9 +2046,15 @@ export function handleSwarmAction({
       const projState = readProjectConfig(mainRoot, slug);
       const interactionMode =
         projState.exists && !projState.corrupt ? projState.project.interactionMode || 'autonomous' : null;
+      const retroMode =
+        projState.exists && !projState.corrupt ? resolveEffectiveRetroMode(projState.project) : null;
       const pendingUserDecision =
         projState.exists && !projState.corrupt && isUserDecisionPending(projState.project)
           ? projState.project.pendingUserDecision
+          : null;
+      const pendingRetroApproval =
+        projState.exists && !projState.corrupt && isRetroApprovalPending(projState.project)
+          ? projState.project.pendingRetroApproval
           : null;
       const members = Object.values(roster.members).map((m) => ({
         name: m.name,
@@ -2019,8 +2076,11 @@ export function handleSwarmAction({
         executionMode: availableCli.length > 0 && executionMode !== 'subagent' ? 'cli' : 'subagent',
         availableRunners: availableCli,
         interactionMode,
+        retroMode,
         userDecisionRequired: Boolean(pendingUserDecision),
         pendingUserDecision,
+        retroApprovalRequired: Boolean(pendingRetroApproval),
+        pendingRetroApproval,
         open_board: `[Eureka Swarm Board] .${slug}/board/messages.jsonl`,
         members,
       };
@@ -2197,6 +2257,25 @@ export function handleSwarmAction({
         briefPath: DECISION_BRIEF_REL_PATH,
         pendingUserDecision: pending,
         error: `USER_DECISION_REQUIRED: ${msg}`,
+      };
+      throw err;
+    }
+    if (
+      projState.exists &&
+      isRetroApprovalPending(projState.project) &&
+      specsToSpawn.some((s) => isAddBlockedOnRetroWorker(s.workerName))
+    ) {
+      const pending = projState.project.pendingRetroApproval;
+      const msg = `Cannot spawn execution worker "@${baseName}" while pendingRetroApproval "${pending.retroId}" awaits user confirmation. Present "${RETRO_REPORT_REL_PATH}" to the user and run "research-ledger-cli.mjs retro apply" first.`;
+      const err = makeError('RETRO_APPROVAL_REQUIRED', msg);
+      err.details = {
+        ok: false,
+        code: 'RETRO_APPROVAL_REQUIRED',
+        retroApprovalRequired: true,
+        retroId: pending.retroId,
+        reportPath: RETRO_REPORT_REL_PATH,
+        pendingRetroApproval: pending,
+        error: `RETRO_APPROVAL_REQUIRED: ${msg}`,
       };
       throw err;
     }
@@ -2577,31 +2656,58 @@ export async function handleSwarmWait({
   const checkDecisionInterrupt = () => {
     if (caller !== 'coordinator' && caller !== 'orchestrator') return null;
     const projState = readProjectConfig(mainRoot, slug);
-    if (!projState.exists || projState.corrupt || !isUserDecisionPending(projState.project)) {
+    if (!projState.exists || projState.corrupt) {
       return null;
     }
-    const pending = projState.project.pendingUserDecision;
-    const briefAbs = path.join(mainRoot, 'work', 'plan', 'DECISION_BRIEF.md');
-    let decisionBrief = null;
-    try {
-      if (fs.existsSync(briefAbs) && !fs.lstatSync(briefAbs).isSymbolicLink()) {
-        decisionBrief = fs.readFileSync(briefAbs, 'utf8');
+    if (isUserDecisionPending(projState.project)) {
+      const pending = projState.project.pendingUserDecision;
+      const briefAbs = path.join(mainRoot, 'work', 'plan', 'DECISION_BRIEF.md');
+      let decisionBrief = null;
+      try {
+        if (fs.existsSync(briefAbs) && !fs.lstatSync(briefAbs).isSymbolicLink()) {
+          decisionBrief = fs.readFileSync(briefAbs, 'utf8');
+        }
+      } catch {
+        decisionBrief = null;
       }
-    } catch {
-      decisionBrief = null;
+      const allMsgs = readAllMessages(boardDir);
+      const head = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || 0) : 0;
+      const after = allMsgs.filter((m) => Number(m.seq || 0) > sinceNum);
+      return {
+        woke: true,
+        userDecisionRequired: true,
+        interactionMode: projState.project.interactionMode || 'interactive',
+        pendingUserDecision: pending,
+        decisionBrief,
+        messages: after,
+        head,
+      };
     }
-    const allMsgs = readAllMessages(boardDir);
-    const head = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || 0) : 0;
-    const after = allMsgs.filter((m) => Number(m.seq || 0) > sinceNum);
-    return {
-      woke: true,
-      userDecisionRequired: true,
-      interactionMode: projState.project.interactionMode || 'interactive',
-      pendingUserDecision: pending,
-      decisionBrief,
-      messages: after,
-      head,
-    };
+    if (isRetroApprovalPending(projState.project)) {
+      const pending = projState.project.pendingRetroApproval;
+      const reportAbs = path.join(mainRoot, 'work', 'plan', 'RETRO_REPORT.md');
+      let retroReport = null;
+      try {
+        if (fs.existsSync(reportAbs) && !fs.lstatSync(reportAbs).isSymbolicLink()) {
+          retroReport = fs.readFileSync(reportAbs, 'utf8');
+        }
+      } catch {
+        retroReport = null;
+      }
+      const allMsgs = readAllMessages(boardDir);
+      const head = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || 0) : 0;
+      const after = allMsgs.filter((m) => Number(m.seq || 0) > sinceNum);
+      return {
+        woke: true,
+        retroApprovalRequired: true,
+        retroMode: resolveEffectiveRetroMode(projState.project),
+        pendingRetroApproval: pending,
+        retroReport,
+        messages: after,
+        head,
+      };
+    }
+    return null;
   };
 
   const checkHit = () => {
@@ -3135,6 +3241,12 @@ function renderWatchSnapshot(mainRoot, slug) {
     const dec = statusRes.pendingUserDecision;
     lines.push(
       `[PAUSED · USER_DECISION_REQUIRED] ${dec.decisionId} (${dec.kind}): ${dec.title} -> ${DECISION_BRIEF_REL_PATH}`
+    );
+  }
+  if (statusRes.pendingRetroApproval) {
+    const retro = statusRes.pendingRetroApproval;
+    lines.push(
+      `[PAUSED · RETRO_APPROVAL_REQUIRED] ${retro.retroId}: ${retro.title || '经验复盘待确认'} -> ${RETRO_REPORT_REL_PATH}`
     );
   }
   lines.push('--- Roster ---');

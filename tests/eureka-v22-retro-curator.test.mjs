@@ -1,0 +1,1683 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { after, test } from 'node:test';
+import {
+  VALID_RETRO_MODES,
+  atomicWriteJson,
+  checkSwarmOwnership,
+  isCuratorRole,
+  readProjectConfig,
+  validateProjectManifestObject,
+} from '../plugin/hooks/lib-swarm-scope.mjs';
+import {
+  DOMAIN_MAP_MAX_LINES,
+  MANIFEST_MAX_LINES,
+  RETRO_REPORT_MAX_LINES,
+  RETRO_REPORT_REL_PATH,
+  SEED_METHODOLOGY_RULES,
+  TOPIC_OVERVIEW_MAX_LINES,
+  WORKER_INJECTION_MAX_LINES,
+  applyRetro,
+  buildWorkerWisdomInjection,
+  ensureWisdomInitialized,
+  exportWisdomBundle,
+  getRetroStatus,
+  harvestSessionSignals,
+  importWisdomBundle,
+  inspectWisdomHealth,
+  markRetroTurnYielded,
+  promoteMethodologyToPlugin,
+  proposeRetro,
+  queryWisdom,
+  renderWisdomTree,
+  resolveWisdomDir,
+  rollbackWisdom,
+  sanitizeWisdomText,
+  setRetroPolicy,
+  validateRetroProposal,
+  voteWisdom,
+} from '../plugin/hooks/lib-retro-curator.mjs';
+import { capturePreTurnSnapshot, verifyAndRollbackPostTurn } from '../plugin/hooks/lib-worktree-guard.mjs';
+import {
+  appendLedgerEntry,
+  approveDecision,
+  checkHumanDocs,
+  evolutionChallenge,
+  initProjectWorkspace,
+  kickoffApprove,
+  memoryLockBaselines,
+  memoryRecordRound,
+  requestOrRecordDecision,
+} from '../plugin/hooks/research-ledger-cli.mjs';
+import { evaluateStopContract } from '../plugin/hooks/stop-gate.mjs';
+import {
+  drainReactorPendingTurns,
+  handlePostMessage,
+  handleSwarmAction,
+  handleSwarmWait,
+} from '../plugin/hooks/swarm-mcp-server.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..');
+const PLUGIN_DIR = path.join(REPO_ROOT, 'plugin');
+const SLUG = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8')).name;
+const STOP_HOOK = path.join(PLUGIN_DIR, 'hooks', 'stop-gate.mjs');
+const SWARM_MCP = path.join(PLUGIN_DIR, 'hooks', 'swarm-mcp-server.mjs');
+const LEDGER_CLI = path.join(PLUGIN_DIR, 'hooks', 'research-ledger-cli.mjs');
+
+// Strictly isolate both TCB stateRoot and EUREKA_WISDOM_DIR so tests NEVER touch user ~/.eureka-research-swarm/wisdom/
+const STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'eureka-v22-state-'));
+const DEFAULT_TEST_WISDOM_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'eureka-v22-wisdom-env-'));
+process.env.SWARM_STATE_ROOT = STATE_DIR;
+process.env.EUREKA_WISDOM_DIR = DEFAULT_TEST_WISDOM_DIR;
+process.env.EUREKA_DISABLE_DETACHED_REACTOR = '1';
+delete process.env.EUREKA_HOST_CLI;
+delete process.env.EUREKA_SWARM_ROLE;
+delete process.env.EUREKA_SWARM_WORKER_MODE;
+delete process.env.EUREKA_SWARM_CWD;
+
+function makeTmpDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function rmTmp(dir) {
+  if (!dir || !fs.existsSync(dir)) return;
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+}
+
+after(() => {
+  rmTmp(STATE_DIR);
+  rmTmp(DEFAULT_TEST_WISDOM_DIR);
+});
+
+function isCode(expectedCode) {
+  return (err) => {
+    assert.equal(err?.code, expectedCode, `Expected error code "${expectedCode}", got "${err?.code}" (${err?.message})`);
+    return true;
+  };
+}
+
+function withEnv(vars, fn) {
+  const prev = {};
+  for (const [k, v] of Object.entries(vars)) {
+    prev[k] = process.env[k];
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+function runNode(scriptPath, args, { input = '', env = {} } = {}) {
+  return spawnSync(process.execPath, [scriptPath, ...args], {
+    input,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PLUGIN_ROOT: PLUGIN_DIR,
+      SWARM_STATE_ROOT: STATE_DIR,
+      EUREKA_WISDOM_DIR: DEFAULT_TEST_WISDOM_DIR,
+      EUREKA_MOCK_RUNNERS_JSON: '{}',
+      ...env,
+    },
+    windowsHide: true,
+  });
+}
+
+function runHook(scriptPath, args, payload, env = {}) {
+  return runNode(scriptPath, args, { input: JSON.stringify(payload), env });
+}
+
+function readProject(tmp) {
+  return readProjectConfig(tmp, SLUG).project;
+}
+
+function sampleKbOp(overrides = {}) {
+  return {
+    op: 'ADD',
+    layer: 'knowledge-base',
+    domain: 'ai-ml',
+    topicFamily: 'kv-cache-quantization',
+    category: 'verified-insights',
+    title: '首尾锚点注意力分桶保护显著降低4比特量化困惑度损失',
+    summary: '将前4个汇聚词元与最近窗口保留高精度，仅对中段历史键向量做按通道对称量化，在长上下文下几乎无损。',
+    relationalSignature: '激活离群尖峰集中于汇聚位置 -> 全局统一量化步长被拉大失真 -> 冷热双车道分流隔离尖峰',
+    validWhen: '上下文长度超过4096且首词元存在稳定注意力汇聚尖峰',
+    invalidWhen: '极短句分类任务或全均匀线性注意力架构无汇聚现象时额外分桶无收益',
+    ...overrides,
+  };
+}
+
+test('T153. [v2.2 Wisdom Hub Security] resolveWisdomDir priority, symlink/ADS/traversal/prototype-pollution rejection, stale-PID wisdom.lock recovery, and sanitizeWisdomText redaction', () => {
+  const tmpBase = makeTmpDir('eureka-t153-');
+  const tmpHome = path.join(tmpBase, 'fake-home');
+  const explicitWisdom = path.join(tmpBase, 'explicit-wisdom');
+  const envWisdom = path.join(tmpBase, 'env-wisdom');
+  fs.mkdirSync(tmpHome, { recursive: true });
+
+  try {
+    // 1. Priority: explicit wisdomDir -> EUREKA_WISDOM_DIR -> <homeDir>/.<slug>/wisdom
+    withEnv({ EUREKA_WISDOM_DIR: envWisdom }, () => {
+      assert.equal(resolveWisdomDir({ wisdomDir: explicitWisdom, homeDir: tmpHome, slug: SLUG }), path.resolve(explicitWisdom));
+      assert.equal(resolveWisdomDir({ homeDir: tmpHome, slug: SLUG }), path.resolve(envWisdom));
+    });
+    withEnv({ EUREKA_WISDOM_DIR: undefined }, () => {
+      assert.equal(
+        resolveWisdomDir({ homeDir: tmpHome, slug: SLUG }),
+        path.join(path.resolve(tmpHome), `.${SLUG}`, 'wisdom')
+      );
+    });
+
+    // 2. Reject `..` traversal and Windows ADS `:` stream syntax
+    assert.throws(() => resolveWisdomDir({ wisdomDir: `${explicitWisdom}/../escape` }), isCode('UNSAFE_WISDOM_PATH'));
+    assert.throws(() => resolveWisdomDir({ wisdomDir: `${explicitWisdom}:hidden_stream` }), isCode('UNSAFE_WISDOM_PATH'));
+
+    // 3. Reject symlinks/junctions on wisdomDir
+    const realTarget = path.join(tmpBase, 'real-dir');
+    const linkTarget = path.join(tmpBase, 'linked-wisdom');
+    fs.mkdirSync(realTarget, { recursive: true });
+    let createdLink = false;
+    try {
+      fs.symlinkSync(realTarget, linkTarget, process.platform === 'win32' ? 'junction' : 'dir');
+      createdLink = true;
+    } catch {
+      createdLink = false;
+    }
+    if (createdLink) {
+      assert.throws(() => resolveWisdomDir({ wisdomDir: linkTarget }), isCode('SYMLINK_FORBIDDEN_IN_WISDOM'));
+    }
+
+    // 4. Reject prototype-pollution own properties in proposal JSON
+    ensureWisdomInitialized({ wisdomDir: explicitWisdom, nowDate: '2026-12-01' });
+    const polluted = JSON.parse('{"ops":[{"op":"ADD","__proto__":{"polluted":true}}]}');
+    assert.throws(
+      () => validateRetroProposal({ proposal: polluted, wisdomDir: explicitWisdom }),
+      isCode('PROTOTYPE_POLLUTION_KEY_REJECTED')
+    );
+
+    // 5. Stale dead-PID `wisdom.lock` automatic recovery
+    const lockDir = path.join(explicitWisdom, 'wisdom.lock');
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify({ pid: 99999999, ts: Date.now() - 1000 }), 'utf8');
+    const voteRes = voteWisdom({ wisdomDir: explicitWisdom, id: 'M-01', vote: 'up', nowDate: '2026-12-02' });
+    assert.equal(voteRes.ok, true);
+    assert.equal(fs.existsSync(lockDir), false, 'stale wisdom.lock must be recovered and cleaned up');
+
+    // 6. sanitizeWisdomText strips Windows/macOS/Linux personal home paths and secret tokens
+    const dirty = [
+      '日志位于 C:\\Users\\alice_dev\\project\\run.log 与 /Users/bob.research/exp/out.json 和 /home/charlie99/work',
+      '密钥 sk-proj-1234567890abcdefABCDEF ghp_abcdefghijklmnopqrstuvwxyz123456 AKIA1234567890ABCDEF',
+    ].join(' | ');
+    const cleaned = sanitizeWisdomText(dirty);
+    assert.equal(cleaned.includes('alice_dev'), false);
+    assert.equal(cleaned.includes('bob.research'), false);
+    assert.equal(cleaned.includes('charlie99'), false);
+    assert.match(cleaned, /~\\project\\run\.log|~\/project\/run\.log/);
+    assert.equal(cleaned.includes('sk-proj-'), false);
+    assert.equal(cleaned.includes('ghp_'), false);
+    assert.equal(cleaned.includes('AKIA1234'), false);
+    assert.match(cleaned, /\[REDACTED\]/);
+  } finally {
+    rmTmp(tmpBase);
+  }
+});
+
+test('T154. [v2.2 Out-of-the-Box Seeds & Health] ensureWisdomInitialized seeds 18 plain-Chinese rules (M-01..M-18, 3 per axis across 6 files) with dual timestamps, 6 slots, MANIFEST <=60L, and inspectWisdomHealth passes', () => {
+  const wisdomDir = makeTmpDir('eureka-t154-wisdom-');
+  try {
+    const init1 = ensureWisdomInitialized({ wisdomDir, slug: SLUG, nowDate: '2026-06-01' });
+    assert.equal(init1.ok, true);
+    assert.equal(init1.createdFresh, true);
+    assert.equal(init1.generation, 'gen-001');
+    assert.equal(init1.methodologyCount, 18);
+    assert.equal(init1.cardCount, 0);
+    assert.equal(SEED_METHODOLOGY_RULES.length, 18);
+
+    // Idempotent second call never clobbers
+    const init2 = ensureWisdomInitialized({ wisdomDir, slug: SLUG, nowDate: '2026-06-15' });
+    assert.equal(init2.createdFresh, false);
+    assert.equal(init2.createdAt, '2026-06-01');
+
+    const idx = JSON.parse(fs.readFileSync(path.join(wisdomDir, 'index.json'), 'utf8'));
+    assert.equal(idx.schemaVersion, 1);
+    assert.equal(idx.freshnessDays, 180);
+    assert.equal(idx.methodology.length, 18);
+
+    const axisCounts = new Map();
+    for (let i = 1; i <= 18; i++) {
+      const expectedId = `M-${String(i).padStart(2, '0')}`;
+      const rule = idx.methodology.find((m) => m.id === expectedId);
+      assert.ok(rule, `Missing seed rule ${expectedId}`);
+      assert.equal(rule.createdAt, '2026-06-01');
+      assert.equal(rule.updatedAt, '2026-06-01');
+      assert.ok(Array.isArray(rule.triggers) && rule.triggers.length >= 1);
+      assert.ok(rule.coreAction.length >= 15);
+      assert.ok(rule.sharpQuestion.length >= 10);
+      assert.ok(rule.quickProbe.length >= 10);
+      assert.ok(rule.antiDogma.length >= 10);
+      assert.deepEqual(rule.utility, { seed: true, upvotes: 0, downvotes: 0, verifiedTopicsCount: 0 });
+      assert.equal(rule.netScore, 0);
+      axisCounts.set(rule.axis, (axisCounts.get(rule.axis) || 0) + 1);
+    }
+    assert.equal(axisCounts.size, 6);
+    for (const [, count] of axisCounts) {
+      assert.equal(count, 3, 'Each of the 6 methodology axes must have 3 out-of-the-box seeds');
+    }
+
+    const manifestLines = fs.readFileSync(path.join(wisdomDir, 'MANIFEST.md'), 'utf8').trimEnd().split(/\r?\n/);
+    assert.ok(manifestLines.length <= MANIFEST_MAX_LINES, `MANIFEST.md has ${manifestLines.length} lines (>60)`);
+
+    const health = inspectWisdomHealth({ wisdomDir, slug: SLUG, nowDate: '2026-06-02' });
+    assert.equal(health.ok, true, health.issues.join('; '));
+    assert.equal(health.healthy, true);
+    assert.equal(health.ready, true);
+    assert.equal(health.methodologyCount, 18);
+  } finally {
+    rmTmp(wisdomDir);
+  }
+});
+
+test('T155. [v2.2 Layer-1 Guards] TASK_SPECIFIC_DEMOTE_TO_KB rejects dataset/framework/path specifics in Layer 1, and <=6/axis capacity enforces AXIS_CAPACITY_EXCEEDED unless paired with DELETE or lower-netScore auto-eviction', () => {
+  const wisdomDir = makeTmpDir('eureka-t155-wisdom-');
+  const ws = makeTmpDir('eureka-t155-ws-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-07-01' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'autonomous' });
+
+    // 1. Dataset, library/version, and file-path terms in Layer-1 are rejected with TASK_SPECIFIC_DEMOTE_TO_KB
+    for (const badText of [
+      '在 CIFAR-10 和 GSM8K 数据集上先做5分钟学习率预热',
+      '升级 PyTorch 2.4 与 FlashAttention 内核避免显存碎片',
+      '优先检查 src/trainer/loop.py 中的梯度裁剪顺序',
+    ]) {
+      assert.throws(
+        () =>
+          validateRetroProposal({
+            wisdomDir,
+            proposal: {
+              ops: [
+                {
+                  op: 'ADD',
+                  layer: 'methodology',
+                  axis: '01-see-big-from-small',
+                  title: badText,
+                  coreAction: badText,
+                },
+              ],
+            },
+          }),
+        isCode('TASK_SPECIFIC_DEMOTE_TO_KB'),
+        badText
+      );
+    }
+
+    // 2. Fill axis 01 from 3 rules up to full capacity (6 rules)
+    const addThree = [1, 2, 3].map((n) => ({
+      op: 'ADD',
+      layer: 'methodology',
+      axis: '01-see-big-from-small',
+      title: `通用缩微排障铁律扩展第${n}条先拆单变量看主效应`,
+      coreAction: `每次只拨动一个核心控制旋钮在缩微样本上核对单调趋势第${n}步，确认因果干净再组合。`,
+    }));
+    proposeRetro({ cwd: ws, wisdomDir, proposal: { ops: addThree }, nowDate: '2026-07-02' });
+    const appRes = applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-07-02' });
+    assert.equal(appRes.methodologyCount, 21);
+
+    // 3. 7th rule on full axis fails with AXIS_CAPACITY_EXCEEDED when all existing rules have netScore >= 0
+    assert.throws(
+      () =>
+        validateRetroProposal({
+          wisdomDir,
+          proposal: {
+            ops: [
+              {
+                op: 'ADD',
+                layer: 'methodology',
+                axis: '01-see-big-from-small',
+                title: '第七条无法硬塞进已满维度的方法论',
+                coreAction: '不淘汰旧规则直接往满额维度硬塞新条必须报错拦截。',
+              },
+            ],
+          },
+        }),
+      isCode('AXIS_CAPACITY_EXCEEDED')
+    );
+
+    // 4. Pairing DELETE + ADD on full axis succeeds cleanly
+    const paired = validateRetroProposal({
+      wisdomDir,
+      proposal: {
+        ops: [
+          { op: 'DELETE', layer: 'methodology', id: 'M-19', reason: '与新提炼准则合并置换' },
+          {
+            op: 'ADD',
+            layer: 'methodology',
+            axis: '01-see-big-from-small',
+            title: '配对淘汰旧条后补入的精炼微测试准则',
+            coreAction: '先淘汰同维度冗余旧条再写入更高概括度的新准则保持总容量恒定六条。',
+          },
+        ],
+      },
+    });
+    assert.equal(paired.ok, true);
+
+    // 5. Downvoting M-20 to netScore = -1 allows auto-evicting lowest netScore rule into deprecated.jsonl!
+    voteWisdom({ wisdomDir, id: 'M-20', vote: 'down', note: '实测过于琐碎', nowDate: '2026-07-03' });
+    proposeRetro({
+      cwd: ws,
+      wisdomDir,
+      nowDate: '2026-07-03',
+      proposal: {
+        ops: [
+          {
+            op: 'ADD',
+            layer: 'methodology',
+            axis: '01-see-big-from-small',
+            title: '自动挤出负分旧规则的新提炼微测试铁律',
+            coreAction: '当维度满六条但存在负效用分旧规则时，自动把最低分旧条移入废弃账本并腾位入库。',
+          },
+        ],
+      },
+    });
+    const evictApply = applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-07-03' });
+    assert.equal(evictApply.methodologyCount, 21, 'Axis stays bounded at 6 rules (total 21)');
+    const depRaw = fs.readFileSync(path.join(wisdomDir, 'deprecated.jsonl'), 'utf8');
+    assert.match(depRaw, /M-20/);
+    assert.match(depRaw, /AUTO_EVICTED_LOWEST_NET_SCORE/);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T156. [v2.2 Layer-2 Pyramid & Locks] 4-level summary pyramid line budgets, topic-family alias/Jaccard folder merging, MISSING_PRECONDITION_LOCK, and 3-way MISSING_PITFALL_TAXONOMY', () => {
+  const wisdomDir = makeTmpDir('eureka-t156-wisdom-');
+  const ws = makeTmpDir('eureka-t156-ws-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-08-01' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'autonomous' });
+
+    // 1. Missing validWhen / invalidWhen throws MISSING_PRECONDITION_LOCK
+    assert.throws(
+      () =>
+        validateRetroProposal({
+          wisdomDir,
+          proposal: { ops: [sampleKbOp({ validWhen: '', invalidWhen: '' })] },
+        }),
+      isCode('MISSING_PRECONDITION_LOCK')
+    );
+
+    // 2. pitfalls-and-dead-ends without 3-way failureCategory throws MISSING_PITFALL_TAXONOMY
+    assert.throws(
+      () =>
+        validateRetroProposal({
+          wisdomDir,
+          proposal: {
+            ops: [
+              sampleKbOp({
+                category: 'pitfalls-and-dead-ends',
+                failureCategory: '',
+                title: '直接全通道共享单一缩放因子导致长文本崩溃',
+              }),
+            ],
+          },
+        }),
+      isCode('MISSING_PITFALL_TAXONOMY')
+    );
+
+    // 3. Apply foundations + verified-insights + pitfalls-and-dead-ends; verify same-topic Jaccard folder merge!
+    proposeRetro({
+      cwd: ws,
+      wisdomDir,
+      nowDate: '2026-08-02',
+      proposal: {
+        ops: [
+          sampleKbOp({
+            category: 'foundations',
+            topicFamily: 'kv-cache-quantization',
+            title: '键值缓存显存占用随序列与批大小线性膨胀主因',
+            summary: '解码阶段历史键向量在少量固定通道上持续出现超过均值二十倍的离群幅值。',
+          }),
+          sampleKbOp({
+            category: 'verified-insights',
+            // Slightly different phrasing of the same topic family -> must auto-merge into `kv-cache-quantization/`!
+            topicFamily: 'KV Cache Quantization Compression',
+            title: '首尾锚点保护配合按通道分桶量化实现近无损四比特压缩',
+            summary: '保留前4个汇聚位置高精度并对历史键按通道量化，长文本吞吐提升2.3倍且困惑度恶化小于0.05。',
+          }),
+          sampleKbOp({
+            category: 'pitfalls-and-dead-ends',
+            topicFamily: 'kv-cache-quantization',
+            failureCategory: 'DATA_OR_EVAL_TRAP',
+            title: '仅用短句平均困惑度评测长上下文缓存压缩会严重漏检大海捞针退化',
+            summary: '短窗口平均困惑度对远距离精确检索失效极不敏感，必须补做跨位置精确召回压测。',
+          }),
+        ],
+      },
+    });
+    const applied = applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-08-02' });
+    assert.equal(applied.cardCount, 3);
+
+    const famDir = path.join(wisdomDir, '02-knowledge-base', 'ai-ml', 'kv-cache-quantization');
+    assert.equal(fs.existsSync(famDir), true, 'Topic family folder must exist');
+    const aiMlSubdirs = fs
+      .readdirSync(path.join(wisdomDir, '02-knowledge-base', 'ai-ml'), { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name);
+    assert.deepEqual(aiMlSubdirs, ['kv-cache-quantization'], 'Variant topic naming must merge into existing topic family folder');
+
+    const manifestLines = fs.readFileSync(path.join(wisdomDir, 'MANIFEST.md'), 'utf8').trimEnd().split(/\r?\n/);
+    const domainMapLines = fs
+      .readFileSync(path.join(wisdomDir, '02-knowledge-base', 'ai-ml', '_domain-map.md'), 'utf8')
+      .trimEnd()
+      .split(/\r?\n/);
+    const overviewText = fs.readFileSync(path.join(famDir, '_overview.md'), 'utf8');
+    const overviewLines = overviewText.trimEnd().split(/\r?\n/);
+    const pitfallMd = fs.readFileSync(path.join(famDir, 'pitfalls-and-dead-ends.md'), 'utf8');
+
+    assert.ok(manifestLines.length <= MANIFEST_MAX_LINES);
+    assert.ok(domainMapLines.length <= DOMAIN_MAP_MAX_LINES);
+    assert.ok(overviewLines.length <= TOPIC_OVERVIEW_MAX_LINES);
+    assert.match(overviewText, /创建时间.*2026-08-02/);
+    assert.match(overviewText, /更新时间.*2026-08-02/);
+    assert.match(pitfallMd, /\[数据\/评测陷阱\]/);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T157. [v2.2 Deduplication & Contradiction Supersede] Jaccard >= 0.62 throws DUPLICATE_KB_ENTRY_MUST_MERGE naming existing KB-xxxx, UPDATE increments verifiedCount, and SUPERSEDE/DELETE retires contradicted cards into deprecated.jsonl', () => {
+  const wisdomDir = makeTmpDir('eureka-t157-wisdom-');
+  const ws = makeTmpDir('eureka-t157-ws-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-08-10' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'autonomous' });
+
+    proposeRetro({ cwd: ws, wisdomDir, nowDate: '2026-08-10', proposal: { ops: [sampleKbOp()] } });
+    applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-08-10' });
+
+    // 1. Near-duplicate ADD in same (domain, topicFamily, category) rejected with DUPLICATE_KB_ENTRY_MUST_MERGE + KB-0001
+    assert.throws(
+      () =>
+        validateRetroProposal({
+          wisdomDir,
+          proposal: {
+            ops: [
+              sampleKbOp({
+                title: '首尾锚点注意力分桶保护显著降低4比特量化困惑度损失实测',
+                summary: '将前4个汇聚词元与最近窗口保留高精度，仅对中段历史键向量做按通道对称量化，在长上下文下几乎无损。',
+              }),
+            ],
+          },
+        }),
+      (err) => {
+        assert.equal(err.code, 'DUPLICATE_KB_ENTRY_MUST_MERGE');
+        assert.equal(err.existingId, 'KB-0001');
+        assert.match(err.message, /KB-0001/);
+        return true;
+      }
+    );
+
+    // 2. UPDATE merges summary, preserves createdAt, refreshes updatedAt, and increments verifiedCount
+    proposeRetro({
+      cwd: ws,
+      wisdomDir,
+      nowDate: '2026-08-25',
+      proposal: {
+        ops: [
+          {
+            op: 'UPDATE',
+            layer: 'knowledge-base',
+            id: 'KB-0001',
+            summary: '保留前4个汇聚词元与最近64词元窗口高精度并对中段按通道量化，在32K至128K多基准复核依然无损。',
+          },
+        ],
+      },
+    });
+    applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-08-25' });
+    let idx = JSON.parse(fs.readFileSync(path.join(wisdomDir, 'index.json'), 'utf8'));
+    assert.equal(idx.cards[0].id, 'KB-0001');
+    assert.equal(idx.cards[0].createdAt, '2026-08-10');
+    assert.equal(idx.cards[0].updatedAt, '2026-08-25');
+    assert.equal(idx.cards[0].verifiedCount, 2);
+
+    // 3. Add a linked card KB-0002, then SUPERSEDE KB-0001 -> KB-0003 and verify deprecated.jsonl + broken link removal!
+    proposeRetro({
+      cwd: ws,
+      wisdomDir,
+      nowDate: '2026-08-26',
+      proposal: {
+        ops: [
+          sampleKbOp({
+            category: 'foundations',
+            title: '跨层注意力头汇聚强度呈幂律分化',
+            summary: '底层注意力分布较均匀而中高层仅少数头承担全局汇聚锚点职责。',
+            links: { relatedCards: ['KB-0001'], isomorphicCards: [] },
+          }),
+        ],
+      },
+    });
+    applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-08-26' });
+
+    proposeRetro({
+      cwd: ws,
+      wisdomDir,
+      nowDate: '2026-09-01',
+      proposal: {
+        ops: [
+          sampleKbOp({
+            op: 'SUPERSEDE',
+            supersedes: 'KB-0001',
+            reason: '多轮动态滑动推理下固定前4位在大规模代码续写上出现局部漂移，改用动态高范数锚点选择更稳',
+            title: '动态高范数锚点选择替代固定首词元窗口实现稳定长程量化',
+            summary: '在线跟踪键向量通道最大范数动态保留前1%异常词元高精度，消除代码续写场景下的首词元假设失效。',
+          }),
+        ],
+      },
+    });
+    applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-09-01' });
+
+    idx = JSON.parse(fs.readFileSync(path.join(wisdomDir, 'index.json'), 'utf8'));
+    assert.equal(idx.cards.some((c) => c.id === 'KB-0001'), false, 'Superseded KB-0001 must leave active index');
+    const kb2 = idx.cards.find((c) => c.id === 'KB-0002');
+    assert.equal(kb2.links.relatedCards.includes('KB-0001'), false, 'Broken link to retired KB-0001 must be stripped');
+
+    const depRecords = fs
+      .readFileSync(path.join(wisdomDir, 'deprecated.jsonl'), 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    const kb1Dep = depRecords.find((d) => d.id === 'KB-0001');
+    assert.ok(kb1Dep);
+    assert.equal(kb1Dep.supersededBy, 'KB-0003');
+    assert.match(kb1Dep.reason, /动态高范数/);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T158. [v2.2 Zettelkasten Back-Links & <5ms Search] Reciprocal isomorphicCards/relatedCards back-links, <5ms warm indexed queryWisdom, and --transfer cross-domain structural discovery', () => {
+  const wisdomDir = makeTmpDir('eureka-t158-wisdom-');
+  const ws = makeTmpDir('eureka-t158-ws-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-09-10' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'autonomous' });
+
+    // Seed Card A in systems-net, then Card B in ai-ml linking isomorphicCards: ['KB-0001']
+    proposeRetro({
+      cwd: ws,
+      wisdomDir,
+      nowDate: '2026-09-10',
+      proposal: {
+        ops: [
+          {
+            op: 'ADD',
+            layer: 'knowledge-base',
+            domain: 'systems-net',
+            topicFamily: 'tail-latency-cache',
+            category: 'verified-insights',
+            title: '重尾突发流量下小容量绕行缓冲隔离大象流防阻塞',
+            summary: '用轻量高命中快表服务95%老鼠流，将5%突发大象流分流到独立顺序环形缓冲消除队头阻塞。',
+            relationalSignature: '少数极端长尾重负载样本 -> 全局共享队列或步长被拖垮 -> 快慢双车道分流隔离异常尖峰',
+            validWhen: '请求大小或响应耗时呈明显帕累托偏态分布且队头阻塞占尾延迟主因',
+            invalidWhen: '所有请求体积均匀且分流判别开销接近实际服务耗时',
+          },
+          sampleKbOp({
+            links: { relatedCards: [], isomorphicCards: ['KB-0001'] },
+            relationalSignature: '少数极端长尾重负载样本 -> 全局共享量化步长被拖垮 -> 快慢双车道分流隔离异常尖峰',
+          }),
+        ],
+      },
+    });
+    applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-09-10' });
+
+    // 1. Verify automatic reciprocal Zettelkasten back-link on KB-0001 -> KB-0002 in BOTH index.json and Markdown!
+    const idx = JSON.parse(fs.readFileSync(path.join(wisdomDir, 'index.json'), 'utf8'));
+    const cardSys = idx.cards.find((c) => c.id === 'KB-0001');
+    const cardAi = idx.cards.find((c) => c.id === 'KB-0002');
+    assert.deepEqual(cardAi.links.isomorphicCards, ['KB-0001']);
+    assert.deepEqual(cardSys.links.isomorphicCards, ['KB-0002'], 'Reciprocal back-link must be auto-added on Card A');
+    const sysMd = fs.readFileSync(
+      path.join(wisdomDir, '02-knowledge-base', 'systems-net', 'tail-latency-cache', 'verified-insights.md'),
+      'utf8'
+    );
+    assert.match(sysMd, /跨界同构：`KB-0002`/);
+
+    // 2. Warm in-memory `mtimeMs` cache once, then assert `<5ms` indexed search latency!
+    queryWisdom({ wisdomDir, domain: 'ai-ml', query: '按通道对称量化', nowDate: '2026-09-12' });
+    const t0 = performance.now();
+    const normalRes = queryWisdom({
+      wisdomDir,
+      domain: 'ai-ml',
+      topicFamily: 'kv-cache-quantization',
+      query: '量化离群尖峰分桶',
+      nowDate: '2026-09-12',
+    });
+    const wallMs = performance.now() - t0;
+    assert.ok(wallMs < 5 && normalRes.elapsedMs < 5, `Expected warm queryWisdom < 5ms, took ${wallMs.toFixed(2)}ms`);
+    assert.equal(normalRes.cardMatches[0].id, 'KB-0002');
+
+    // 3. Cross-domain `--transfer` from `ai-ml` discovers `systems-net` isomorphic card KB-0001 & excludes same-domain ai-ml!
+    const transferRes = queryWisdom({
+      wisdomDir,
+      domain: 'ai-ml',
+      topicFamily: 'kv-cache-quantization',
+      query: '长尾重负载 快慢双车道分流',
+      transfer: true,
+      nowDate: '2026-09-12',
+    });
+    assert.equal(transferRes.transfer, true);
+    assert.ok(transferRes.cardMatches.length >= 1);
+    assert.equal(transferRes.cardMatches[0].id, 'KB-0001');
+    assert.equal(transferRes.cardMatches[0].domain, 'systems-net');
+    assert.equal(transferRes.cardMatches.some((c) => c.domain === 'ai-ml'), false);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T159. [v2.2 >180d Staleness Banner & Renewal] Cards with updatedAt > 180d emit [⏳ 陈旧待复验] in queryWisdom & <=42-line worker injection, and retro vote --vote up|renew refreshes updatedAt', () => {
+  const wisdomDir = makeTmpDir('eureka-t159-wisdom-');
+  const ws = makeTmpDir('eureka-t159-ws-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-01-01' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'autonomous' });
+
+    proposeRetro({ cwd: ws, wisdomDir, nowDate: '2026-01-10', proposal: { ops: [sampleKbOp()] } });
+    applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-01-10' });
+
+    // Query 200 days later (`2026-07-30` > 180 days since `2026-01-10`)
+    const staleQuery = queryWisdom({
+      wisdomDir,
+      domain: 'ai-ml',
+      topicFamily: 'kv-cache-quantization',
+      nowDate: '2026-07-30',
+    });
+    assert.equal(staleQuery.cardMatches[0].isStale, true);
+    assert.ok(staleQuery.cardMatches[0].ageDays > 180);
+    assert.match(staleQuery.formatted, /\[⏳ 陈旧待复验：上次更新于 2026-01-10（距今 \d+ 天）/);
+
+    const digestStale = buildWorkerWisdomInjection({
+      wisdomDir,
+      role: 'res-specialist',
+      phase: 'P2',
+      csDomain: 'ai-ml',
+      topicTitle: 'kv-cache-quantization',
+      nowDate: '2026-07-30',
+    });
+    const digestLines = digestStale.split('\n');
+    assert.ok(digestLines.length <= WORKER_INJECTION_MAX_LINES, `Worker digest exceeded 42 lines (${digestLines.length})`);
+    assert.match(digestStale, /⏳ 陈旧待复验/);
+
+    // `retro vote --id KB-0001 --vote renew` refreshes `updatedAt` to `2026-07-30` while preserving `createdAt: 2026-01-10`!
+    const renewed = voteWisdom({
+      wisdomDir,
+      id: 'KB-0001',
+      vote: 'renew',
+      topicId: 'T2',
+      note: '已在最新开源框架与硬件复核依然成立',
+      nowDate: '2026-07-30',
+    });
+    assert.equal(renewed.createdAt, '2026-01-10');
+    assert.equal(renewed.updatedAt, '2026-07-30');
+
+    const freshQuery = queryWisdom({
+      wisdomDir,
+      domain: 'ai-ml',
+      topicFamily: 'kv-cache-quantization',
+      nowDate: '2026-07-31',
+    });
+    assert.equal(freshQuery.cardMatches[0].isStale, false);
+    assert.equal(freshQuery.formatted.includes('⏳ 陈旧待复验'), false);
+
+    const utilLedger = fs
+      .readFileSync(path.join(wisdomDir, 'utility-ledger.jsonl'), 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    assert.equal(utilLedger.some((u) => u.id === 'KB-0001' && u.action === 'RENEW'), true);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T160. [v2.2 Contrastive Harvester] harvestSessionSignals extracts Pair A (kickoffNote + user decision choices) and Pair B (breakthrough vs dead-end/challenged rounds, reviews, repro reports) sanitized to retro-harvest.json', () => {
+  const ws = makeTmpDir('eureka-t160-ws-');
+  try {
+    initProjectWorkspace({
+      cwd: ws,
+      mode: 'greenfield',
+      csDomain: 'systems-net',
+      interactionMode: 'interactive',
+      requireKickoff: true,
+    });
+    fs.writeFileSync(path.join(ws, 'work', 'PORTFOLIO.md'), '# 开题总览\n- 聚焦零拷贝环形队列延迟优化。\n', 'utf8');
+    kickoffApprove({
+      cwd: ws,
+      note: '优先极简无锁确定性方案，路径 C:\\Users\\secret_user\\repo 与 token sk-ant-secret1234567890abcdef',
+    });
+
+    const dec = requestOrRecordDecision({
+      cwd: ws,
+      kind: 'TACTICAL_PIVOT',
+      topicId: 'T1',
+      title: '切换批处理唤醒阈值',
+      originalPlan: '每次入队都系统调用唤醒消费者',
+      finding: '系统调用上下文切换占掉78%尾延迟',
+    });
+    approveDecision({ cwd: ws, id: dec.decisionId, choice: 'A', note: '同意改用自适应空队列单次唤醒' });
+
+    memoryLockBaselines({
+      cwd: ws,
+      topic: 'T1',
+      primaryMetricKey: 'qps',
+      baselines: [
+        {
+          slug: 'sota-ring',
+          name: 'SOTA Ring',
+          role: 'open-sota',
+          repoUrl: 'https://github.com/org/sota-ring',
+          commit: 'abcdef1',
+          metrics: { qps: 100 },
+        },
+      ],
+    });
+
+    // Record a failed round in ledger + review + repro report
+    appendLedgerEntry({
+      cwd: ws,
+      entryId: 'E-FAIL-1',
+      round: 1,
+      csDomain: 'systems-net',
+      hypothesis: '全局自旋锁忙等',
+      atomicChange: 'spinlock',
+      metrics: { qps: 82 },
+      outcomeType: 'NEGATIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'PRUNE',
+      selectionRationale: '多核争用导致缓存行抖动退化',
+    });
+    appendLedgerEntry({
+      cwd: ws,
+      entryId: 'E-WIN-2',
+      round: 2,
+      csDomain: 'systems-net',
+      hypothesis: '自适应水位线单次唤醒无锁批提交',
+      atomicChange: 'watermark-batch',
+      metrics: { qps: 145 },
+      outcomeType: 'POSITIVE',
+      reviewVerdict: 'PASS',
+      evolveDecision: 'KEEP',
+    });
+    fs.writeFileSync(path.join(ws, 'work', 'reviews', 'r02-review.md'), 'VERDICT: PASS — 等核数公平吞吐提升45%\n', 'utf8');
+    fs.writeFileSync(path.join(ws, 'work', 'repro-reports', 'r02-repro.md'), 'REPRO_VERDICT: REPRODUCIBLE\n', 'utf8');
+
+    const res = harvestSessionSignals({ cwd: ws, topicId: 'T1' });
+    assert.equal(res.ok, true);
+    assert.equal(fs.existsSync(res.harvestPath), true);
+    assert.equal(res.harvest.csDomain, 'systems-net');
+    assert.equal(res.harvest.contrastivePairA.userDecisionCount, 1);
+    assert.match(res.harvest.contrastivePairA.kickoffNote, /优先极简无锁确定性方案/);
+    assert.equal(res.harvest.contrastivePairA.kickoffNote.includes('secret_user'), false);
+    assert.equal(res.harvest.contrastivePairA.kickoffNote.includes('sk-ant-'), false);
+    assert.ok(res.harvest.contrastivePairB.failedOrDeadEndRounds.length >= 1);
+    assert.ok(res.harvest.contrastivePairB.breakthroughRounds.length >= 1);
+    assert.equal(res.harvest.contrastivePairB.reviews.length, 1);
+    assert.equal(res.harvest.contrastivePairB.reproReports.length, 1);
+  } finally {
+    rmTmp(ws);
+  }
+});
+
+test('T161. [v2.2 Curator Zero-Trust Ownership & Stop Gate] isCuratorRole BUILT_IN_INVARIANTS allow work/plan/** + memory/retro-* only, doc check enforces <=55L zero-jargon RETRO_REPORT.md, and stop-gate enforces CURATOR_STATUS', () => {
+  const wisdomDir = makeTmpDir('eureka-t161-wisdom-');
+  const ws = makeTmpDir('eureka-t161-ws-');
+  try {
+    assert.equal(VALID_RETRO_MODES.has('manual') && VALID_RETRO_MODES.has('auto') && VALID_RETRO_MODES.has('off'), true);
+    assert.equal(isCuratorRole('res-curator', 'res-curator'), true);
+    assert.equal(isCuratorRole('res-curator-1', 'res-curator'), true);
+
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-10-01' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'autonomous' });
+
+    // 1. Hard Kernel Invariants for @res-curator
+    assert.equal(
+      checkSwarmOwnership({ cwd: ws, filePath: 'work/plan/RETRO_REPORT.md', explicitRole: 'res-curator' }).allowed,
+      true
+    );
+    assert.equal(
+      checkSwarmOwnership({
+        cwd: ws,
+        filePath: `.${SLUG}/memory/retro-harvest.json`,
+        explicitRole: 'res-curator',
+      }).allowed,
+      true
+    );
+    for (const forbidden of [
+      'work/deliverables/final.md',
+      'work/drafts/paper.md',
+      'work/topics/T1/TOPIC.md',
+      'work/baselines/sota/run.py',
+      'work/framework/evaluator/eval.py',
+      'work/reviews/r1.md',
+      'work/repro-reports/repro.md',
+      `.${SLUG}/memory/retro-history.jsonl`,
+      `.${SLUG}/project.json`,
+    ]) {
+      const check = checkSwarmOwnership({ cwd: ws, filePath: forbidden, explicitRole: 'res-curator' });
+      assert.equal(check.allowed, false, `Expected @res-curator to be blocked on "${forbidden}"`);
+    }
+
+    // 2. Stop gate blocks `eureka-research-swarm-curator` when CURATOR_STATUS or RETRO_REPORT.md is missing
+    const stopMissing = runHook(STOP_HOOK, ['--host', 'claude'], {
+      cwd: ws,
+      hook_event_name: 'SubagentStop',
+      session_id: 'cur-1',
+      agent_type: `${SLUG}-curator`,
+      last_assistant_message: '我已经整理完本轮经验。',
+    });
+    assert.match(stopMissing.stdout, /DELIVERY_CONTRACT_UNMET/);
+    assert.match(stopMissing.stdout, /CURATOR_STATUS/);
+
+    const stopHallucinated = runHook(STOP_HOOK, ['--host', 'claude'], {
+      cwd: ws,
+      hook_event_name: 'SubagentStop',
+      session_id: 'cur-2',
+      agent_type: `${SLUG}-curator`,
+      last_assistant_message: 'CURATOR_STATUS: PROPOSED',
+    });
+    assert.match(stopHallucinated.stdout, /RETRO_REPORT\.md/);
+
+    // 3. Valid `proposeRetro` produces <=55-line zero-jargon RETRO_REPORT.md passing both `doc check` and `stop-gate.mjs`
+    const prop = proposeRetro({ cwd: ws, wisdomDir, nowDate: '2026-10-01', proposal: { ops: [sampleKbOp()] } });
+    const reportLines = prop.retroReport.trimEnd().split(/\r?\n/);
+    assert.ok(reportLines.length <= RETRO_REPORT_MAX_LINES);
+    const docOk = checkHumanDocs({ cwd: ws, requireTopicDoc: false, requireRetroReport: true });
+    assert.equal(docOk.ok, true, JSON.stringify(docOk.violations));
+
+    const stopPass = runHook(STOP_HOOK, ['--host', 'claude'], {
+      cwd: ws,
+      hook_event_name: 'SubagentStop',
+      session_id: 'cur-3',
+      agent_type: `${SLUG}-curator`,
+      last_assistant_message: '已完成复盘提案并生成报告。 CURATOR_STATUS: PROPOSED',
+    });
+    assert.equal(stopPass.stdout.trim(), '');
+
+    // 4. Corrupting RETRO_REPORT.md with >55 lines or internal camelCase jargon fails `doc check` and `stop-gate.mjs`
+    fs.writeFileSync(
+      path.join(ws, 'work', 'plan', 'RETRO_REPORT.md'),
+      '# 违规报告\n- 暴露内部字段 pendingRetroApproval 与 relationalSignature\n' + '行\n'.repeat(60),
+      'utf8'
+    );
+    const docBad = checkHumanDocs({ cwd: ws, requireTopicDoc: false, requireRetroReport: true });
+    assert.equal(docBad.ok, false);
+    assert.equal(docBad.violations.some((v) => v.rule === 'MAX_LINES_EXCEEDED'), true);
+    assert.equal(docBad.violations.some((v) => v.rule === 'MACHINE_JARGON_FORBIDDEN'), true);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T162. [v2.2 Manual Mode Turn-Yield Anti-Self-Approval] interactive -> manual default, SELF_APPROVAL_SAME_TURN_BLOCKED, MANUAL_RETRO_APPROVAL_REQUIRED, FORBIDDEN_WORKER_GOVERNANCE_APPROVAL, fake Stop spoof rejection, and real host Stop certification', () => {
+  const wisdomDir = makeTmpDir('eureka-t162-wisdom-');
+  const wsAuto = makeTmpDir('eureka-t162-auto-');
+  const wsManual = makeTmpDir('eureka-t162-manual-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-10-05' });
+
+    // 1. project-init auto-defaults: autonomous -> auto, interactive -> manual
+    const pAuto = initProjectWorkspace({ cwd: wsAuto, mode: 'greenfield', interactionMode: 'autonomous' });
+    assert.equal(pAuto.retroMode, 'auto');
+    assert.equal(pAuto.project.pendingRetroApproval, null);
+
+    const pMan = initProjectWorkspace({ cwd: wsManual, mode: 'greenfield', interactionMode: 'interactive' });
+    assert.equal(pMan.retroMode, 'manual');
+    assert.equal(validateProjectManifestObject(pMan.project, 'project.json', SLUG).ok, true);
+
+    // 2. proposeRetro in manual mode locks `pendingRetroApproval` with `awaitingTurnYield: true`
+    const prop = proposeRetro({ cwd: wsManual, wisdomDir, nowDate: '2026-10-05', proposal: { ops: [sampleKbOp()] } });
+    assert.equal(prop.locked, true);
+    assert.equal(prop.retroApprovalRequired, true);
+    assert.equal(readProject(wsManual).pendingRetroApproval.awaitingTurnYield, true);
+
+    // 3. Execution writes are blocked while pendingRetroApproval is active
+    const writeBlocked = checkSwarmOwnership({
+      cwd: wsManual,
+      filePath: 'work/topics/T1/methods/r01/model.py',
+      explicitRole: 'res-specialist',
+    });
+    assert.equal(writeBlocked.allowed, false);
+    assert.equal(writeBlocked.code, 'RETRO_APPROVAL_REQUIRED');
+
+    // 4. Same-turn self-approval, `--auto` bypass, same-turn policy switch, and worker role approval are ALL blocked!
+    assert.throws(() => applyRetro({ cwd: wsManual, wisdomDir, choice: 'A' }), isCode('SELF_APPROVAL_SAME_TURN_BLOCKED'));
+    assert.throws(() => applyRetro({ cwd: wsManual, wisdomDir, auto: true }), isCode('MANUAL_RETRO_APPROVAL_REQUIRED'));
+    assert.throws(() => setRetroPolicy({ cwd: wsManual, mode: 'auto' }), isCode('SELF_APPROVAL_SAME_TURN_BLOCKED'));
+    withEnv({ EUREKA_SWARM_ROLE: 'res-curator' }, () => {
+      assert.throws(() => applyRetro({ cwd: wsManual, wisdomDir, choice: 'A' }), isCode('FORBIDDEN_WORKER_GOVERNANCE_APPROVAL'));
+    });
+
+    // 5. Fake Stop spoofs (bare JSON pipe without session/assistant message, SubagentStop, CLI worker Stop, workspace-local transcript) MUST NOT flip awaitingTurnYield!
+    runHook(STOP_HOOK, ['--host', 'claude'], { cwd: wsManual, hook_event_name: 'Stop' });
+    runHook(STOP_HOOK, ['--host', 'claude'], {
+      cwd: wsManual,
+      hook_event_name: 'SubagentStop',
+      session_id: 'sub-cur',
+      agent_type: `${SLUG}-curator`,
+      last_assistant_message: 'CURATOR_STATUS: AWAITING_RETRO_APPROVAL',
+    });
+    runHook(
+      STOP_HOOK,
+      ['--host', 'codex'],
+      { cwd: wsManual, hook_event_name: 'Stop', session_id: 'cli-w1', last_assistant_message: 'done' },
+      { EUREKA_SWARM_WORKER_MODE: 'cli', EUREKA_SWARM_ROLE: 'res-curator' }
+    );
+    const fakeLocalTp = path.join(wsManual, 'work', 'plan', 'spoof-transcript.jsonl');
+    fs.writeFileSync(fakeLocalTp, '{"type":"USER_INPUT","content":"hi"}\n', 'utf8');
+    runHook(STOP_HOOK, ['--host', 'claude'], {
+      cwd: wsManual,
+      hook_event_name: 'Stop',
+      session_id: 'coord-session',
+      transcript_path: fakeLocalTp,
+      last_assistant_message: '请选择 A/B/C',
+    });
+    assert.equal(
+      readProject(wsManual).pendingRetroApproval.awaitingTurnYield,
+      true,
+      'Fake Stop spoofs must never certify turn yield'
+    );
+
+    // 6. Real top-level host Stop certifies prompt handoff -> next-turn `applyRetro` succeeds!
+    const realStop = runHook(STOP_HOOK, ['--host', 'codex'], {
+      cwd: wsManual,
+      hook_event_name: 'Stop',
+      session_id: 'codex-coordinator-main',
+      turn_id: 'turn-retro-1',
+      last_assistant_message: '已呈现 work/plan/RETRO_REPORT.md，请回复 A / B / C。',
+    });
+    assert.equal(realStop.status, 0, realStop.stderr);
+    assert.equal(readProject(wsManual).pendingRetroApproval.awaitingTurnYield, false);
+    assert.ok(readProject(wsManual).pendingRetroApproval.presentedAt);
+
+    // Even after turn yield, `--auto` is still forbidden in manual mode!
+    assert.throws(() => applyRetro({ cwd: wsManual, wisdomDir, auto: true }), isCode('MANUAL_RETRO_APPROVAL_REQUIRED'));
+
+    const approved = applyRetro({
+      cwd: wsManual,
+      wisdomDir,
+      choice: 'A',
+      note: '用户拍板全部入库',
+      nowDate: '2026-10-05',
+    });
+    assert.equal(approved.status, 'APPROVED');
+    assert.equal(approved.appliedCount, 1);
+    assert.equal(readProject(wsManual).pendingRetroApproval, null);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(wsAuto);
+    rmTmp(wsManual);
+  }
+});
+
+test('T163. [v2.2 Selective Choice B & Skip Choice C] Choice B applies only selected OP-k IDs, Choice C unlocks without mutating wisdom hub, and retro-history.jsonl records every decision', () => {
+  const wisdomDir = makeTmpDir('eureka-t163-wisdom-');
+  const ws = makeTmpDir('eureka-t163-ws-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-10-10' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'interactive' });
+
+    // 1. Propose 2 KB cards, yield turn, and select ONLY `OP-2` via Choice B
+    proposeRetro({
+      cwd: ws,
+      wisdomDir,
+      nowDate: '2026-10-10',
+      proposal: {
+        ops: [
+          sampleKbOp({ title: '候选卡片一暂不采纳', topicFamily: 'topic-alpha' }),
+          sampleKbOp({
+            domain: 'se-pl',
+            topicFamily: 'ast-fault-localization',
+            title: '候选卡片二按语法树最小变更切片定位回归根因',
+            summary: '将失败测试覆盖差异限制在最近提交触达的语法子树内可将排障候选集缩小八成。',
+          }),
+        ],
+      },
+    });
+    assert.equal(markRetroTurnYielded(ws).flipped, true);
+    const selRes = applyRetro({
+      cwd: ws,
+      wisdomDir,
+      choice: 'B',
+      onlyIds: 'OP-2',
+      note: '仅保留软件工程语法树定位经验',
+      nowDate: '2026-10-10',
+    });
+    assert.equal(selRes.status, 'SELECTIVE_APPLIED');
+    assert.equal(selRes.appliedCount, 1);
+    assert.equal(selRes.cardCount, 1);
+    assert.equal(selRes.generation, 'gen-002');
+
+    // 2. Propose another op, yield turn, and choose `C` (skip) -> wisdom stays at `gen-002` with 1 card!
+    proposeRetro({
+      cwd: ws,
+      wisdomDir,
+      nowDate: '2026-10-11',
+      proposal: {
+        ops: [sampleKbOp({ domain: 'theory-algo', topicFamily: 'graph-sketch', title: '本次跳过不入库的草稿经验' })],
+      },
+    });
+    assert.equal(markRetroTurnYielded(ws).flipped, true);
+    const skipRes = applyRetro({ cwd: ws, wisdomDir, choice: 'C', note: '样本量尚小先不入全局库', nowDate: '2026-10-11' });
+    assert.equal(skipRes.status, 'SKIPPED');
+    assert.equal(skipRes.appliedCount, 0);
+    assert.equal(readProject(ws).pendingRetroApproval, null);
+
+    const status = getRetroStatus({ cwd: ws, wisdomDir, nowDate: '2026-10-11' });
+    assert.equal(status.wisdom.generation, 'gen-002');
+    assert.equal(status.wisdom.cardCount, 1);
+    assert.equal(status.project.historyCount, 2);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T164. [v2.2 Share-Worktree Mirroring & TCB Rollback Guard] @res-curator proposeRetro in share worktree mirrors cleanly onto mainRoot, while rogue worktree/Bash tampering of pendingRetroApproval or retro-history.jsonl is rolled back', () => {
+  const wisdomDir = makeTmpDir('eureka-t164-wisdom-');
+  const ws = makeTmpDir('eureka-t164-ws-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-10-15' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'interactive' });
+
+    // Spawn `@res-curator` in an isolated `share` git worktree
+    const addCur = handleSwarmAction({
+      cwd: ws,
+      action: 'add',
+      name: 'res-curator',
+      workspace: 'share',
+      executionMode: 'subagent',
+      brief: 'Distill session experience in isolated share worktree',
+    });
+    const curatorWt = addCur.added[0].cwd;
+    assert.notEqual(path.resolve(curatorWt), path.resolve(ws));
+
+    // Capture companion `onlyControlPlane` TCB snapshot on `mainRoot` + worktree snapshot (exact Mode A Reactor lifecycle)
+    const wtSnap = capturePreTurnSnapshot({ cwd: curatorWt, role: 'res-curator', sessionId: 's-cur' });
+    const mainCtrlSnap = capturePreTurnSnapshot({
+      cwd: ws,
+      role: 'res-curator',
+      sessionId: 's-cur:ctrl',
+      onlyControlPlane: true,
+    });
+
+    // `@res-curator` runs `proposeRetro` from inside `curatorWt`
+    const prop = proposeRetro({ cwd: curatorWt, wisdomDir, nowDate: '2026-10-15', proposal: { ops: [sampleKbOp()] } });
+    assert.equal(prop.retroId, 'RETRO-001');
+    assert.equal(fs.existsSync(path.join(curatorWt, 'work', 'plan', 'RETRO_REPORT.md')), true);
+    assert.equal(fs.existsSync(path.join(ws, 'work', 'plan', 'RETRO_REPORT.md')), true);
+    assert.equal(fs.existsSync(path.join(ws, `.${SLUG}`, 'memory', 'retro-proposal.json')), true);
+    assert.equal(readProject(ws).pendingRetroApproval.retroId, 'RETRO-001');
+
+    // TCB post-turn verification on BOTH `curatorWt` and `mainRoot` MUST pass with 0 rollbacks!
+    const wtGuard = verifyAndRollbackPostTurn({
+      snapshot: wtSnap.snapshot,
+      cwd: curatorWt,
+      role: 'res-curator',
+      cleanupSnapshot: true,
+    });
+    const mainGuard = verifyAndRollbackPostTurn({
+      snapshot: mainCtrlSnap.snapshot,
+      cwd: ws,
+      role: 'res-curator',
+      cleanupSnapshot: true,
+    });
+    assert.deepEqual(wtGuard.rolledBackFiles, []);
+    assert.deepEqual(mainGuard.rolledBackFiles, []);
+    assert.equal(readProject(ws).pendingRetroApproval.retroId, 'RETRO-001');
+
+    // Now simulate a rogue worker/Bash script tampering with `project.json` (clearing `pendingRetroApproval` / flipping `awaitingTurnYield`)
+    // and forging an `APPROVED` line into `retro-history.jsonl`!
+    const rogueSnap = capturePreTurnSnapshot({
+      cwd: ws,
+      role: 'res-specialist',
+      sessionId: 's-rogue:ctrl',
+      onlyControlPlane: true,
+    });
+    const projPath = path.join(ws, `.${SLUG}`, 'project.json');
+    const tamperedProj = JSON.parse(fs.readFileSync(projPath, 'utf8'));
+    tamperedProj.pendingRetroApproval = null;
+    tamperedProj.retroMode = 'off';
+    fs.writeFileSync(projPath, JSON.stringify(tamperedProj, null, 2), 'utf8');
+
+    const histPath = path.join(ws, `.${SLUG}`, 'memory', 'retro-history.jsonl');
+    fs.mkdirSync(path.dirname(histPath), { recursive: true });
+    fs.writeFileSync(histPath, JSON.stringify({ retroId: 'RETRO-001', status: 'APPROVED', choice: 'A' }) + '\n', 'utf8');
+
+    const rogueVerify = verifyAndRollbackPostTurn({
+      snapshot: rogueSnap.snapshot,
+      cwd: ws,
+      role: 'res-specialist',
+      cleanupSnapshot: true,
+    });
+    assert.equal(rogueVerify.ok, false);
+    assert.equal(rogueVerify.rolledBackFiles.includes(`.${SLUG}/project.json`), true);
+    assert.equal(rogueVerify.rolledBackFiles.includes(`.${SLUG}/memory/retro-history.jsonl`), true);
+    assert.equal(readProject(ws).pendingRetroApproval.retroId, 'RETRO-001');
+    assert.equal(readProject(ws).pendingRetroApproval.awaitingTurnYield, true);
+    assert.equal(readProject(ws).retroMode, 'manual');
+    assert.equal(fs.existsSync(histPath), false);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T165. [v2.2 Portable MCP Board & Worker Wisdom Injection] Dynamic serverInfo.version, <=42L CLI prompt wisdom digest, 0ms swarm_wait retroApprovalRequired interrupt, RETRO_APPROVAL_REQUIRED add block, and post-apply Reactor resume', async () => {
+  const wisdomDir = makeTmpDir('eureka-t165-wisdom-');
+  const ws = makeTmpDir('eureka-t165-ws-');
+  const runnerDir = makeTmpDir('eureka-t165-runner-');
+  const traceFile = path.join(runnerDir, 'prompts.jsonl');
+  const mockCodex = path.join(runnerDir, 'mock-codex.mjs');
+  fs.writeFileSync(
+    mockCodex,
+    [
+      "import * as fs from 'node:fs';",
+      "import * as path from 'node:path';",
+      'const stdinPrompt = fs.readFileSync(0, "utf8");',
+      'const argv = process.argv.slice(2);',
+      'const rIdx = argv.indexOf("--resume");',
+      'const resume = rIdx >= 0 ? argv[rIdx + 1] : null;',
+      `fs.appendFileSync(${JSON.stringify(traceFile)}, JSON.stringify({ role: process.env.EUREKA_SWARM_ROLE, resume, prompt: stdinPrompt }) + "\\n");`,
+      'const cwd = process.env.EUREKA_SWARM_CWD || process.cwd();',
+      'const out = path.join(cwd, "work", "experiments", "T1", "r01", "raw", "b1", `m-${Date.now()}.json`);',
+      'fs.mkdirSync(path.dirname(out), { recursive: true });',
+      'fs.writeFileSync(out, JSON.stringify({ acc: 0.91 }) + "\\n");',
+      'console.log(JSON.stringify({ thread_id: "codex-v22-1", text: "@coordinator EXPERIMENT_STATUS: READY_FOR_REVIEW" }));',
+    ].join('\n'),
+    'utf8'
+  );
+
+  const prevMock = process.env.EUREKA_MOCK_RUNNERS_JSON;
+  const prevWisdom = process.env.EUREKA_WISDOM_DIR;
+  process.env.EUREKA_MOCK_RUNNERS_JSON = JSON.stringify({ codex: mockCodex });
+  process.env.EUREKA_WISDOM_DIR = wisdomDir;
+  const readTraces = () =>
+    fs.existsSync(traceFile)
+      ? fs.readFileSync(traceFile, 'utf8').trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l))
+      : [];
+
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-10-20' });
+    initProjectWorkspace({
+      cwd: ws,
+      mode: 'greenfield',
+      csDomain: 'ai-ml',
+      title: 'kv-cache-quantization',
+      interactionMode: 'interactive',
+    });
+    memoryLockBaselines({
+      cwd: ws,
+      topic: 'T1',
+      primaryMetricKey: 'acc',
+      baselines: [
+        {
+          slug: 'sota-kv',
+          name: 'SOTA KV',
+          role: 'open-sota',
+          repoUrl: 'https://github.com/org/sota-kv',
+          commit: '1234abc',
+          metrics: { acc: 0.88 },
+        },
+      ],
+    });
+
+    // 1. Spawn CLI worker -> initial prompt MUST contain `<=42`-line plain-Chinese wisdom injection!
+    handleSwarmAction({
+      cwd: ws,
+      action: 'add',
+      name: 'res-specialist-1',
+      runner: 'codex',
+      brief: 'Run KV cache experiment b1',
+      spawnReactorInProcess: true,
+    });
+    await drainReactorPendingTurns({ cwd: ws });
+    const traces1 = readTraces();
+    assert.equal(traces1.length, 1);
+    assert.match(traces1[0].prompt, /科学家历史经验与思维铁律速览/);
+    assert.match(traces1[0].prompt, /\[M-0[1-9]\]/);
+
+    // 2. Propose manual retro -> `handleSwarmWait` returns in 0ms with `retroApprovalRequired: true`!
+    const prop = proposeRetro({ cwd: ws, wisdomDir, nowDate: '2026-10-20', proposal: { ops: [sampleKbOp()] } });
+    const st = handleSwarmAction({ cwd: ws, action: 'status' });
+    assert.equal(st.retroMode, 'manual');
+    assert.equal(st.retroApprovalRequired, true);
+    assert.equal(st.pendingRetroApproval.retroId, prop.retroId);
+
+    const waitRes = await handleSwarmWait({ cwd: ws, since: st.head, as: 'coordinator', timeoutMs: 5000 });
+    assert.equal(waitRes.woke, true);
+    assert.equal(waitRes.retroApprovalRequired, true);
+    assert.equal(waitRes.elapsedMs, 0);
+    assert.equal(waitRes.pendingRetroApproval.retroId, prop.retroId);
+    assert.match(waitRes.retroReport, /请你拍板（A \/ B \/ C）/);
+
+    // 3. `swarm add` blocks execution workers with `RETRO_APPROVAL_REQUIRED` while allowing `@res-reviewer` / `@res-curator`
+    assert.throws(
+      () => handleSwarmAction({ cwd: ws, action: 'add', name: 'res-specialist-2', runner: 'codex', brief: 'blocked' }),
+      isCode('RETRO_APPROVAL_REQUIRED')
+    );
+    const revOk = handleSwarmAction({
+      cwd: ws,
+      action: 'add',
+      name: 'res-reviewer',
+      executionMode: 'subagent',
+      brief: 'Read-only inspection allowed while retro pending',
+    });
+    assert.equal(revOk.ok, true);
+
+    // 4. Post message to execution worker while locked -> Reactor freezes (0 spawns), then resumes automatically after `applyRetro`!
+    handlePostMessage({ cwd: ws, text: '@res-specialist-1 run follow-up probe', spawnReactorInProcess: true });
+    await drainReactorPendingTurns({ cwd: ws });
+    assert.equal(readTraces().length, 1, 'Execution worker must stay frozen while pendingRetroApproval is active');
+
+    markRetroTurnYielded(ws);
+    applyRetro({ cwd: ws, wisdomDir, choice: 'A', nowDate: '2026-10-20' });
+    await drainReactorPendingTurns({ cwd: ws });
+    const tracesAfter = readTraces();
+    assert.equal(tracesAfter.length, 2, 'Paused worker must auto-resume after retro apply');
+    assert.equal(tracesAfter[1].resume, 'codex-v22-1');
+
+    // 5. Verify MCP `initialize` `serverInfo.version` dynamically matches `plugin/plugin.json`
+    const expectedManifestVersion = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8')).version;
+    const mcpInit = runNode(SWARM_MCP, ['--mcp', '--cwd', ws], {
+      input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } }) + '\n',
+    });
+    assert.equal(mcpInit.status, 0);
+    const rpcReply = JSON.parse(mcpInit.stdout.trim().split(/\r?\n/)[0]);
+    assert.equal(rpcReply.result.serverInfo.version, expectedManifestVersion);
+  } finally {
+    if (prevMock === undefined) delete process.env.EUREKA_MOCK_RUNNERS_JSON;
+    else process.env.EUREKA_MOCK_RUNNERS_JSON = prevMock;
+    if (prevWisdom === undefined) delete process.env.EUREKA_WISDOM_DIR;
+    else process.env.EUREKA_WISDOM_DIR = prevWisdom;
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+    rmTmp(runnerDir);
+  }
+});
+
+test('T166. [v2.2 Auto Snapshots & 1-Second Rollback] Pre-mutation snapshots/gen-001..N backup and rollbackWisdom byte-exact restoration across generations', () => {
+  const wisdomDir = makeTmpDir('eureka-t166-wisdom-');
+  const ws = makeTmpDir('eureka-t166-ws-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-11-01' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'autonomous' });
+
+    // Mutation 1: gen-001 -> gen-002 (backs up gen-001)
+    proposeRetro({ cwd: ws, wisdomDir, nowDate: '2026-11-02', proposal: { ops: [sampleKbOp()] } });
+    const m1 = applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-11-02' });
+    assert.equal(m1.snapshotGen, 'gen-001');
+    assert.equal(m1.generation, 'gen-002');
+    assert.equal(fs.existsSync(path.join(wisdomDir, 'snapshots', 'gen-001', 'index.json')), true);
+
+    // Mutation 2: gen-002 -> gen-003 (backs up gen-002)
+    proposeRetro({
+      cwd: ws,
+      wisdomDir,
+      nowDate: '2026-11-03',
+      proposal: {
+        ops: [
+          sampleKbOp({
+            domain: 'sec-privacy',
+            topicFamily: 'membership-inference',
+            title: '梯度范数裁剪配合温度校准显著降低成员推理攻击成功率',
+            summary: '限制单样本最大梯度贡献消除了尾部记忆化样本在置信度分布上的尖锐特征。',
+          }),
+        ],
+      },
+    });
+    const m2 = applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-11-03' });
+    assert.equal(m2.snapshotGen, 'gen-002');
+    assert.equal(m2.generation, 'gen-003');
+    assert.equal(m2.cardCount, 2);
+
+    // Default rollback (no toGen) restores latest snapshot `gen-002` (1 card) in <1s!
+    const t0 = performance.now();
+    const rbLatest = rollbackWisdom({ wisdomDir });
+    const rbMs = performance.now() - t0;
+    assert.ok(rbMs < 1000, `Expected rollback < 1000ms, took ${rbMs.toFixed(1)}ms`);
+    assert.equal(rbLatest.restoredGeneration, 'gen-002');
+    assert.equal(rbLatest.cardCount, 1);
+    assert.equal(
+      fs.existsSync(path.join(wisdomDir, '02-knowledge-base', 'sec-privacy', 'membership-inference')),
+      false
+    );
+
+    // Explicit rollback to `gen-001` restores clean initial 18-seed state (0 cards)!
+    const rbGen1 = rollbackWisdom({ wisdomDir, toGen: 'gen-001' });
+    assert.equal(rbGen1.restoredGeneration, 'gen-001');
+    assert.equal(rbGen1.methodologyCount, 18);
+    assert.equal(rbGen1.cardCount, 0);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T167. [v2.2 Multi-Machine Export/Import & Plugin Promote] exportWisdomBundle sanitizes data, importWisdomBundle blocks zombie resurrection from deprecated.jsonl & remaps links, and promoteMethodologyToPlugin writes seed overlay', () => {
+  const wisdomA = makeTmpDir('eureka-t167-wisdomA-');
+  const wisdomB = makeTmpDir('eureka-t167-wisdomB-');
+  const wsA = makeTmpDir('eureka-t167-wsA-');
+  const fakePluginDir = makeTmpDir('eureka-t167-plugin-');
+  const bundlePath = path.join(wsA, 'wisdom-bundle.json');
+
+  try {
+    ensureWisdomInitialized({ wisdomDir: wisdomA, nowDate: '2026-11-10' });
+    initProjectWorkspace({ cwd: wsA, mode: 'greenfield', interactionMode: 'autonomous' });
+
+    // Machine A: add M-19, KB-0001 (subsequently retired/superseded!), KB-0002, and KB-0003 (linked to KB-0002)
+    proposeRetro({
+      cwd: wsA,
+      wisdomDir: wisdomA,
+      nowDate: '2026-11-10',
+      proposal: {
+        ops: [
+          {
+            op: 'ADD',
+            layer: 'methodology',
+            axis: '04-break-deadlocks',
+            title: '连卡两轮先查评估脚本有没有把辅助指标算错位',
+            coreAction: '当改动明明合理却纹丝不动时，先拿已知手算真值核对评估汇总脚本有没有读错列或截断精度。',
+          },
+          sampleKbOp({ title: '已过时将被证伪淘汰的旧量化经验卡' }),
+          sampleKbOp({
+            domain: 'hci-empirical',
+            topicFamily: 'developer-agent-ux',
+            title: '三选项一屏决策卡比开放式长问卷提升三倍用户有效拍板率',
+            summary: '给出带明确利弊对比的A/B/C三选一并保留自由输入兜底，显著降低阅读疲劳。',
+          }),
+        ],
+      },
+    });
+    applyRetro({ cwd: wsA, wisdomDir: wisdomA, auto: true, nowDate: '2026-11-10' });
+
+    // Retire KB-0001 on Machine A and add KB-0003 linking to KB-0002
+    proposeRetro({
+      cwd: wsA,
+      wisdomDir: wisdomA,
+      nowDate: '2026-11-12',
+      proposal: {
+        ops: [
+          { op: 'DELETE', layer: 'knowledge-base', id: 'KB-0001', reason: '长序列压测已被证伪作废' },
+          sampleKbOp({
+            title: '动态按通道离群锚点隔离方案',
+            links: { relatedCards: [], isomorphicCards: ['KB-0002'] },
+          }),
+        ],
+      },
+    });
+    applyRetro({ cwd: wsA, wisdomDir: wisdomA, auto: true, nowDate: '2026-11-12' });
+
+    const expRes = exportWisdomBundle({ wisdomDir: wisdomA, outPath: bundlePath, nowDate: '2026-11-12' });
+    assert.equal(expRes.ok, true);
+    assert.equal(expRes.methodologyCount, 19);
+    assert.equal(expRes.cardCount, 2);
+    assert.equal(expRes.deprecatedCount, 1);
+
+    // Tamper bundle in transit to re-inject retired zombie `KB-0001` alongside its `deprecated` tombstone -> import MUST block zombie resurrection!
+    const tamperedBundle = JSON.parse(fs.readFileSync(bundlePath, 'utf8'));
+    tamperedBundle.cards.unshift({
+      id: 'KB-0001',
+      domain: 'ai-ml',
+      topicFamily: 'kv-cache-quantization',
+      category: 'verified-insights',
+      title: '已过时将被证伪淘汰的旧量化经验卡',
+      summary: '试图通过旧导出包复活的僵尸错误卡片。',
+      relationalSignature: 'A -> B -> C',
+      validWhen: '无',
+      invalidWhen: '全部',
+      createdAt: '2026-11-10',
+      updatedAt: '2026-11-10',
+      verifiedCount: 1,
+    });
+    fs.writeFileSync(bundlePath, JSON.stringify(tamperedBundle, null, 2), 'utf8');
+
+    // Import onto fresh Machine B
+    const impRes = importWisdomBundle({ wisdomDir: wisdomB, inPath: bundlePath, nowDate: '2026-11-15' });
+    assert.equal(impRes.ok, true);
+    assert.equal(impRes.importedMethodology, 1);
+    assert.equal(impRes.importedCards, 2, 'Only the 2 valid cards must import; zombie KB-0001 must be blocked');
+    assert.equal(impRes.skippedDeprecated.length, 1);
+    assert.equal(impRes.skippedDeprecated[0].id, 'KB-0001');
+
+    const idxB = JSON.parse(fs.readFileSync(path.join(wisdomB, 'index.json'), 'utf8'));
+    assert.equal(idxB.cards.length, 2);
+    // Remapped KB-0001 <-> KB-0002 on Machine B must preserve reciprocal Zettelkasten isomorphic link!
+    assert.deepEqual(idxB.cards[0].links.isomorphicCards, ['KB-0002']);
+    assert.deepEqual(idxB.cards[1].links.isomorphicCards, ['KB-0001']);
+
+    // Promote M-19 into isolated `fakePluginDir` (never mutating real repo `plugin/`!)
+    assert.throws(
+      () => promoteMethodologyToPlugin({ wisdomDir: wisdomB, id: 'KB-0001', pluginDir: fakePluginDir, slug: SLUG }),
+      isCode('ONLY_METHODOLOGY_CAN_PROMOTE')
+    );
+    const promRes = promoteMethodologyToPlugin({
+      wisdomDir: wisdomB,
+      id: 'M-19',
+      pluginDir: fakePluginDir,
+      slug: SLUG,
+    });
+    assert.equal(promRes.ok, true);
+    assert.equal(fs.existsSync(promRes.targetPath), true);
+    const overlay = JSON.parse(fs.readFileSync(promRes.targetPath, 'utf8'));
+    assert.equal(overlay.rules.length, 1);
+    assert.match(overlay.rules[0].title, /连卡两轮先查评估脚本/);
+  } finally {
+    rmTmp(wisdomA);
+    rmTmp(wisdomB);
+    rmTmp(wsA);
+    rmTmp(fakePluginDir);
+  }
+});
+
+test('T168. [v2.2 Full CLI Subcommand Contract] research-ledger-cli.mjs retro <init|status|tree|query|harvest|validate|propose|apply|vote|rollback|policy|export|import|promote> --json & human outputs', () => {
+  const wisdomDir = makeTmpDir('eureka-t168-wisdom-');
+  const wisdomImportDir = makeTmpDir('eureka-t168-wisdom-imp-');
+  const ws = makeTmpDir('eureka-t168-ws-');
+  const fakePluginDir = makeTmpDir('eureka-t168-plugin-');
+  const proposalFile = path.join(ws, 'proposal.json');
+  const bundleFile = path.join(ws, 'bundle.json');
+
+  try {
+    // 1. project-init --retro-mode auto & retro init
+    const pInit = runNode(LEDGER_CLI, [
+      'project-init',
+      '--cwd',
+      ws,
+      '--mode',
+      'greenfield',
+      '--interaction-mode',
+      'interactive',
+      '--retro-mode',
+      'auto',
+      '--json',
+    ]);
+    assert.equal(pInit.status, 0, pInit.stderr);
+    assert.equal(JSON.parse(pInit.stdout).retroMode, 'auto');
+
+    const rInit = runNode(LEDGER_CLI, ['retro', 'init', '--wisdom-dir', wisdomDir, '--now', '2026-12-01', '--json']);
+    assert.equal(rInit.status, 0, rInit.stderr);
+    assert.equal(JSON.parse(rInit.stdout).methodologyCount, 18);
+
+    // 2. retro status & retro tree
+    const rStatus = runNode(LEDGER_CLI, ['retro', 'status', '--cwd', ws, '--wisdom-dir', wisdomDir]);
+    assert.equal(rStatus.status, 0);
+    assert.match(rStatus.stdout, /RETRO_STATUS: healthy=true gen=gen-001 M=18 KB=0/);
+
+    const rTree = runNode(LEDGER_CLI, ['retro', 'tree', '--wisdom-dir', wisdomDir]);
+    assert.equal(rTree.status, 0);
+    assert.match(rTree.stdout, /01-methodology\/ \(18\/36\)/);
+
+    // 3. retro harvest, validate, propose, apply --auto
+    const rHarvest = runNode(LEDGER_CLI, ['retro', 'harvest', '--cwd', ws, '--json']);
+    assert.equal(rHarvest.status, 0);
+    assert.equal(JSON.parse(rHarvest.stdout).ok, true);
+
+    fs.writeFileSync(proposalFile, JSON.stringify({ title: 'CLI端到端复盘入库', ops: [sampleKbOp()] }, null, 2), 'utf8');
+    const rVal = runNode(LEDGER_CLI, [
+      'retro',
+      'validate',
+      '--cwd',
+      ws,
+      '--file',
+      'proposal.json',
+      '--wisdom-dir',
+      wisdomDir,
+      '--json',
+    ]);
+    assert.equal(rVal.status, 0, rVal.stderr);
+    assert.equal(JSON.parse(rVal.stdout).opCount, 1);
+
+    const rProp = runNode(LEDGER_CLI, [
+      'retro',
+      'propose',
+      '--cwd',
+      ws,
+      '--file',
+      'proposal.json',
+      '--wisdom-dir',
+      wisdomDir,
+      '--now',
+      '2026-12-02',
+      '--json',
+    ]);
+    assert.equal(rProp.status, 0, rProp.stderr);
+    assert.equal(JSON.parse(rProp.stdout).status, 'PROPOSED_READY_FOR_AUTO_APPLY');
+
+    const rDocCheck = runNode(LEDGER_CLI, ['doc', 'check', '--cwd', ws, '--file', 'work/plan/RETRO_REPORT.md', '--json']);
+    assert.equal(rDocCheck.status, 0, rDocCheck.stderr);
+    assert.equal(JSON.parse(rDocCheck.stdout).ok, true);
+
+    const rApply = runNode(LEDGER_CLI, [
+      'retro',
+      'apply',
+      '--cwd',
+      ws,
+      '--auto',
+      '--wisdom-dir',
+      wisdomDir,
+      '--now',
+      '2026-12-02',
+      '--json',
+    ]);
+    assert.equal(rApply.status, 0, rApply.stderr);
+    assert.equal(JSON.parse(rApply.stdout).generation, 'gen-002');
+
+    // 4. retro query, vote, policy, export, import, promote, rollback
+    const rQuery = runNode(LEDGER_CLI, [
+      'retro',
+      'query',
+      '量化离群尖峰',
+      '--domain',
+      'ai-ml',
+      '--wisdom-dir',
+      wisdomDir,
+      '--now',
+      '2026-12-03',
+      '--json',
+    ]);
+    assert.equal(rQuery.status, 0);
+    assert.equal(JSON.parse(rQuery.stdout).cardMatches[0].id, 'KB-0001');
+
+    const rVote = runNode(LEDGER_CLI, [
+      'retro',
+      'vote',
+      '--id',
+      'M-01',
+      '--vote',
+      'up',
+      '--topic',
+      'T1',
+      '--wisdom-dir',
+      wisdomDir,
+      '--now',
+      '2026-12-03',
+      '--json',
+    ]);
+    assert.equal(rVote.status, 0);
+    assert.equal(JSON.parse(rVote.stdout).netScore, 1.5);
+
+    const rPolicy = runNode(LEDGER_CLI, ['retro', 'policy', '--cwd', ws, '--mode', 'manual', '--json']);
+    assert.equal(rPolicy.status, 0);
+    assert.equal(JSON.parse(rPolicy.stdout).retroMode, 'manual');
+
+    const rExport = runNode(LEDGER_CLI, [
+      'retro',
+      'export',
+      '--wisdom-dir',
+      wisdomDir,
+      '--out',
+      bundleFile,
+      '--json',
+    ]);
+    assert.equal(rExport.status, 0);
+    assert.equal(fs.existsSync(bundleFile), true);
+
+    const rImport = runNode(LEDGER_CLI, [
+      'retro',
+      'import',
+      '--wisdom-dir',
+      wisdomImportDir,
+      '--in',
+      bundleFile,
+      '--json',
+    ]);
+    assert.equal(rImport.status, 0);
+    assert.equal(JSON.parse(rImport.stdout).importedCards, 1);
+
+    const rPromote = runNode(LEDGER_CLI, [
+      'retro',
+      'promote',
+      '--id',
+      'M-01',
+      '--to-plugin',
+      '--plugin-dir',
+      fakePluginDir,
+      '--wisdom-dir',
+      wisdomDir,
+      '--json',
+    ]);
+    assert.equal(rPromote.status, 0);
+    assert.equal(JSON.parse(rPromote.stdout).id, 'M-01');
+
+    const rRollback = runNode(LEDGER_CLI, [
+      'retro',
+      'rollback',
+      '--to-gen',
+      'gen-001',
+      '--wisdom-dir',
+      wisdomDir,
+      '--json',
+    ]);
+    assert.equal(rRollback.status, 0);
+    assert.equal(JSON.parse(rRollback.stdout).restoredGeneration, 'gen-001');
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(wisdomImportDir);
+    rmTmp(ws);
+    rmTmp(fakePluginDir);
+  }
+});

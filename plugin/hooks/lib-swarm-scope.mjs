@@ -19,6 +19,8 @@ export const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'proto
 
 export const VALID_INTERACTION_MODES = new Set(['interactive', 'autonomous']);
 
+export const VALID_RETRO_MODES = new Set(['manual', 'auto', 'off']);
+
 export const VALID_DECISION_KINDS = new Set([
   'TACTICAL_PIVOT',
   'TOPIC_SWITCH',
@@ -110,6 +112,17 @@ export function isReproducerRole(role, baseRole) {
   );
 }
 
+export function isCuratorRole(role, baseRole) {
+  return (
+    role === 'res-curator' ||
+    baseRole === 'res-curator' ||
+    role === 'curator' ||
+    baseRole === 'curator' ||
+    role.endsWith('-curator') ||
+    baseRole.endsWith('-curator')
+  );
+}
+
 function isPlannerOrLeadRole(role, baseRole) {
   return (
     role === 'res-lead' ||
@@ -181,6 +194,22 @@ export const BUILT_IN_INVARIANTS = [
     ],
     message: (role, filePath) =>
       `Zero-Trust Planner/Lead Guard: "@${role}" cannot directly edit raw experiments, framework code, or final deliverables ("${filePath}").`,
+  },
+  {
+    name: 'curator-plan-and-memory-only',
+    matchRole: isCuratorRole,
+    allowOnlyGlobs: ['work/plan/**', '.eureka-research-swarm/**'],
+    denyGlobs: [
+      'work/deliverables/**',
+      'work/drafts/**',
+      'work/topics/**',
+      'work/baselines/**',
+      'work/framework/**',
+      'work/reviews/**',
+      'work/repro-reports/**',
+    ],
+    message: (role, filePath) =>
+      `Zero-Trust Curator Guard: "@${role}" is an experience distillation curator and cannot edit "${filePath}". Write retro reports under work/plan/ and harvest/proposal artifacts under .eureka-research-swarm/ only.`,
   },
 ];
 
@@ -271,6 +300,19 @@ export function isPidAlive(pid) {
     return true;
   } catch (err) {
     return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+export function sleepSyncMs(ms) {
+  const wait = Math.max(1, Math.floor(Number(ms) || 1));
+  try {
+    const sab = new SharedArrayBuffer(4);
+    Atomics.wait(new Int32Array(sab), 0, 0, wait);
+  } catch {
+    const end = Date.now() + wait;
+    while (Date.now() < end) {
+      /* spin fallback when SharedArrayBuffer is unavailable */
+    }
   }
 }
 
@@ -675,6 +717,47 @@ export function validateProjectManifestObject(parsed, filePath, slug = pluginSlu
       ok: false,
       reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "interactionMode" must be "interactive" or "autonomous" (fail closed).`,
     };
+  }
+
+  const rmVal = safeOwnGet(parsed, 'retroMode');
+  if (rmVal !== undefined && (typeof rmVal !== 'string' || !VALID_RETRO_MODES.has(rmVal))) {
+    return {
+      ok: false,
+      reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "retroMode" must be "manual", "auto", or "off" (fail closed).`,
+    };
+  }
+
+  const praVal = safeOwnGet(parsed, 'pendingRetroApproval');
+  if (praVal !== undefined && praVal !== null) {
+    if (!isPlainObject(praVal)) {
+      return {
+        ok: false,
+        reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "pendingRetroApproval" must be null or a JSON object (fail closed).`,
+      };
+    }
+    const rId = safeOwnGet(praVal, 'retroId');
+    const rPropAt = safeOwnGet(praVal, 'proposedAt');
+    const rRepPath = safeOwnGet(praVal, 'reportPath');
+    const rOpCount = safeOwnGet(praVal, 'opCount');
+    const rYield = safeOwnGet(praVal, 'awaitingTurnYield');
+    const rPresAt = safeOwnGet(praVal, 'presentedAt');
+    const validRetroPending =
+      typeof rId === 'string' &&
+      /^RETRO-\d{3,}$/.test(rId) &&
+      typeof rPropAt === 'string' &&
+      rPropAt.trim().length > 0 &&
+      rRepPath === 'work/plan/RETRO_REPORT.md' &&
+      typeof rOpCount === 'number' &&
+      Number.isInteger(rOpCount) &&
+      rOpCount >= 0 &&
+      typeof rYield === 'boolean' &&
+      (rPresAt === undefined || rPresAt === null || typeof rPresAt === 'string');
+    if (!validRetroPending) {
+      return {
+        ok: false,
+        reason: `[${slug}-lock] Corrupt project manifest ${filePath}: invalid "pendingRetroApproval" schema (fail closed).`,
+      };
+    }
   }
 
   const pudVal = safeOwnGet(parsed, 'pendingUserDecision');
@@ -1229,6 +1312,13 @@ function enforceHardControlFileLocks(
       reason: `[${slug}-lock] DECISIONS_LEDGER_WRITE_FORBIDDEN (Zero-Trust Decision Ledger Guard): Direct write_file/edit_file access to "${filePath}" is forbidden; use "research-ledger-cli.mjs decision <request|approve|policy>".`,
     };
   }
+  if (sub === 'memory/retro-history.jsonl') {
+    return {
+      allowed: false,
+      code: 'RETRO_HISTORY_WRITE_FORBIDDEN',
+      reason: `[${slug}-lock] RETRO_HISTORY_WRITE_FORBIDDEN (Zero-Trust Retro Governance Guard): Direct write_file/edit_file access to "${filePath}" is forbidden; use "research-ledger-cli.mjs retro <apply|policy>".`,
+    };
+  }
   if (/^memory\/topics\/[^/]+\/challenges\.jsonl$/i.test(sub)) {
     return {
       allowed: false,
@@ -1270,6 +1360,13 @@ function enforceProjectDynamicGuards({
       allowed: false,
       code: 'USER_DECISION_REQUIRED',
       reason: `[${slug}-lock] USER_DECISION_REQUIRED: Direct modification of "${filePath}" via write_file/edit_file is forbidden while user decision "${project.pendingUserDecision.decisionId}" (${project.pendingUserDecision.kind}) is pending; present work/plan/DECISION_BRIEF.md and run "research-ledger-cli.mjs decision approve".`,
+    };
+  }
+  if (isProjTarget && isPlainObject(project.pendingRetroApproval)) {
+    return {
+      allowed: false,
+      code: 'RETRO_APPROVAL_REQUIRED',
+      reason: `[${slug}-lock] RETRO_APPROVAL_REQUIRED: Direct modification of "${filePath}" via write_file/edit_file is forbidden while retro proposal "${project.pendingRetroApproval.retroId}" awaits user confirmation; present work/plan/RETRO_REPORT.md and run "research-ledger-cli.mjs retro apply".`,
     };
   }
   if (role && isProjTarget) {
@@ -1341,6 +1438,32 @@ function enforceProjectDynamicGuards({
         allowed: false,
         code: 'USER_DECISION_REQUIRED',
         reason: `[${slug}-lock] USER_DECISION_REQUIRED: Unplanned change "${project.pendingUserDecision.decisionId}" (${project.pendingUserDecision.kind}) is awaiting user decision ("work/plan/DECISION_BRIEF.md"); writing to "${filePath}" is blocked until user approval via "research-ledger-cli.mjs decision approve".`,
+      };
+    }
+  }
+
+  // (0c) Experience Curation User Approval Hard Gate (`isPlainObject(project.pendingRetroApproval)`):
+  //      Block execution writes while allowing `work/plan/**` (including RETRO_REPORT.md), `work/PORTFOLIO.md`, `work/topics/*/TOPIC.md`, and `work/reviews/**`.
+  if (isPlainObject(project.pendingRetroApproval)) {
+    const retroBlockedGlobs = [
+      'work/topics/*/methods/**',
+      'work/topics/*/rounds/**',
+      'work/experiments/**',
+      'work/baselines/**',
+      'work/framework/**',
+      'work/deliverables/**',
+      'work/data/**',
+      'work/drafts/**',
+      'work/extensions/**',
+    ];
+    const hitRetroBlock = retroBlockedGlobs.some(
+      (g) => globToRegExp(g, baseDir).test(normFile) || globToRegExp(g.replace(/\/\*\*$/, ''), baseDir).test(normFile)
+    );
+    if (hitRetroBlock) {
+      return {
+        allowed: false,
+        code: 'RETRO_APPROVAL_REQUIRED',
+        reason: `[${slug}-lock] RETRO_APPROVAL_REQUIRED: Experience retro "${project.pendingRetroApproval.retroId}" is awaiting user approval ("work/plan/RETRO_REPORT.md"); writing to "${filePath}" is blocked until user confirmation via "research-ledger-cli.mjs retro apply".`,
       };
     }
   }
@@ -1466,11 +1589,18 @@ function enforceHardKernelInvariants({
   appendMode,
   skipDiskRawExistCheck = false,
 }) {
-  // 1. Role-specific allowOnly / deny invariants (Verifier, Reproducer, Lead/Planner)
+  // 1. Role-specific allowOnly / deny invariants (Verifier, Reproducer, Lead/Planner, Curator)
   for (const inv of BUILT_IN_INVARIANTS) {
     if (!inv.matchRole(role, baseRole)) continue;
     if (Array.isArray(inv.allowOnlyGlobs) && inv.allowOnlyGlobs.length > 0) {
-      const allowedByOnly = inv.allowOnlyGlobs.some((g) => globToRegExp(g, baseDir).test(normFile));
+      const expandedAllows = [];
+      for (const g of inv.allowOnlyGlobs) {
+        expandedAllows.push(g);
+        if (g === '.eureka-research-swarm/**' && slug !== 'eureka-research-swarm') {
+          expandedAllows.push(`.${slug}/**`);
+        }
+      }
+      const allowedByOnly = expandedAllows.some((g) => globToRegExp(g, baseDir).test(normFile));
       if (!allowedByOnly) {
         return {
           allowed: false,
@@ -1552,6 +1682,7 @@ function enforceHardKernelInvariants({
     const isFoundry = baseRole === 'role-foundry' || baseRole.endsWith('-foundry') || role === 'role-foundry';
     const isEvolver = baseRole === 'res-evolver' || baseRole.endsWith('-evolver') || role === 'res-evolver';
     const isScheduler = baseRole === 'res-scheduler' || baseRole.endsWith('-scheduler') || role === 'res-scheduler';
+    const isCurator = isCuratorRole(role, baseRole);
 
     if (ctrlSub === 'ownership.json' || ctrlSub === 'custom-skills' || ctrlSub.startsWith('custom-skills/')) {
       if (!isLeadOrPlanner && !isFoundry) {
@@ -1567,6 +1698,8 @@ function enforceHardKernelInvariants({
           reason: `[${slug}-lock] Zero-Trust Control-Plane Guard: Only "@res-lead", "@res-scheduler", or "@res-evolver" may modify "${filePath}" (blocked "@${role}").`,
         };
       }
+    } else if (isCurator && (ctrlSub === 'memory/retro-harvest.json' || ctrlSub === 'memory/retro-proposal.json' || ctrlSub.startsWith('memory/retro-'))) {
+      /* allowed for @res-curator */
     } else if (!isLeadOrPlanner && !isEvolver) {
       return {
         allowed: false,
@@ -1643,6 +1776,7 @@ const EXPLICIT_ROLE_SUFFIX_MAP = new Map([
   ['integrator', 'fw-integrator'],
   ['reproducer', 'fw-reproducer'],
   ['foundry', 'role-foundry'],
+  ['curator', 'res-curator'],
   ['planner', 'lead-planner'],
   ['producer', 'producer'],
   ['verifier', 'auditor'],
@@ -1658,6 +1792,7 @@ const BUILTIN_ROSTER_BASE_SET = new Set([
   'res-reviewer',
   'res-evolver',
   'res-scheduler',
+  'res-curator',
   'fw-architect',
   'fw-developer',
   'fw-integrator',
