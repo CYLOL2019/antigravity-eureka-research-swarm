@@ -415,7 +415,8 @@ function violatesMonotonicProjectInvariants(
 
   // v2.2 Cryptographic TCB Retro Seal Guard: rolls back any Bash/jq/python or rogue worktree tampering with
   // `retroMode`, `pendingRetroApproval`, or `pendingRetroApproval.awaitingTurnYield`.
-  if (isPlainObject(retroSeal)) {
+  const hasFullRetroSeal = isPlainObject(retroSeal) && typeof retroSeal.retroMode === 'string';
+  if (hasFullRetroSeal) {
     const postRetroMode = resolveEffectiveRetroMode(parsed);
     const sealRetroMode = retroSeal.retroMode || resolveEffectiveRetroMode(preProject || {});
     if (postRetroMode !== sealRetroMode) {
@@ -553,7 +554,7 @@ function violatesMonotonicProjectInvariants(
     }
   }
 
-  if (!isWorkerRole && !retroSeal && preProject) {
+  if (!isWorkerRole && !hasFullRetroSeal && preProject) {
     const preRetroMode = resolveEffectiveRetroMode(preProject);
     const postRetroMode = resolveEffectiveRetroMode(parsed);
     if (postRetroMode !== preRetroMode) {

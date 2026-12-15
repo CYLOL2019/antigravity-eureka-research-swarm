@@ -6666,6 +6666,7 @@ if (isMain) {
         );
       } else if (sub === 'vote') {
         const res = voteWisdom({
+          cwd,
           wisdomDir: wisdomDirFlag,
           homeDir: homeDirFlag,
           id: flags.id || '',

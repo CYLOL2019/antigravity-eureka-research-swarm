@@ -394,6 +394,90 @@ export function readDecisionGovernanceSeal(canonicalRoot, slug = pluginSlug()) {
   }
 }
 
+/**
+ * Verifies that on-disk `project.json` decision governance fields match the external TCB `decisionSeal`,
+ * blocking same-turn disk-flip + CLI seal-laundering attacks (`F10`).
+ */
+export function assertProjectMatchesDecisionSeal(canonicalRoot, project, slug = pluginSlug()) {
+  if (!isPlainObject(project)) return;
+  const seal = readDecisionGovernanceSeal(canonicalRoot, slug);
+  if (!isPlainObject(seal)) return;
+
+  const sealPending = isPlainObject(seal.pendingUserDecision) ? seal.pendingUserDecision : null;
+  const diskPending = isPlainObject(project.pendingUserDecision) ? project.pendingUserDecision : null;
+  const sealDecId = seal.pendingDecisionId || sealPending?.decisionId || null;
+  const diskDecId = diskPending?.decisionId || null;
+
+  if (sealPending?.awaitingTurnYield === true) {
+    if (!diskPending || diskDecId !== sealDecId || diskPending.awaitingTurnYield !== true) {
+      throw makeError(
+        'SELF_APPROVAL_SAME_TURN_BLOCKED',
+        `Direct disk tampering of pendingUserDecision ("${sealDecId}") detected before Stop-hook prompt handoff! Present "${DECISION_BRIEF_REL_PATH}" and end your turn before running governance commands.`
+      );
+    }
+  }
+
+  if (diskDecId !== sealDecId) {
+    throw makeError(
+      'DECISION_GOVERNANCE_TAMPERED',
+      `On-disk project.json pendingUserDecision ("${diskDecId}") diverges from external TCB seal ("${sealDecId}").`
+    );
+  }
+
+  const sealMode = seal.interactionMode || 'autonomous';
+  const diskMode = project.interactionMode || 'autonomous';
+  if (typeof seal.interactionMode === 'string' && diskMode !== sealMode) {
+    throw makeError(
+      'DECISION_GOVERNANCE_TAMPERED',
+      `On-disk project.json interactionMode ("${diskMode}") diverges from external TCB seal ("${sealMode}").`
+    );
+  }
+
+  if (seal.kickoffRequired === true && seal.kickoffApproved === false && project.kickoffApproved === true) {
+    throw makeError(
+      'DECISION_GOVERNANCE_TAMPERED',
+      'On-disk project.json kickoffApproved was flipped to true outside "kickoff approve".'
+    );
+  }
+
+  if (Array.isArray(seal.approvedDecisionTokens)) {
+    const sealTokensJson = JSON.stringify(seal.approvedDecisionTokens);
+    const diskTokensJson = JSON.stringify(Array.isArray(project.approvedDecisionTokens) ? project.approvedDecisionTokens : []);
+    if (diskTokensJson !== sealTokensJson) {
+      throw makeError(
+        'DECISION_TOKEN_TAMPERED',
+        'On-disk project.json approvedDecisionTokens diverge from external TCB seal.'
+      );
+    }
+  }
+}
+
+/**
+ * Updates ONLY `projectSha256` + `updatedAt` on an existing `decisionSeal` after verifying
+ * that none of the decision governance fields were tampered on disk (`F10`).
+ */
+export function refreshDecisionSealProjectHashOnly(canonicalRoot, project, slug = pluginSlug()) {
+  if (!isPlainObject(project)) return null;
+  const resolvedMain = resolveCanonicalSafe(canonicalRoot, slug);
+  const existing = readDecisionGovernanceSeal(resolvedMain, slug);
+  if (!isPlainObject(existing)) return null;
+  assertProjectMatchesDecisionSeal(resolvedMain, project, slug);
+  const projFile = path.join(resolvedMain, `.${slug}`, 'project.json');
+  const updatedSeal = {
+    ...existing,
+    projectSha256: computeFileSha256OrNull(projFile),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    atomicWriteJson(decisionSealFilePath(resolvedMain, slug), updatedSeal);
+  } catch (err) {
+    if (err && err.code && !['EACCES', 'EROFS', 'EPERM'].includes(err.code)) {
+      throw err;
+    }
+  }
+  return updatedSeal;
+}
+
 function extractBoardMentions(text) {
   if (typeof text !== 'string' || !text) return [];
   const found = new Set();
@@ -515,7 +599,14 @@ function activeCliWorkersLeaseDir() {
   return path.join(stateRoot(), 'guards', 'active-cli-workers');
 }
 
-export function registerActiveCliWorkerLease({ pid, workerName, mainRoot, cwd = '', slug = pluginSlug() } = {}) {
+export function registerActiveCliWorkerLease({
+  pid,
+  workerName,
+  mainRoot,
+  cwd = '',
+  tokenSha256 = '',
+  slug = pluginSlug(),
+} = {}) {
   const numPid = Number(pid);
   if (!Number.isInteger(numPid) || numPid <= 1) return null;
   const dir = activeCliWorkersLeaseDir();
@@ -523,11 +614,16 @@ export function registerActiveCliWorkerLease({ pid, workerName, mainRoot, cwd = 
   if (dirSt && dirSt.isSymbolicLink()) return null;
   fs.mkdirSync(dir, { recursive: true });
   const leasePath = path.join(dir, `${numPid}.json`);
+  const cleanTokenSha =
+    typeof tokenSha256 === 'string' && /^[0-9a-f]{64}$/i.test(tokenSha256.trim())
+      ? tokenSha256.trim().toLowerCase()
+      : null;
   atomicWriteJson(leasePath, {
     pid: numPid,
     name: String(workerName || 'cli-worker'),
     mainRoot: mainRoot ? path.resolve(mainRoot) : '',
     cwd: cwd ? path.resolve(cwd) : '',
+    tokenSha256: cleanTokenSha,
     slug: String(slug || 'eureka-research-swarm'),
     startedAt: new Date().toISOString(),
   });
@@ -549,28 +645,29 @@ export function unregisterActiveCliWorkerLease(pid) {
   }
 }
 
-function findWorkingMemberInRosterRoot(resolvedMain, slug) {
-  if (!resolvedMain) return null;
+function listWorkingMembersInRosterRoot(resolvedMain, slug) {
+  if (!resolvedMain) return [];
   const rosterFile = path.join(resolvedMain, `.${slug}`, 'board', 'roster.json');
   const st = safeLstat(rosterFile);
-  if (!st || st.isSymbolicLink() || !st.isFile()) return null;
+  if (!st || st.isSymbolicLink() || !st.isFile()) return [];
   try {
     const roster = JSON.parse(fs.readFileSync(rosterFile, 'utf8'));
     const members = isPlainObject(roster?.members) ? roster.members : null;
-    if (!members) return null;
+    if (!members) return [];
+    const out = [];
     for (const [wName, m] of Object.entries(members)) {
       if (FORBIDDEN_OBJECT_KEYS.has(wName) || !isPlainObject(m)) continue;
       if (m.executionMode === 'cli' && m.state === 'working' && m.pid && isPidAlive(m.pid)) {
-        return { name: wName, pid: Number(m.pid), mainRoot: resolvedMain };
+        out.push({ name: wName, pid: Number(m.pid), mainRoot: resolvedMain, tokenSha256: null });
       }
     }
+    return out;
   } catch {
-    return null;
+    return [];
   }
-  return null;
 }
 
-export function findActiveWorkingCliWorker(cwdOrRoot = process.cwd(), slug = pluginSlug()) {
+export function listActiveWorkingCliWorkers(cwdOrRoot = process.cwd(), slug = pluginSlug()) {
   const normKey = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
   const callerMain = resolveCanonicalSafe(cwdOrRoot, slug);
   const callerCtrlSt = safeLstat(path.join(callerMain, `.${slug}`));
@@ -593,14 +690,15 @@ export function findActiveWorkingCliWorker(cwdOrRoot = process.cwd(), slug = plu
     }
   }
 
+  const byPid = new Map();
   for (const candRoot of candidateRoots) {
     if (callerHasOwnProject && normKey(candRoot) !== normKey(callerMain)) continue;
-    const hit = findWorkingMemberInRosterRoot(candRoot, slug);
-    if (hit) return { name: hit.name, pid: hit.pid };
+    for (const hit of listWorkingMembersInRosterRoot(candRoot, slug)) {
+      byPid.set(hit.pid, hit);
+    }
   }
 
-  // Fallback: external TCB active CLI worker PID leases (`<stateRoot()>/guards/active-cli-workers/<pid>.json`)
-  // blocks env-stripped `os.tmpdir()` subprocesses even when `--cwd` is omitted (`F2`).
+  // Merge external TCB active CLI worker PID leases (`<stateRoot()>/guards/active-cli-workers/<pid>.json`)
   const leaseDir = activeCliWorkersLeaseDir();
   const leaseDirSt = safeLstat(leaseDir);
   if (leaseDirSt && !leaseDirSt.isSymbolicLink() && leaseDirSt.isDirectory()) {
@@ -633,17 +731,61 @@ export function findActiveWorkingCliWorker(cwdOrRoot = process.cwd(), slug = plu
             const m = isPlainObject(roster?.members) ? safeOwnGet(roster.members, String(lease.name || '')) : null;
             if (isPlainObject(m) && m.state !== 'working') {
               unregisterActiveCliWorkerLease(lPid);
+              byPid.delete(lPid);
               continue;
             }
           }
         }
-        return { name: String(lease?.name || 'cli-worker'), pid: lPid };
+        const tokSha =
+          typeof lease?.tokenSha256 === 'string' && /^[0-9a-f]{64}$/i.test(lease.tokenSha256)
+            ? lease.tokenSha256.toLowerCase()
+            : null;
+        const existing = byPid.get(lPid);
+        if (existing) {
+          existing.tokenSha256 = tokSha || existing.tokenSha256 || null;
+          if (!existing.mainRoot && leaseMain) existing.mainRoot = leaseMain;
+        } else {
+          byPid.set(lPid, {
+            name: String(lease?.name || 'cli-worker'),
+            pid: lPid,
+            mainRoot: leaseMain,
+            tokenSha256: tokSha,
+          });
+        }
       } catch {
         continue;
       }
     }
   }
+  return [...byPid.values()];
+}
+
+export function resolveAuthenticatedCliWorkerLease(
+  cwdOrRoot = process.cwd(),
+  rawToken = process.env.EUREKA_SWARM_TURN_TOKEN,
+  slug = pluginSlug()
+) {
+  if (typeof rawToken !== 'string' || !/^[0-9a-f]{32,128}$/i.test(rawToken.trim())) {
+    return null;
+  }
+  const candBuf = Buffer.from(
+    crypto.createHash('sha256').update(rawToken.trim(), 'utf8').digest('hex'),
+    'hex'
+  );
+  for (const w of listActiveWorkingCliWorkers(cwdOrRoot, slug)) {
+    if (typeof w.tokenSha256 === 'string' && /^[0-9a-f]{64}$/i.test(w.tokenSha256)) {
+      const targetBuf = Buffer.from(w.tokenSha256, 'hex');
+      if (targetBuf.length === candBuf.length && crypto.timingSafeEqual(targetBuf, candBuf)) {
+        return w;
+      }
+    }
+  }
   return null;
+}
+
+export function findActiveWorkingCliWorker(cwdOrRoot = process.cwd(), slug = pluginSlug()) {
+  const active = listActiveWorkingCliWorkers(cwdOrRoot, slug);
+  return active.length > 0 ? { name: active[0].name, pid: active[0].pid } : null;
 }
 
 export function hasActiveWorkingCliWorker(cwdOrRoot = process.cwd(), slug = pluginSlug()) {
@@ -1853,6 +1995,7 @@ export function approveDecision({
     }
 
     const project = { ...projState.project };
+    assertProjectMatchesDecisionSeal(canonicalRoot, project, slug);
     const pending = project.pendingUserDecision;
     if (!isPlainObject(pending)) {
       throw makeError('NO_PENDING_USER_DECISION', 'No pending user decision is currently active in project.json.');
@@ -2028,6 +2171,7 @@ export function setDecisionPolicy({
     }
 
     const project = projState.project;
+    assertProjectMatchesDecisionSeal(canonicalRoot, project, slug);
     if (isPlainObject(project.pendingUserDecision) && project.pendingUserDecision.awaitingTurnYield === true) {
       throw makeError(
         'SELF_APPROVAL_SAME_TURN_BLOCKED',

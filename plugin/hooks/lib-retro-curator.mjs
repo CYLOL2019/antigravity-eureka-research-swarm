@@ -46,14 +46,16 @@ import {
 } from './lib-swarm-scope.mjs';
 import {
   assertCoordinatorGovernanceAuthority,
+  assertProjectMatchesDecisionSeal,
   computeFileSha256OrNull,
   deJargonizeHumanText,
-  findActiveWorkingCliWorker,
   hasActiveWorkingCliWorker,
+  listActiveWorkingCliWorkers,
   nudgeSwarmBoardOnGovernanceUnlock,
+  refreshDecisionSealProjectHashOnly,
+  resolveAuthenticatedCliWorkerLease,
   touchBoardWakeupSeq,
   withDecisionLock,
-  writeDecisionGovernanceSeal,
 } from './lib-decision-gate.mjs';
 
 export { VALID_RETRO_MODES };
@@ -2327,6 +2329,7 @@ export function buildWorkerWisdomInjection({
 // ============================================================================
 
 export function voteWisdom({
+  cwd = process.cwd(),
   wisdomDir,
   homeDir,
   slug = pluginSlug(),
@@ -2336,6 +2339,32 @@ export function voteWisdom({
   note = '',
   nowDate,
 } = {}) {
+  const localCwd = path.resolve(cwd);
+  verifyRetroCuratorOrCoordinatorCaller(localCwd, slug, {
+    allowCoordinator: true,
+    errorCode: 'FORBIDDEN_WORKER_GOVERNANCE_APPROVAL',
+    actionLabel: 'retro vote',
+  });
+  let canonicalRoot = localCwd;
+  try {
+    canonicalRoot = resolveCanonicalProjectRoot(localCwd, slug);
+  } catch {
+    canonicalRoot = localCwd;
+  }
+  const projState = readProjectConfig(canonicalRoot, slug);
+  if (projState.exists && projState.corrupt) {
+    throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  if (projState.exists && projState.project) {
+    assertProjectMatchesRetroSeal(canonicalRoot, projState.project, slug);
+    if (isPlainObject(projState.project.pendingRetroApproval)) {
+      throw makeError(
+        'RETRO_APPROVAL_REQUIRED',
+        `Cannot run "retro vote" while "${projState.project.pendingRetroApproval.retroId}" awaits user confirmation. Settle the active proposal via "research-ledger-cli.mjs retro apply --cwd <dir> --choice <A|B|C>" first.`
+      );
+    }
+  }
+
   const cleanId = String(id ?? '').trim().toUpperCase();
   if (!cleanId) {
     throw makeError('MISSING_WISDOM_ID', 'retro vote requires --id <M-xx|KB-xxxx>.');
@@ -2951,6 +2980,94 @@ export function readRetroGovernanceSeal(canonicalRoot, slug = pluginSlug()) {
   return isPlainObject(parsed) ? sanitizePlainManifest(parsed) : null;
 }
 
+/**
+ * Verifies that on-disk `project.json` retro governance fields match the external TCB `retroSeal`,
+ * blocking same-turn `awaitingTurnYield`/`retroMode`/`pendingRetroApproval` disk-flip + seal-laundering (`F10`).
+ */
+export function assertProjectMatchesRetroSeal(canonicalRoot, project, slug = pluginSlug()) {
+  if (!isPlainObject(project)) return;
+  let resolvedMain = path.resolve(canonicalRoot);
+  try {
+    resolvedMain = resolveCanonicalProjectRoot(resolvedMain, slug);
+  } catch {
+    /* keep resolvedMain */
+  }
+  const seal = readRetroGovernanceSeal(resolvedMain, slug);
+  if (!isPlainObject(seal) || typeof seal.retroMode !== 'string') return;
+
+  const sealPending = isPlainObject(seal.pendingRetroApproval) ? seal.pendingRetroApproval : null;
+  const diskPending = isPlainObject(project.pendingRetroApproval) ? project.pendingRetroApproval : null;
+  const sealRetroId = seal.pendingRetroId || sealPending?.retroId || null;
+  const diskRetroId = diskPending?.retroId || null;
+
+  if (sealPending?.awaitingTurnYield === true) {
+    if (!diskPending || diskRetroId !== sealRetroId || diskPending.awaitingTurnYield !== true) {
+      throw makeError(
+        'SELF_APPROVAL_SAME_TURN_BLOCKED',
+        `Direct disk tampering of pendingRetroApproval ("${sealRetroId}") detected before Stop-hook prompt handoff! Present "${RETRO_REPORT_REL_PATH}" and end your turn before running "retro apply".`
+      );
+    }
+  }
+
+  if (diskRetroId !== sealRetroId) {
+    throw makeError(
+      'RETRO_GOVERNANCE_TAMPERED',
+      `On-disk project.json pendingRetroApproval ("${diskRetroId}") diverges from external TCB seal ("${sealRetroId}").`
+    );
+  }
+
+  const diskRetroMode = resolveEffectiveRetroMode(project);
+  if (diskRetroMode !== seal.retroMode) {
+    throw makeError(
+      'RETRO_GOVERNANCE_TAMPERED',
+      `On-disk project.json retroMode ("${diskRetroMode}") diverges from external TCB seal ("${seal.retroMode}").`
+    );
+  }
+
+  if (sealPending?.proposalSha256 && diskPending?.proposalSha256 !== sealPending.proposalSha256) {
+    throw makeError(
+      'RETRO_PROPOSAL_TAMPERED',
+      `On-disk project.json proposalSha256 for "${sealRetroId}" diverges from external TCB seal.`
+    );
+  }
+}
+
+/**
+ * Updates ONLY `harvestSha256` + `updatedAt` in the external TCB `retroSeal` so `retro harvest`
+ * can never launder tampered `project.json`, `retro-history.jsonl`, `retro-proposal.json`, or `RETRO_REPORT.md` (`F10`).
+ */
+function updateRetroHarvestSealOnly(canonicalRoot, slug = pluginSlug()) {
+  let resolvedMain = path.resolve(canonicalRoot);
+  try {
+    resolvedMain = resolveCanonicalProjectRoot(resolvedMain, slug);
+  } catch {
+    /* keep resolvedMain */
+  }
+  const harvestFile = path.join(resolvedMain, `.${slug}`, 'memory', 'retro-harvest.json');
+  const harvestSha256 = computeFileSha256OrNull(harvestFile);
+  const existing = readRetroGovernanceSeal(resolvedMain, slug);
+  const nextSeal = isPlainObject(existing)
+    ? {
+        ...existing,
+        harvestSha256,
+        updatedAt: new Date().toISOString(),
+      }
+    : {
+        schemaVersion: '2.2',
+        mainRoot: resolvedMain,
+        harvestSha256,
+        updatedAt: new Date().toISOString(),
+      };
+  try {
+    atomicWriteJson(retroSealFilePath(resolvedMain, slug), nextSeal);
+  } catch (err) {
+    if (err && err.code && !['EACCES', 'EROFS', 'EPERM'].includes(err.code)) {
+      throw err;
+    }
+  }
+  return nextSeal;
+}
+
 export function normalizeRetroMode(rawMode, interactionModeFallback = 'autonomous') {
   if (rawMode === undefined || rawMode === null || String(rawMode).trim() === '') {
     return String(interactionModeFallback || '').toLowerCase() === 'interactive' ? 'manual' : 'auto';
@@ -2998,10 +3115,24 @@ function collectMarkdownSnippetsInDir(absDir, maxFiles = 5) {
 
 export function harvestSessionSignals({ cwd = process.cwd(), topicId = '', slug = pluginSlug() } = {}) {
   const localCwd = path.resolve(cwd);
+  verifyRetroCuratorOrCoordinatorCaller(localCwd, slug, {
+    allowCoordinator: true,
+    errorCode: 'FORBIDDEN_WORKER_GOVERNANCE_APPROVAL',
+    actionLabel: 'retro harvest',
+  });
   const canonicalRoot = resolveCanonicalProjectRoot(localCwd, slug);
   const projState = readProjectConfig(canonicalRoot, slug);
   if (projState.exists && projState.corrupt) {
     throw makeError('CORRUPT_PROJECT_MANIFEST', projState.reason);
+  }
+  if (projState.exists && projState.project) {
+    assertProjectMatchesRetroSeal(canonicalRoot, projState.project, slug);
+    if (isPlainObject(projState.project.pendingRetroApproval)) {
+      throw makeError(
+        'RETRO_APPROVAL_REQUIRED',
+        `Cannot overwrite retro-harvest.json while "${projState.project.pendingRetroApproval.retroId}" awaits user confirmation.`
+      );
+    }
   }
   const project = projState.project || {};
   const csDomain = project.csDomain || 'ai-ml';
@@ -3148,7 +3279,7 @@ export function harvestSessionSignals({ cwd = process.cwd(), topicId = '', slug 
     atomicWriteJson(path.join(memDir, 'retro-harvest.json'), harvestObj);
   }
   if (projState.exists && projState.project) {
-    writeRetroGovernanceSeal(canonicalRoot, projState.project, slug);
+    updateRetroHarvestSealOnly(canonicalRoot, slug);
   }
 
   return {
@@ -3296,65 +3427,106 @@ function isAllowedCuratorOrLeadRole(roleStr) {
   return isCuratorRole(roleStr, base) || base === 'res-lead';
 }
 
-function assertCuratorOrCoordinatorForProposal(cwd, slug) {
-  const candidates = [];
+function verifyRetroCuratorOrCoordinatorCaller(
+  cwd,
+  slug,
+  { allowCoordinator = true, errorCode = 'FORBIDDEN_WORKER_RETRO_PROPOSAL', actionLabel = 'retro mutation' } = {}
+) {
+  const resolvedCwd = path.resolve(cwd);
+  const explicitWorkerRoles = [];
   const envRole = canonicalizeWorkerRoleCandidate(process.env.EUREKA_SWARM_ROLE || '', slug);
   if (envRole && envRole !== 'coordinator' && envRole !== 'orchestrator') {
-    candidates.push(envRole);
+    explicitWorkerRoles.push(envRole);
   }
-  const wt = readWorktreeLink(path.resolve(cwd), slug);
+  const wt = readWorktreeLink(resolvedCwd, slug);
   if (wt.isWorktree && wt.worker) {
-    candidates.push(canonicalizeWorkerRoleCandidate(wt.worker, slug));
+    explicitWorkerRoles.push(canonicalizeWorkerRoleCandidate(wt.worker, slug));
   }
   const procWt = readWorktreeLink(path.resolve(process.cwd()), slug);
   if (procWt.isWorktree && procWt.worker) {
-    candidates.push(canonicalizeWorkerRoleCandidate(procWt.worker, slug));
+    explicitWorkerRoles.push(canonicalizeWorkerRoleCandidate(procWt.worker, slug));
   }
-  for (const cand of candidates) {
+
+  for (const cand of explicitWorkerRoles) {
     if (!isAllowedCuratorOrLeadRole(cand)) {
       throw makeError(
-        'FORBIDDEN_WORKER_RETRO_PROPOSAL',
-        `Worker role "@${cand}" is forbidden from proposing retro updates; only @res-curator, @res-lead, or @coordinator may run "retro propose".`
+        errorCode,
+        `Worker role "@${cand}" is forbidden from executing "${actionLabel}"; only @res-curator, @res-lead, or @coordinator is authorized.`
       );
     }
   }
+
+  const workerModeCli = String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli';
+  const activeWorkers = listActiveWorkingCliWorkers(wt.mainRoot, slug);
+
+  if (activeWorkers.length > 0) {
+    // NEVER trust `EUREKA_SWARM_ROLE` alone when CLI workers are actively executing:
+    // require either a TCB-bound `EUREKA_SWARM_TURN_TOKEN` lease matching `@res-curator` / `@res-lead`,
+    // OR (synthetic tests without turn tokens) explicit curator/lead role AND zero active non-curator CLI workers!
+    const authLease = resolveAuthenticatedCliWorkerLease(wt.mainRoot, process.env.EUREKA_SWARM_TURN_TOKEN, slug);
+    if (authLease) {
+      const leaseRole = canonicalizeWorkerRoleCandidate(authLease.name, slug);
+      if (!isAllowedCuratorOrLeadRole(leaseRole)) {
+        throw makeError(
+          errorCode,
+          `Active CLI worker "@${authLease.name}" (pid=${authLease.pid}) is forbidden from executing "${actionLabel}".`
+        );
+      }
+      return { isWorker: true, role: leaseRole, authenticatedByLease: true };
+    }
+
+    const allActiveAreUnmintedCurators =
+      explicitWorkerRoles.length > 0 &&
+      activeWorkers.every(
+        (w) => !w.tokenSha256 && isAllowedCuratorOrLeadRole(canonicalizeWorkerRoleCandidate(w.name, slug))
+      );
+    if (allActiveAreUnmintedCurators) {
+      return { isWorker: true, role: explicitWorkerRoles[0], authenticatedByLease: false };
+    }
+
+    const blocker =
+      activeWorkers.find((w) => !isAllowedCuratorOrLeadRole(canonicalizeWorkerRoleCandidate(w.name, slug))) ||
+      activeWorkers[0];
+    throw makeError(
+      errorCode,
+      `Rejected "${actionLabel}" while background CLI worker "@${blocker.name}" (pid=${blocker.pid}) is actively executing without a verified curator turn-token lease.`
+    );
+  }
+
+  if (explicitWorkerRoles.length > 0) {
+    return { isWorker: true, role: explicitWorkerRoles[0], authenticatedByLease: false };
+  }
+  if (workerModeCli) {
+    throw makeError(
+      errorCode,
+      `Background CLI worker mode without verified curator identity is forbidden from executing "${actionLabel}".`
+    );
+  }
+  if (!allowCoordinator) {
+    throw makeError(errorCode, `Caller is not an authenticated @res-curator / @res-lead worker for "${actionLabel}".`);
+  }
+  return { isWorker: false, role: null, authenticatedByLease: false };
+}
+
+function assertCuratorOrCoordinatorForProposal(cwd, slug) {
+  verifyRetroCuratorOrCoordinatorCaller(cwd, slug, {
+    allowCoordinator: true,
+    errorCode: 'FORBIDDEN_WORKER_RETRO_PROPOSAL',
+    actionLabel: 'retro propose',
+  });
 }
 
 function isAuthorizedAutoCuratorWorker(cwd, slug) {
-  const explicitRoles = [];
-  const envRole = canonicalizeWorkerRoleCandidate(process.env.EUREKA_SWARM_ROLE || '', slug);
-  if (envRole && envRole !== 'coordinator' && envRole !== 'orchestrator') {
-    explicitRoles.push(envRole);
-  }
-  let mainRoot = path.resolve(cwd);
   try {
-    const wt = readWorktreeLink(path.resolve(cwd), slug);
-    mainRoot = wt.mainRoot;
-    if (wt.isWorktree && wt.worker) {
-      explicitRoles.push(canonicalizeWorkerRoleCandidate(wt.worker, slug));
-    }
-    const procWt = readWorktreeLink(path.resolve(process.cwd()), slug);
-    if (procWt.isWorktree && procWt.worker) {
-      explicitRoles.push(canonicalizeWorkerRoleCandidate(procWt.worker, slug));
-    }
+    const res = verifyRetroCuratorOrCoordinatorCaller(cwd, slug, {
+      allowCoordinator: false,
+      errorCode: 'FORBIDDEN_WORKER_GOVERNANCE_APPROVAL',
+      actionLabel: 'retro apply --auto',
+    });
+    return Boolean(res && res.isWorker);
   } catch {
     return false;
   }
-  if (explicitRoles.length > 0) {
-    return explicitRoles.every((r) => isAllowedCuratorOrLeadRole(r));
-  }
-  const activeCli = findActiveWorkingCliWorker(mainRoot, slug);
-  if (activeCli && activeCli.name) {
-    // Do NOT allow env-stripped subprocesses without explicit EUREKA_SWARM_ROLE or worktree identity
-    // unless EUREKA_SWARM_WORKER_MODE === 'cli' was NOT stripped or role matches
-    const hasSwarmEnv = Boolean(
-      (process.env.EUREKA_SWARM_ROLE && process.env.EUREKA_SWARM_ROLE.trim()) ||
-        String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli'
-    );
-    if (!hasSwarmEnv) return false;
-    return isAllowedCuratorOrLeadRole(canonicalizeWorkerRoleCandidate(activeCli.name, slug));
-  }
-  return false;
 }
 
 export function readRetroProposalFileSafe(cwd = process.cwd(), proposalFile = '') {
@@ -3420,6 +3592,8 @@ export function proposeRetro({
     }
 
     const project = projState.project;
+    assertProjectMatchesRetroSeal(canonicalRoot, project, slug);
+    assertProjectMatchesDecisionSeal(canonicalRoot, project, slug);
     if (isPlainObject(project.pendingRetroApproval)) {
       throw makeError(
         'RETRO_APPROVAL_REQUIRED',
@@ -3490,7 +3664,7 @@ export function proposeRetro({
         updatedAt: nowTs,
       };
       atomicWriteJson(projState.path, updatedProject);
-      writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+      refreshDecisionSealProjectHashOnly(canonicalRoot, updatedProject, slug);
       writeRetroGovernanceSeal(canonicalRoot, updatedProject, slug);
       touchBoardWakeupSeq(canonicalRoot, slug);
     } else {
@@ -3501,7 +3675,7 @@ export function proposeRetro({
         updatedAt: nowTs,
       };
       atomicWriteJson(projState.path, updatedProject);
-      writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+      refreshDecisionSealProjectHashOnly(canonicalRoot, updatedProject, slug);
       writeRetroGovernanceSeal(canonicalRoot, updatedProject, slug);
     }
 
@@ -3562,6 +3736,12 @@ export function markRetroTurnYielded(cwd = process.cwd(), slug = pluginSlug()) {
     if (!isPlainObject(pending) || pending.awaitingTurnYield !== true) {
       return { flipped: false, reason: 'not-awaiting-yield' };
     }
+    try {
+      assertProjectMatchesRetroSeal(canonicalRoot, projState.project, slug);
+      assertProjectMatchesDecisionSeal(canonicalRoot, projState.project, slug);
+    } catch {
+      return { flipped: false, reason: 'governance-seal-mismatch' };
+    }
 
     const now = new Date().toISOString();
     const updatedPending = {
@@ -3575,7 +3755,7 @@ export function markRetroTurnYielded(cwd = process.cwd(), slug = pluginSlug()) {
       updatedAt: now,
     };
     atomicWriteJson(projState.path, updatedProject);
-    writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+    refreshDecisionSealProjectHashOnly(canonicalRoot, updatedProject, slug);
     writeRetroGovernanceSeal(canonicalRoot, updatedProject, slug);
     return {
       flipped: true,
@@ -3949,6 +4129,8 @@ export function applyRetro({
     }
 
     const project = { ...projState.project };
+    assertProjectMatchesRetroSeal(canonicalRoot, project, slug);
+    assertProjectMatchesDecisionSeal(canonicalRoot, project, slug);
     const retroMode = resolveEffectiveRetroMode(project);
     const pending = isPlainObject(project.pendingRetroApproval) ? project.pendingRetroApproval : null;
 
@@ -4030,7 +4212,7 @@ export function applyRetro({
         updatedAt: nowTs,
       };
       atomicWriteJson(projState.path, updatedProject);
-      writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+      refreshDecisionSealProjectHashOnly(canonicalRoot, updatedProject, slug);
       writeRetroGovernanceSeal(canonicalRoot, updatedProject, slug);
       return {
         ok: true,
@@ -4101,7 +4283,7 @@ export function applyRetro({
       updatedAt: nowTs,
     };
     atomicWriteJson(projState.path, updatedProject);
-    writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+    refreshDecisionSealProjectHashOnly(canonicalRoot, updatedProject, slug);
     writeRetroGovernanceSeal(canonicalRoot, updatedProject, slug);
 
     return {
@@ -4148,6 +4330,8 @@ export function setRetroPolicy({
     }
 
     const project = projState.project;
+    assertProjectMatchesRetroSeal(canonicalRoot, project, slug);
+    assertProjectMatchesDecisionSeal(canonicalRoot, project, slug);
     if (isPlainObject(project.pendingRetroApproval)) {
       if (project.pendingRetroApproval.awaitingTurnYield === true) {
         throw makeError(
@@ -4183,7 +4367,7 @@ export function setRetroPolicy({
       updatedAt: nowTs,
     };
     atomicWriteJson(projState.path, updatedProject);
-    writeDecisionGovernanceSeal(canonicalRoot, updatedProject, slug);
+    refreshDecisionSealProjectHashOnly(canonicalRoot, updatedProject, slug);
     writeRetroGovernanceSeal(canonicalRoot, updatedProject, slug);
 
     return {

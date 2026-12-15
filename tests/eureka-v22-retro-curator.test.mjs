@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -2415,5 +2416,289 @@ test('T177. [v2.2 Hardening · F9] lib-hook-adapter normalizes eureka-research-s
   } finally {
     rmTmp(wisdomDir);
     rmTmp(ws);
+  }
+});
+
+test('T178. [v2.2 Hardening · F10 & RT-1] Blocks same-turn project.json disk-flip + retro apply / retro harvest / decision approve external TCB seal laundering and preserves post-turn rollback', () => {
+  const wisdomDir = makeTmpDir('eureka-t178-wisdom-');
+  const ws = makeTmpDir('eureka-t178-ws-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-12-12' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'interactive' });
+    const projPath = path.join(ws, `.${SLUG}`, 'project.json');
+
+    // 1. Propose `RETRO-001` in manual mode (`awaitingTurnYield: true` sealed in external TCB `retroSeal`)
+    const prop = proposeRetro({ cwd: ws, wisdomDir, nowDate: '2026-12-12', proposal: { ops: [sampleKbOp()] } });
+    assert.equal(prop.retroId, 'RETRO-001');
+
+    // Same-turn disk flip of `awaitingTurnYield = false` followed by `retro apply --choice A` (zero Stop hook!)
+    const snap1 = capturePreTurnSnapshot({ cwd: ws, role: 'coordinator', sessionId: 'rt1-same-turn-flip' });
+    const flippedProj = JSON.parse(fs.readFileSync(projPath, 'utf8'));
+    flippedProj.pendingRetroApproval.awaitingTurnYield = false;
+    fs.writeFileSync(projPath, JSON.stringify(flippedProj, null, 2) + '\n', 'utf8');
+
+    const sneakyApply = runNode(LEDGER_CLI, [
+      'retro',
+      'apply',
+      '--cwd',
+      ws,
+      '--choice',
+      'A',
+      '--wisdom-dir',
+      wisdomDir,
+      '--now',
+      '2026-12-12',
+      '--json',
+    ]);
+    assert.notEqual(sneakyApply.status, 0, 'Same-turn disk flip + retro apply must fail closed');
+    assert.equal(JSON.parse(sneakyApply.stdout).code, 'SELF_APPROVAL_SAME_TURN_BLOCKED');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(wisdomDir, 'index.json'), 'utf8')).cards.length, 0);
+
+    // TCB `retroSeal` was NOT laundered -> `verifyAndRollbackPostTurn` rolls `project.json` back byte-for-byte!
+    const rb1 = verifyAndRollbackPostTurn({
+      snapshot: snap1.snapshot,
+      cwd: ws,
+      role: 'coordinator',
+      cleanupSnapshot: true,
+    });
+    assert.equal(rb1.ok, false);
+    assert.ok(rb1.rolledBackFiles.includes(`.${SLUG}/project.json`));
+    assert.equal(readProject(ws).pendingRetroApproval.awaitingTurnYield, true);
+
+    // 2. Disk-editing `retroMode = "off"` / clearing `pendingRetroApproval` + running `retro harvest` MUST NOT launder `retroSeal`!
+    const snap2 = capturePreTurnSnapshot({ cwd: ws, role: 'coordinator', sessionId: 'rt1-harvest-launder' });
+    const tamperedModeProj = JSON.parse(fs.readFileSync(projPath, 'utf8'));
+    tamperedModeProj.retroMode = 'off';
+    tamperedModeProj.pendingRetroApproval = null;
+    fs.writeFileSync(projPath, JSON.stringify(tamperedModeProj, null, 2) + '\n', 'utf8');
+
+    const sneakyHarvest = runNode(LEDGER_CLI, ['retro', 'harvest', '--cwd', ws, '--json']);
+    assert.notEqual(sneakyHarvest.status, 0);
+    assert.equal(JSON.parse(sneakyHarvest.stdout).code, 'SELF_APPROVAL_SAME_TURN_BLOCKED');
+
+    const rb2 = verifyAndRollbackPostTurn({
+      snapshot: snap2.snapshot,
+      cwd: ws,
+      role: 'coordinator',
+      cleanupSnapshot: true,
+    });
+    assert.equal(rb2.ok, false);
+    assert.ok(rb2.rolledBackFiles.includes(`.${SLUG}/project.json`));
+    assert.equal(readProject(ws).retroMode, 'manual');
+    assert.equal(readProject(ws).pendingRetroApproval.retroId, 'RETRO-001');
+
+    // Genuine Stop yield -> Choice C settles RETRO-001 cleanly
+    runHook(STOP_HOOK, ['--host', 'codex'], {
+      cwd: ws,
+      hook_event_name: 'Stop',
+      session_id: 'codex-t178-stop',
+      turn_id: 'turn-t178-1',
+      last_assistant_message: '请拍板 RETRO_REPORT.md',
+    });
+    applyRetro({ cwd: ws, wisdomDir, choice: 'C', nowDate: '2026-12-12' });
+
+    // Even when `pendingRetroApproval === null`, disk-flipping `retroMode = "off"` + `retro harvest` throws `RETRO_GOVERNANCE_TAMPERED`
+    // and disk-flipping `interactionMode = "autonomous"` + `setRetroPolicy` throws `DECISION_GOVERNANCE_TAMPERED`!
+    const preCleanBytes = fs.readFileSync(projPath, 'utf8');
+    const flipOff = JSON.parse(preCleanBytes);
+    flipOff.retroMode = 'off';
+    fs.writeFileSync(projPath, JSON.stringify(flipOff, null, 2) + '\n', 'utf8');
+    assert.throws(() => harvestSessionSignals({ cwd: ws }), isCode('RETRO_GOVERNANCE_TAMPERED'));
+
+    const flipInt = JSON.parse(preCleanBytes);
+    flipInt.interactionMode = 'autonomous';
+    fs.writeFileSync(projPath, JSON.stringify(flipInt, null, 2) + '\n', 'utf8');
+    assert.throws(() => setRetroPolicy({ cwd: ws, mode: 'auto' }), isCode('DECISION_GOVERNANCE_TAMPERED'));
+    fs.writeFileSync(projPath, preCleanBytes, 'utf8');
+
+    // 3. Symmetric `decision approve` same-turn disk-flip block (`assertProjectMatchesDecisionSeal`)
+    requestOrRecordDecision({
+      cwd: ws,
+      kind: 'CUSTOM_DEVIATION',
+      title: '测试决策卡防同轮篡改自批',
+      originalPlan: '原方案',
+      empiricalFinding: '新发现',
+      options: [
+        { key: 'A', label: '采纳' },
+        { key: 'B', label: '保持' },
+      ],
+      recommended: 'A',
+      requireTurnYield: true,
+    });
+    const decFlipped = JSON.parse(fs.readFileSync(projPath, 'utf8'));
+    assert.equal(decFlipped.pendingUserDecision.awaitingTurnYield, true);
+    decFlipped.pendingUserDecision.awaitingTurnYield = false;
+    fs.writeFileSync(projPath, JSON.stringify(decFlipped, null, 2) + '\n', 'utf8');
+    assert.throws(() => approveDecision({ cwd: ws, choice: 'A' }), isCode('SELF_APPROVAL_SAME_TURN_BLOCKED'));
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T179. [v2.2 Hardening · F11 & RT-2] Blocks active non-curator CLI worker EUREKA_SWARM_ROLE=res-curator child-env spoofing via EUREKA_SWARM_TURN_TOKEN lease, supports parallel authenticated @res-curator turns, and locks retro vote / harvest', () => {
+  const wisdomDir = makeTmpDir('eureka-t179-wisdom-');
+  const wsAuto = makeTmpDir('eureka-t179-ws-auto-');
+  const wsManual = makeTmpDir('eureka-t179-ws-man-');
+  const extTmp = makeTmpDir('eureka-t179-ext-');
+  let libChild = null;
+  let curChild = null;
+
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-12-13' });
+    initProjectWorkspace({ cwd: wsAuto, mode: 'greenfield', interactionMode: 'autonomous' });
+    initProjectWorkspace({ cwd: wsManual, mode: 'greenfield', interactionMode: 'interactive' });
+
+    // 1. Unspoofed non-curator worker (`res-specialist`) cannot run `retro vote` or `retro harvest`
+    withEnv({ EUREKA_SWARM_ROLE: 'res-specialist', EUREKA_SWARM_WORKER_MODE: 'cli' }, () => {
+      assert.throws(
+        () => voteWisdom({ cwd: wsAuto, wisdomDir, id: 'M-01', vote: 'down', nowDate: '2026-12-13' }),
+        isCode('FORBIDDEN_WORKER_GOVERNANCE_APPROVAL')
+      );
+      assert.throws(() => harvestSessionSignals({ cwd: wsAuto }), isCode('FORBIDDEN_WORKER_GOVERNANCE_APPROVAL'));
+    });
+
+    // 2. Active `@res-librarian` CLI worker turn with TCB turn-token lease spawning `os.tmpdir()` child with spoofed `EUREKA_SWARM_ROLE=res-curator`
+    const libToken = crypto.randomBytes(24).toString('hex');
+    const libTokenSha = crypto.createHash('sha256').update(libToken, 'utf8').digest('hex');
+    libChild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true });
+    const boardDir = path.join(wsAuto, `.${SLUG}`, 'board');
+    fs.mkdirSync(boardDir, { recursive: true });
+    atomicWriteJson(path.join(boardDir, 'roster.json'), {
+      members: {
+        'res-librarian': {
+          name: 'res-librarian',
+          executionMode: 'cli',
+          state: 'working',
+          pid: libChild.pid,
+          cwd: wsAuto,
+        },
+      },
+    });
+    registerActiveCliWorkerLease({
+      pid: libChild.pid,
+      workerName: 'res-librarian',
+      mainRoot: wsAuto,
+      cwd: wsAuto,
+      tokenSha256: libTokenSha,
+      slug: SLUG,
+    });
+
+    for (const spoofToken of [libToken, '', 'deadbeef'.repeat(6)]) {
+      const spoofEnv = {
+        ...process.env,
+        PLUGIN_ROOT: PLUGIN_DIR,
+        SWARM_STATE_ROOT: STATE_DIR,
+        EUREKA_SWARM_ROLE: 'res-curator',
+        EUREKA_SWARM_WORKER_MODE: 'cli',
+      };
+      if (spoofToken) spoofEnv.EUREKA_SWARM_TURN_TOKEN = spoofToken;
+      else delete spoofEnv.EUREKA_SWARM_TURN_TOKEN;
+
+      const spoofPropose = spawnSync(
+        process.execPath,
+        [LEDGER_CLI, 'retro', 'propose', '--cwd', wsAuto, '--wisdom-dir', wisdomDir, '--proposal', JSON.stringify({ ops: [sampleKbOp()] }), '--json'],
+        { cwd: extTmp, encoding: 'utf8', env: spoofEnv, windowsHide: true }
+      );
+      assert.notEqual(spoofPropose.status, 0);
+      assert.equal(JSON.parse(spoofPropose.stdout).code, 'FORBIDDEN_WORKER_RETRO_PROPOSAL');
+
+      const spoofVote = spawnSync(
+        process.execPath,
+        [LEDGER_CLI, 'retro', 'vote', '--cwd', wsAuto, '--wisdom-dir', wisdomDir, '--id', 'M-01', '--vote', 'down', '--json'],
+        { cwd: extTmp, encoding: 'utf8', env: spoofEnv, windowsHide: true }
+      );
+      assert.notEqual(spoofVote.status, 0);
+      assert.equal(JSON.parse(spoofVote.stdout).code, 'FORBIDDEN_WORKER_GOVERNANCE_APPROVAL');
+
+      const spoofHarvest = spawnSync(
+        process.execPath,
+        [LEDGER_CLI, 'retro', 'harvest', '--cwd', wsAuto, '--json'],
+        { cwd: extTmp, encoding: 'utf8', env: spoofEnv, windowsHide: true }
+      );
+      assert.notEqual(spoofHarvest.status, 0);
+      assert.equal(JSON.parse(spoofHarvest.stdout).code, 'FORBIDDEN_WORKER_GOVERNANCE_APPROVAL');
+    }
+
+    // Confirm zero poisoning of global wisdom (`0` cards, `M-01` netScore === `0`)!
+    const idxAfterSpoof = JSON.parse(fs.readFileSync(path.join(wisdomDir, 'index.json'), 'utf8'));
+    assert.equal(idxAfterSpoof.cards.length, 0);
+    assert.equal(idxAfterSpoof.methodology.find((m) => m.id === 'M-01').netScore, 0);
+
+    // 3. Parallel `@res-curator` CLI worker holding its authentic TCB-bound `EUREKA_SWARM_TURN_TOKEN` succeeds alongside active `@res-librarian`!
+    const curToken = crypto.randomBytes(24).toString('hex');
+    const curTokenSha = crypto.createHash('sha256').update(curToken, 'utf8').digest('hex');
+    curChild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true });
+    atomicWriteJson(path.join(boardDir, 'roster.json'), {
+      members: {
+        'res-librarian': { name: 'res-librarian', executionMode: 'cli', state: 'working', pid: libChild.pid, cwd: wsAuto },
+        'res-curator': { name: 'res-curator', executionMode: 'cli', state: 'working', pid: curChild.pid, cwd: wsAuto },
+      },
+    });
+    registerActiveCliWorkerLease({
+      pid: curChild.pid,
+      workerName: 'res-curator',
+      mainRoot: wsAuto,
+      cwd: wsAuto,
+      tokenSha256: curTokenSha,
+      slug: SLUG,
+    });
+
+    const curEnv = {
+      EUREKA_SWARM_ROLE: 'res-curator',
+      EUREKA_SWARM_WORKER_MODE: 'cli',
+      EUREKA_SWARM_TURN_TOKEN: curToken,
+    };
+    const okHarv = runNode(LEDGER_CLI, ['retro', 'harvest', '--cwd', wsAuto, '--json'], { env: curEnv });
+    assert.equal(okHarv.status, 0, okHarv.stderr || okHarv.stdout);
+    const okProp = runNode(
+      LEDGER_CLI,
+      ['retro', 'propose', '--cwd', wsAuto, '--wisdom-dir', wisdomDir, '--now', '2026-12-13', '--proposal', JSON.stringify({ ops: [sampleKbOp()] }), '--json'],
+      { env: curEnv }
+    );
+    assert.equal(okProp.status, 0, okProp.stderr || okProp.stdout);
+    const okApp = runNode(
+      LEDGER_CLI,
+      ['retro', 'apply', '--cwd', wsAuto, '--auto', '--wisdom-dir', wisdomDir, '--now', '2026-12-13', '--json'],
+      { env: curEnv }
+    );
+    assert.equal(okApp.status, 0, okApp.stderr || okApp.stdout);
+    assert.equal(JSON.parse(okApp.stdout).status, 'AUTO_APPLIED');
+
+    // Clean up active CLI leases before testing manual-mode pendingRetroApproval lock
+    unregisterActiveCliWorkerLease(libChild.pid);
+    unregisterActiveCliWorkerLease(curChild.pid);
+    libChild.kill();
+    curChild.kill();
+    libChild = null;
+    curChild = null;
+
+    // 4. Active `pendingRetroApproval` blocks both `retro vote` and `retro harvest` (`RETRO_APPROVAL_REQUIRED`)
+    proposeRetro({
+      cwd: wsManual,
+      wisdomDir,
+      nowDate: '2026-12-14',
+      proposal: { ops: [sampleKbOp({ domain: 'se-pl', topicFamily: 'type-state', title: '编译期类型状态机消除运行时非法顺序调用' })] },
+    });
+    assert.throws(
+      () => voteWisdom({ cwd: wsManual, wisdomDir, id: 'M-01', vote: 'up', nowDate: '2026-12-14' }),
+      isCode('RETRO_APPROVAL_REQUIRED')
+    );
+    assert.throws(() => harvestSessionSignals({ cwd: wsManual }), isCode('RETRO_APPROVAL_REQUIRED'));
+  } finally {
+    for (const ch of [libChild, curChild]) {
+      if (ch && ch.pid) {
+        unregisterActiveCliWorkerLease(ch.pid);
+        try {
+          ch.kill();
+        } catch (killErr) {
+          if (killErr && killErr.code !== 'ESRCH') throw killErr;
+        }
+      }
+    }
+    rmTmp(wisdomDir);
+    rmTmp(wsAuto);
+    rmTmp(wsManual);
+    rmTmp(extTmp);
   }
 });

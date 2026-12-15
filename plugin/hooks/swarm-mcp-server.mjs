@@ -1362,6 +1362,9 @@ function spawnCliAttempt({
       }
     }
 
+    const turnToken = crypto.randomBytes(24).toString('hex');
+    const turnTokenSha256 = crypto.createHash('sha256').update(turnToken, 'utf8').digest('hex');
+
     const childEnv = {
       ...process.env,
       ...(isPlainObject(runnerSpec.env) ? runnerSpec.env : {}),
@@ -1373,6 +1376,7 @@ function spawnCliAttempt({
       EUREKA_SWARM_CWD: member.cwd,
       EUREKA_SWARM_BOARD_DIR: boardDir,
       EUREKA_SWARM_WORKER_MODE: 'cli',
+      EUREKA_SWARM_TURN_TOKEN: turnToken,
       PLUGIN_ROOT: pluginRoot(),
       SWARM_STATE_ROOT: stateRoot(),
     };
@@ -1486,6 +1490,7 @@ function spawnCliAttempt({
         workerName: member.name,
         mainRoot,
         cwd: member.cwd,
+        tokenSha256: turnTokenSha256,
         slug: pluginSlug(),
       });
       try {
