@@ -198,7 +198,7 @@ export const BUILT_IN_INVARIANTS = [
   {
     name: 'curator-plan-and-memory-only',
     matchRole: isCuratorRole,
-    allowOnlyGlobs: ['work/plan/**', '.eureka-research-swarm/**'],
+    allowOnlyGlobs: ['work/plan/**', '.eureka-research-swarm/memory/retro-*.json'],
     denyGlobs: [
       'work/deliverables/**',
       'work/drafts/**',
@@ -209,7 +209,7 @@ export const BUILT_IN_INVARIANTS = [
       'work/repro-reports/**',
     ],
     message: (role, filePath) =>
-      `Zero-Trust Curator Guard: "@${role}" is an experience distillation curator and cannot edit "${filePath}". Write retro reports under work/plan/ and harvest/proposal artifacts under .eureka-research-swarm/ only.`,
+      `Zero-Trust Curator Guard: "@${role}" is an experience distillation curator and cannot edit "${filePath}". Write retro reports under work/plan/ and harvest/proposal JSON artifacts under .eureka-research-swarm/memory/retro-*.json only.`,
   },
 ];
 
@@ -312,6 +312,50 @@ export function sleepSyncMs(ms) {
     const end = Date.now() + wait;
     while (Date.now() < end) {
       /* spin fallback when SharedArrayBuffer is unavailable */
+    }
+  }
+}
+
+/**
+ * Recursively clears Windows/POSIX read-only (`0o444`) attributes before overwrite or directory removal,
+ * never following symbolic links.
+ */
+export function clearReadOnlyAttributes(targetPath) {
+  let lst;
+  try {
+    lst = fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return;
+    return;
+  }
+  if (lst.isSymbolicLink()) return;
+  if (lst.isFile()) {
+    if ((lst.mode & 0o200) === 0) {
+      try {
+        fs.chmodSync(targetPath, 0o666);
+      } catch (err) {
+        if (!err || !['ENOENT', 'EPERM', 'EACCES'].includes(err.code)) throw err;
+      }
+    }
+    return;
+  }
+  if (lst.isDirectory()) {
+    if ((lst.mode & 0o200) === 0) {
+      try {
+        fs.chmodSync(targetPath, 0o777);
+      } catch (err) {
+        if (!err || !['ENOENT', 'EPERM', 'EACCES'].includes(err.code)) throw err;
+      }
+    }
+    let children = [];
+    try {
+      children = fs.readdirSync(targetPath);
+    } catch (err) {
+      if (err && ['ENOENT', 'EPERM', 'EACCES'].includes(err.code)) return;
+      return;
+    }
+    for (const child of children) {
+      clearReadOnlyAttributes(path.join(targetPath, child));
     }
   }
 }
@@ -741,6 +785,7 @@ export function validateProjectManifestObject(parsed, filePath, slug = pluginSlu
     const rOpCount = safeOwnGet(praVal, 'opCount');
     const rYield = safeOwnGet(praVal, 'awaitingTurnYield');
     const rPresAt = safeOwnGet(praVal, 'presentedAt');
+    const rPropSha = safeOwnGet(praVal, 'proposalSha256');
     const validRetroPending =
       typeof rId === 'string' &&
       /^RETRO-\d{3,}$/.test(rId) &&
@@ -751,7 +796,8 @@ export function validateProjectManifestObject(parsed, filePath, slug = pluginSlu
       Number.isInteger(rOpCount) &&
       rOpCount >= 0 &&
       typeof rYield === 'boolean' &&
-      (rPresAt === undefined || rPresAt === null || typeof rPresAt === 'string');
+      (rPresAt === undefined || rPresAt === null || typeof rPresAt === 'string') &&
+      (rPropSha === undefined || rPropSha === null || (typeof rPropSha === 'string' && /^[0-9a-f]{64}$/i.test(rPropSha)));
     if (!validRetroPending) {
       return {
         ok: false,
@@ -1598,6 +1644,8 @@ function enforceHardKernelInvariants({
         expandedAllows.push(g);
         if (g === '.eureka-research-swarm/**' && slug !== 'eureka-research-swarm') {
           expandedAllows.push(`.${slug}/**`);
+        } else if (g.startsWith('.eureka-research-swarm/') && slug !== 'eureka-research-swarm') {
+          expandedAllows.push(`.${slug}/${g.slice('.eureka-research-swarm/'.length)}`);
         }
       }
       const allowedByOnly = expandedAllows.some((g) => globToRegExp(g, baseDir).test(normFile));
@@ -1698,8 +1746,8 @@ function enforceHardKernelInvariants({
           reason: `[${slug}-lock] Zero-Trust Control-Plane Guard: Only "@res-lead", "@res-scheduler", or "@res-evolver" may modify "${filePath}" (blocked "@${role}").`,
         };
       }
-    } else if (isCurator && (ctrlSub === 'memory/retro-harvest.json' || ctrlSub === 'memory/retro-proposal.json' || ctrlSub.startsWith('memory/retro-'))) {
-      /* allowed for @res-curator */
+    } else if (isCurator && /^memory\/retro-[a-z0-9_-]+\.json$/i.test(ctrlSub)) {
+      /* allowed for @res-curator (retro-harvest.json, retro-proposal.json, etc.) */
     } else if (!isLeadOrPlanner && !isEvolver) {
       return {
         allowed: false,

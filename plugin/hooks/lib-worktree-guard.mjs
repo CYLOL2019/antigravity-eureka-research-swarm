@@ -22,6 +22,7 @@ import {
   atomicWriteJson,
   baseShardRole,
   checkSwarmOwnership,
+  clearReadOnlyAttributes,
   isCuratorRole,
   isPlainObject,
   ownershipFilePath,
@@ -43,7 +44,7 @@ import {
   writeRetroGovernanceSeal,
 } from './lib-retro-curator.mjs';
 
-export { readWorktreeLink, resolveCanonicalProjectRoot };
+export { clearReadOnlyAttributes, readWorktreeLink, resolveCanonicalProjectRoot };
 
 const MAX_BLOB_BACKUP_BYTES = 16 * 1024 * 1024;
 
@@ -266,40 +267,6 @@ export function scanGuardedWorkspaceTree(
     }
   }
   return { files, symlinks, dirs };
-}
-
-export function clearReadOnlyAttributes(targetPath) {
-  let lst;
-  try {
-    lst = fs.lstatSync(targetPath);
-  } catch {
-    return;
-  }
-  if (lst.isSymbolicLink()) return;
-  if (lst.isFile()) {
-    try {
-      fs.chmodSync(targetPath, 0o666);
-    } catch {
-      /* ignore */
-    }
-    return;
-  }
-  if (lst.isDirectory()) {
-    try {
-      fs.chmodSync(targetPath, 0o777);
-    } catch {
-      /* ignore */
-    }
-    let children = [];
-    try {
-      children = fs.readdirSync(targetPath);
-    } catch {
-      return;
-    }
-    for (const child of children) {
-      clearReadOnlyAttributes(path.join(targetPath, child));
-    }
-  }
 }
 
 function pruneEmptyParentDirs(absFile, stopRoot, keepDirsSet = null) {
@@ -674,7 +641,13 @@ function findForbiddenWorkerDecisionAppend(absTarget, oldSize, slug, effectiveRo
   return null;
 }
 
-function findForbiddenWorkerRetroHistoryAppend(absTarget, oldSize, slug, effectiveRole) {
+function findForbiddenWorkerRetroHistoryAppend(
+  absTarget,
+  oldSize,
+  slug,
+  effectiveRole,
+  { isCuratorWorker = false, baseWorkerRole = '', preTurnProject = null } = {}
+) {
   let buf;
   try {
     buf = fs.readFileSync(absTarget);
@@ -683,6 +656,12 @@ function findForbiddenWorkerRetroHistoryAppend(absTarget, oldSize, slug, effecti
   }
   const deltaText = buf.subarray(Math.max(0, Number(oldSize || 0))).toString('utf8').trim();
   if (!deltaText) return null;
+  const allowCuratorAutoApply = Boolean(
+    (isCuratorWorker || baseWorkerRole === 'res-lead') &&
+      isPlainObject(preTurnProject) &&
+      resolveEffectiveRetroMode(preTurnProject) === 'auto' &&
+      !isPlainObject(preTurnProject.pendingRetroApproval)
+  );
   for (const line of deltaText.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -696,6 +675,9 @@ function findForbiddenWorkerRetroHistoryAppend(absTarget, oldSize, slug, effecti
       return `[${slug}-lock] CORRUPT_RETRO_HISTORY_JSONL: Non-object entry appended to memory/retro-history.jsonl (rolled back).`;
     }
     const st = String(rec.status || rec.event || '').trim().toUpperCase();
+    if (st === 'AUTO_APPLIED' && allowCuratorAutoApply) {
+      continue;
+    }
     if (['APPROVED', 'SELECTIVE_APPLIED', 'AUTO_APPLIED', 'SKIPPED', 'POLICY_SWITCH'].includes(st)) {
       return `[${slug}-lock] FORBIDDEN_WORKER_GOVERNANCE_APPROVAL: Worker "${effectiveRole}" cannot append "${st}" governance records to memory/retro-history.jsonl (rolled back).`;
     }
@@ -907,15 +889,16 @@ export function verifyAndRollbackPostTurn({
     const isRawPath = /^work\/experiments\/[^/]+\/[^/]+\/raw\/.+$/i.test(relPosix);
 
     let denyReason = null;
+    const preRetroLocked = isPlainObject(snap.preTurnProject?.pendingRetroApproval);
+    const preGovernanceLocked = Boolean(
+      isPlainObject(snap.preTurnProject?.pendingUserDecision) ||
+        preRetroLocked ||
+        (snap.preTurnProject?.kickoffRequired === true && snap.preTurnProject?.kickoffApproved !== true)
+    );
 
     if (onlyControlPlane) {
       // Companion `mainRoot` control-plane enforcement for isolated `share`/`branch` worktree workers:
       // blocks Bash tampering of governance/control state without colliding with legitimate CLI ledger updates.
-      const preGovernanceLocked = Boolean(
-        isPlainObject(snap.preTurnProject?.pendingUserDecision) ||
-          isPlainObject(snap.preTurnProject?.pendingRetroApproval) ||
-          (snap.preTurnProject?.kickoffRequired === true && snap.preTurnProject?.kickoffApproved !== true)
-      );
       if (relPosix === `.${slug}/worktree-link.json`) {
         denyReason = `[${slug}-lock] Tampering with "${relPosix}" on canonical mainRoot is forbidden.`;
       } else if (relPosix === `.${slug}/ownership.json` || relPosix.startsWith(`.${slug}/custom-skills/`)) {
@@ -933,6 +916,7 @@ export function verifyAndRollbackPostTurn({
       } else if (relPosix === 'work/plan/RETRO_REPORT.md') {
         const sealedRetroReportOk =
           changeType !== 'deleted' &&
+          !preGovernanceLocked &&
           retroSeal?.reportSha256 &&
           computeFileSha256OrNull(absTarget) === retroSeal.reportSha256 &&
           isCuratorWorker;
@@ -942,6 +926,7 @@ export function verifyAndRollbackPostTurn({
       } else if (relPosix === `.${slug}/memory/retro-proposal.json`) {
         const sealedProposalOk =
           changeType !== 'deleted' &&
+          !preGovernanceLocked &&
           retroSeal?.proposalSha256 &&
           computeFileSha256OrNull(absTarget) === retroSeal.proposalSha256 &&
           isCuratorWorker;
@@ -951,6 +936,7 @@ export function verifyAndRollbackPostTurn({
       } else if (relPosix === `.${slug}/memory/retro-harvest.json`) {
         const sealedHarvestOk =
           changeType !== 'deleted' &&
+          !preGovernanceLocked &&
           retroSeal?.harvestSha256 &&
           computeFileSha256OrNull(absTarget) === retroSeal.harvestSha256 &&
           isCuratorWorker;
@@ -1069,7 +1055,11 @@ export function verifyAndRollbackPostTurn({
           !oldEntry.sha256 ||
           (newEntry && newEntry.size >= oldEntry.size && readPrefixSha256(absTarget, oldEntry.size) === oldEntry.sha256);
         const workerGovViolation = isWorkerRole
-          ? findForbiddenWorkerRetroHistoryAppend(absTarget, oldEntry ? oldEntry.size : 0, slug, effectiveRole)
+          ? findForbiddenWorkerRetroHistoryAppend(absTarget, oldEntry ? oldEntry.size : 0, slug, effectiveRole, {
+              isCuratorWorker,
+              baseWorkerRole,
+              preTurnProject: snap.preTurnProject,
+            })
           : null;
         if (workerGovViolation) {
           denyReason = workerGovViolation;
@@ -1092,11 +1082,13 @@ export function verifyAndRollbackPostTurn({
       denyReason = null;
     }
 
-    // Allow `work/plan/RETRO_REPORT.md` when generated by a sealed `retro propose` CLI call
+    // Allow `work/plan/RETRO_REPORT.md` when generated by a sealed `retro propose` CLI call (never overwriting an already-locked pendingRetroApproval)
     if (
       denyReason &&
       relPosix === 'work/plan/RETRO_REPORT.md' &&
       changeType !== 'deleted' &&
+      !preRetroLocked &&
+      (!onlyControlPlane || !preGovernanceLocked) &&
       retroSeal?.reportSha256 &&
       computeFileSha256OrNull(absTarget) === retroSeal.reportSha256 &&
       (!isWorkerRole || isCuratorWorker)

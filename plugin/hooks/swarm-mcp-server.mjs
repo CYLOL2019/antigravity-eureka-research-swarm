@@ -44,6 +44,8 @@ import {
   DECISION_BRIEF_REL_PATH,
   isKickoffApprovalPending,
   isUserDecisionPending,
+  registerActiveCliWorkerLease,
+  unregisterActiveCliWorkerLease,
 } from './lib-decision-gate.mjs';
 import {
   RETRO_REPORT_REL_PATH,
@@ -1423,6 +1425,9 @@ function spawnCliAttempt({
       if (turnTimer) clearTimeout(turnTimer);
       if (orphanPipeTimer) clearTimeout(orphanPipeTimer);
       activeChildProcesses.delete(member.name);
+      if (child?.pid) {
+        unregisterActiveCliWorkerLease(child.pid);
+      }
       try {
         if (stderr.trim()) {
           fs.appendFileSync(logFile, `[${new Date().toISOString()}] exit=${code}\n${stderr}\n`, 'utf8');
@@ -1476,6 +1481,13 @@ function spawnCliAttempt({
     if (typeof turnTimer.unref === 'function') turnTimer.unref();
 
     if (child.pid) {
+      registerActiveCliWorkerLease({
+        pid: child.pid,
+        workerName: member.name,
+        mainRoot,
+        cwd: member.cwd,
+        slug: pluginSlug(),
+      });
       try {
         withBoardLock(boardDir, () => {
           const r = readBoardRoster(boardDir);

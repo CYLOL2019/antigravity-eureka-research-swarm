@@ -511,8 +511,46 @@ export function nudgeSwarmBoardOnGovernanceUnlock(canonicalRoot, slug = pluginSl
   return true;
 }
 
-export function findActiveWorkingCliWorker(cwdOrRoot = process.cwd(), slug = pluginSlug()) {
-  const resolvedMain = resolveCanonicalSafe(cwdOrRoot, slug);
+function activeCliWorkersLeaseDir() {
+  return path.join(stateRoot(), 'guards', 'active-cli-workers');
+}
+
+export function registerActiveCliWorkerLease({ pid, workerName, mainRoot, cwd = '', slug = pluginSlug() } = {}) {
+  const numPid = Number(pid);
+  if (!Number.isInteger(numPid) || numPid <= 1) return null;
+  const dir = activeCliWorkersLeaseDir();
+  const dirSt = safeLstat(dir);
+  if (dirSt && dirSt.isSymbolicLink()) return null;
+  fs.mkdirSync(dir, { recursive: true });
+  const leasePath = path.join(dir, `${numPid}.json`);
+  atomicWriteJson(leasePath, {
+    pid: numPid,
+    name: String(workerName || 'cli-worker'),
+    mainRoot: mainRoot ? path.resolve(mainRoot) : '',
+    cwd: cwd ? path.resolve(cwd) : '',
+    slug: String(slug || 'eureka-research-swarm'),
+    startedAt: new Date().toISOString(),
+  });
+  return leasePath;
+}
+
+export function unregisterActiveCliWorkerLease(pid) {
+  const numPid = Number(pid);
+  if (!Number.isInteger(numPid) || numPid <= 1) return;
+  const leasePath = path.join(activeCliWorkersLeaseDir(), `${numPid}.json`);
+  try {
+    if (fs.existsSync(leasePath)) {
+      fs.rmSync(leasePath, { force: true });
+    }
+  } catch (err) {
+    if (err && !['ENOENT', 'EPERM', 'EBUSY'].includes(err.code)) {
+      throw err;
+    }
+  }
+}
+
+function findWorkingMemberInRosterRoot(resolvedMain, slug) {
+  if (!resolvedMain) return null;
   const rosterFile = path.join(resolvedMain, `.${slug}`, 'board', 'roster.json');
   const st = safeLstat(rosterFile);
   if (!st || st.isSymbolicLink() || !st.isFile()) return null;
@@ -523,11 +561,87 @@ export function findActiveWorkingCliWorker(cwdOrRoot = process.cwd(), slug = plu
     for (const [wName, m] of Object.entries(members)) {
       if (FORBIDDEN_OBJECT_KEYS.has(wName) || !isPlainObject(m)) continue;
       if (m.executionMode === 'cli' && m.state === 'working' && m.pid && isPidAlive(m.pid)) {
-        return { name: wName, pid: Number(m.pid) };
+        return { name: wName, pid: Number(m.pid), mainRoot: resolvedMain };
       }
     }
   } catch {
     return null;
+  }
+  return null;
+}
+
+export function findActiveWorkingCliWorker(cwdOrRoot = process.cwd(), slug = pluginSlug()) {
+  const normKey = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const callerMain = resolveCanonicalSafe(cwdOrRoot, slug);
+  const callerCtrlSt = safeLstat(path.join(callerMain, `.${slug}`));
+  const callerHasOwnProject = Boolean(callerCtrlSt && !callerCtrlSt.isSymbolicLink() && callerCtrlSt.isDirectory());
+
+  const candidateRoots = [];
+  const seenRoots = new Set();
+  for (const rawCand of [
+    cwdOrRoot,
+    process.env.EUREKA_SWARM_MAIN_ROOT,
+    process.env.EUREKA_SWARM_CWD,
+    process.cwd(),
+  ]) {
+    if (typeof rawCand !== 'string' || !rawCand.trim()) continue;
+    const resolvedCand = resolveCanonicalSafe(rawCand.trim(), slug);
+    const k = normKey(resolvedCand);
+    if (!seenRoots.has(k)) {
+      seenRoots.add(k);
+      candidateRoots.push(resolvedCand);
+    }
+  }
+
+  for (const candRoot of candidateRoots) {
+    if (callerHasOwnProject && normKey(candRoot) !== normKey(callerMain)) continue;
+    const hit = findWorkingMemberInRosterRoot(candRoot, slug);
+    if (hit) return { name: hit.name, pid: hit.pid };
+  }
+
+  // Fallback: external TCB active CLI worker PID leases (`<stateRoot()>/guards/active-cli-workers/<pid>.json`)
+  // blocks env-stripped `os.tmpdir()` subprocesses even when `--cwd` is omitted (`F2`).
+  const leaseDir = activeCliWorkersLeaseDir();
+  const leaseDirSt = safeLstat(leaseDir);
+  if (leaseDirSt && !leaseDirSt.isSymbolicLink() && leaseDirSt.isDirectory()) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(leaseDir, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    for (const ent of entries) {
+      if (ent.isSymbolicLink() || !ent.isFile() || !ent.name.endsWith('.json')) continue;
+      const leaseFile = path.join(leaseDir, ent.name);
+      try {
+        const lease = JSON.parse(fs.readFileSync(leaseFile, 'utf8'));
+        const lPid = Number(lease?.pid);
+        if (!Number.isInteger(lPid) || lPid <= 1 || !isPidAlive(lPid)) {
+          unregisterActiveCliWorkerLease(lPid || Number.parseInt(ent.name, 10));
+          continue;
+        }
+        if (lease?.slug && String(lease.slug) !== slug) continue;
+        const leaseMain = typeof lease?.mainRoot === 'string' && lease.mainRoot ? path.resolve(lease.mainRoot) : '';
+        if (callerHasOwnProject && leaseMain && normKey(leaseMain) !== normKey(callerMain)) {
+          continue;
+        }
+        if (leaseMain) {
+          const rosterFile = path.join(leaseMain, `.${slug}`, 'board', 'roster.json');
+          const rSt = safeLstat(rosterFile);
+          if (rSt && !rSt.isSymbolicLink() && rSt.isFile()) {
+            const roster = JSON.parse(fs.readFileSync(rosterFile, 'utf8'));
+            const m = isPlainObject(roster?.members) ? safeOwnGet(roster.members, String(lease.name || '')) : null;
+            if (isPlainObject(m) && m.state !== 'working') {
+              unregisterActiveCliWorkerLease(lPid);
+              continue;
+            }
+          }
+        }
+        return { name: String(lease?.name || 'cli-worker'), pid: lPid };
+      } catch {
+        continue;
+      }
+    }
   }
   return null;
 }
@@ -591,9 +705,10 @@ export function isUserDecisionPending(project) {
 }
 
 /**
- * Unified 2-Stage Governance Gate:
- *   Stage 1: `isKickoffApprovalPending` -> `KICKOFF_APPROVAL_REQUIRED` (100% backward-compatible with T94/T100/T106)
- *   Stage 2: `isUserDecisionPending`    -> `USER_DECISION_REQUIRED`
+ * Unified 3-Stage Governance Gate:
+ *   Stage 1: `isKickoffApprovalPending`             -> `KICKOFF_APPROVAL_REQUIRED` (100% backward-compatible with T94/T100/T106)
+ *   Stage 2: `isUserDecisionPending`                -> `USER_DECISION_REQUIRED`
+ *   Stage 3: `isPlainObject(pendingRetroApproval)`  -> `RETRO_APPROVAL_REQUIRED`
  */
 export function assertUserGovernanceClear(resolvedCwd, slug = pluginSlug()) {
   const projState = readProjectConfig(path.resolve(resolvedCwd), slug);
@@ -621,6 +736,27 @@ export function assertUserGovernanceClear(resolvedCwd, slug = pluginSlug()) {
         briefPath: DECISION_BRIEF_REL_PATH,
         pendingUserDecision: pending,
         error: `USER_DECISION_REQUIRED: ${msg}`,
+      },
+    });
+  }
+  if (projState.exists && isPlainObject(projState.project?.pendingRetroApproval)) {
+    const pendingRetro = projState.project.pendingRetroApproval;
+    const reportPath =
+      typeof pendingRetro.reportPath === 'string' && pendingRetro.reportPath.trim()
+        ? pendingRetro.reportPath.trim()
+        : 'work/plan/RETRO_REPORT.md';
+    const msg = `Experience curation proposal "${pendingRetro.retroId}" requires user confirmation. Present "${reportPath}" to the user, yield the turn, and run "research-ledger-cli.mjs retro apply --cwd <dir> --choice <A|B|C>".`;
+    throw makeError('RETRO_APPROVAL_REQUIRED', msg, {
+      retroId: pendingRetro.retroId,
+      pendingRetroApproval: pendingRetro,
+      reportPath,
+      details: {
+        ok: false,
+        code: 'RETRO_APPROVAL_REQUIRED',
+        retroId: pendingRetro.retroId,
+        reportPath,
+        pendingRetroApproval: pendingRetro,
+        error: `RETRO_APPROVAL_REQUIRED: ${msg}`,
       },
     });
   }

@@ -831,23 +831,6 @@ function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function resolveAgentTypeWithCurator(rawAgentType, slug) {
-  const baseRes = normalizeAgentTypeToRole(rawAgentType, slug);
-  if (baseRes.matchedPlugin || baseRes.isCoordinator) return baseRes;
-  if (typeof rawAgentType !== 'string' || !rawAgentType.trim()) return baseRes;
-  const tok = rawAgentType.trim().replace(/^@+/, '').toLowerCase();
-  const escaped = escapeRegExp(String(slug || 'eureka-research-swarm').toLowerCase());
-  const curatorRe = new RegExp(`^(?:(?:${escaped}|ers)[:\\s-]*)?(?:res-)?curator(-\\d+)?$`, 'i');
-  const m = curatorRe.exec(tok);
-  if (m) {
-    const hasPrefix = tok.startsWith(`${slug.toLowerCase()}`) || tok.startsWith('ers') || tok.startsWith('res-curator');
-    if (hasPrefix) {
-      return { role: `res-curator${m[1] || ''}`, isCoordinator: false, matchedPlugin: true };
-    }
-  }
-  return baseRes;
-}
-
 function expectedSuffixesForWorkerRole(workerRole) {
   const role = String(workerRole || '').toLowerCase();
   const base = baseShardRole(role);
@@ -1037,7 +1020,7 @@ function tryCertifyTopLevelCoordinatorYield(
   if (rawEnvRole && rawEnvRole !== 'coordinator' && rawEnvRole !== 'orchestrator') return;
   if (payload?.subagent_type || payload?.parent_session_id || payload?.parent_tool_use_id) return;
   if (payload?.agent_type || payload?.agent) {
-    const ai = resolveAgentTypeWithCurator(String(payload?.agent_type || payload?.agent), slug);
+    const ai = normalizeAgentTypeToRole(String(payload?.agent_type || payload?.agent), slug);
     if (!ai || !ai.isCoordinator) return;
   }
 
@@ -1119,18 +1102,14 @@ function evaluatePortableStopContract(payload, options, slug) {
   const stateless = Boolean(options.stateless);
 
   // Priority 1: `options.explicitRole` or `process.env.EUREKA_SWARM_ROLE` (Mode A O(1))
-  const rawEnvInfo = normalizeExplicitRoleEnv(options.explicitRole ?? process.env.EUREKA_SWARM_ROLE ?? '', slug);
-  const envRoleInfo =
-    rawEnvInfo.active && rawEnvInfo.role && /^curator(-\d+)?$/i.test(rawEnvInfo.role)
-      ? { ...rawEnvInfo, role: `res-${rawEnvInfo.role.toLowerCase()}` }
-      : rawEnvInfo;
+  const envRoleInfo = normalizeExplicitRoleEnv(options.explicitRole ?? process.env.EUREKA_SWARM_ROLE ?? '', slug);
   if (envRoleInfo.active && envRoleInfo.isCoordinator) {
     tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug, { norm, stateless });
     return {};
   }
 
   // Priority 2: Host `agent_type` (`eureka-research-swarm-reviewer` -> `res-reviewer`, `eureka-research-swarm-curator` -> `res-curator`)
-  const agentRoleInfo = !envRoleInfo.active ? resolveAgentTypeWithCurator(norm.agentType, slug) : null;
+  const agentRoleInfo = !envRoleInfo.active ? normalizeAgentTypeToRole(norm.agentType, slug) : null;
   if (agentRoleInfo && agentRoleInfo.isCoordinator) {
     tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug, { norm, stateless });
     return {};

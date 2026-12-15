@@ -27,8 +27,10 @@ import {
   VALID_RETRO_MODES,
   atomicWriteJson,
   baseShardRole,
+  clearReadOnlyAttributes,
   hasWindowsAdsStream,
   homeDir as resolveDefaultHomeDir,
+  isCuratorRole,
   isPidAlive,
   isPlainObject,
   pluginRoot,
@@ -46,6 +48,7 @@ import {
   assertCoordinatorGovernanceAuthority,
   computeFileSha256OrNull,
   deJargonizeHumanText,
+  findActiveWorkingCliWorker,
   hasActiveWorkingCliWorker,
   nudgeSwarmBoardOnGovernanceUnlock,
   touchBoardWakeupSeq,
@@ -565,7 +568,14 @@ export function withWisdomLock(resolvedWisdomDir, fn, timeoutMs = 8000) {
   while (true) {
     try {
       fs.mkdirSync(lockDir);
-      fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, ts: Date.now() }), 'utf8');
+      try {
+        fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, ts: Date.now() }), 'utf8');
+      } catch (writeErr) {
+        if (fs.existsSync(lockDir)) {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+        }
+        throw writeErr;
+      }
       break;
     } catch (err) {
       if (!err || err.code !== 'EEXIST') throw err;
@@ -588,7 +598,7 @@ export function withWisdomLock(resolvedWisdomDir, fn, timeoutMs = 8000) {
           continue;
         }
       } catch (probeErr) {
-        if (probeErr && probeErr.code && !['ENOENT', 'EPERM', 'EBUSY', 'EACCES'].includes(probeErr.code)) {
+        if (probeErr && probeErr.code && !['ENOENT', 'EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY'].includes(probeErr.code)) {
           throw probeErr;
         }
       }
@@ -615,29 +625,35 @@ export function withWisdomLock(resolvedWisdomDir, fn, timeoutMs = 8000) {
  * Strips personal home paths (`~`) and secret API/cloud/git tokens (`[REDACTED]`).
  * Regex patterns are constructed without literal personal-path substrings so plugin validation stays 100% clean.
  */
-const WIN_HOME_RE = new RegExp('[A-Za-z]:(?:\\\\\\\\|\\\\|/)(?:Users)(?:\\\\\\\\|\\\\|/)[A-Za-z0-9._-]+', 'g');
-const POSIX_HOME_RE = new RegExp('/(?:Users|home)/[A-Za-z0-9._-]+', 'g');
+const WIN_HOME_RE = new RegExp('[A-Za-z]:(?:\\\\\\\\|\\\\|/)(?:Users)(?:\\\\\\\\|\\\\|/)[A-Za-z0-9._-]+', 'gi');
+const POSIX_HOME_RE = new RegExp('/(?:Users|home)/[A-Za-z0-9._-]+', 'gi');
 const SECRET_PATTERNS = [
   /\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g,
   /\bgh[pousr]_[A-Za-z0-9_]{16,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{16,}\b/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
   /\bAIza[0-9A-Za-z_-]{20,}\b/g,
   /\bxox[baprs]-[A-Za-z0-9-]{12,}\b/g,
   /\bglpat-[A-Za-z0-9_-]{16,}\b/g,
   /\bhf_[A-Za-z0-9]{16,}\b/g,
 ];
 
+function escapeRegexLiteral(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 export function sanitizeWisdomText(rawText) {
   if (rawText === undefined || rawText === null) return '';
   let out = String(rawText);
   const activeHomes = new Set([os.homedir(), resolveDefaultHomeDir()].filter(Boolean));
+  const homeFlags = process.platform === 'win32' ? 'gi' : 'g';
   for (const h of activeHomes) {
     const cleanH = String(h).trim().replace(/[\\/]+$/, '');
     if (cleanH.length > 3) {
       const fwd = cleanH.replace(/\\/g, '/');
       const bwd = cleanH.replace(/\//g, '\\');
-      out = out.split(bwd).join('~').split(fwd).join('~');
+      out = out.replace(new RegExp(escapeRegexLiteral(bwd), homeFlags), '~');
+      out = out.replace(new RegExp(escapeRegexLiteral(fwd), homeFlags), '~');
     }
   }
   out = out.replace(WIN_HOME_RE, '~');
@@ -670,22 +686,38 @@ function cleanSingleLine(rawText, maxChars = 240) {
   return s;
 }
 
+function isStrictCalendarDate(ymd) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return false;
+  const dt = new Date(`${ymd}T00:00:00.000Z`);
+  return !Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === ymd;
+}
+
+const STRICT_ISO_TIMESTAMP_RE = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
 export function normalizeIsoDate(nowDate) {
   if (nowDate === undefined || nowDate === null || String(nowDate).trim() === '') {
     return new Date().toISOString().slice(0, 10);
   }
-  if (nowDate instanceof Date && !Number.isNaN(nowDate.getTime())) {
+  if (nowDate instanceof Date) {
+    if (Number.isNaN(nowDate.getTime())) {
+      throw makeError('INVALID_DATE_FORMAT', 'Invalid Date object (NaN).');
+    }
     return nowDate.toISOString().slice(0, 10);
   }
   const s = String(nowDate).trim();
-  const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
-  if (m) {
-    const dt = new Date(`${m[1]}T00:00:00.000Z`);
-    if (!Number.isNaN(dt.getTime())) return m[1];
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    if (!isStrictCalendarDate(s)) {
+      throw makeError('INVALID_DATE_FORMAT', `Invalid calendar date "${nowDate}" (expected real YYYY-MM-DD).`);
+    }
+    return s;
+  }
+  const tsMatch = STRICT_ISO_TIMESTAMP_RE.exec(s);
+  if (!tsMatch || !isStrictCalendarDate(tsMatch[1])) {
+    throw makeError('INVALID_DATE_FORMAT', `Invalid date "${nowDate}" (expected strict YYYY-MM-DD or ISO-8601 timestamp).`);
   }
   const parsed = new Date(s);
   if (Number.isNaN(parsed.getTime())) {
-    throw makeError('INVALID_DATE_FORMAT', `Invalid date "${nowDate}" (expected YYYY-MM-DD or ISO-8601).`);
+    throw makeError('INVALID_DATE_FORMAT', `Invalid date "${nowDate}" (expected strict YYYY-MM-DD or ISO-8601 timestamp).`);
   }
   return parsed.toISOString().slice(0, 10);
 }
@@ -694,12 +726,22 @@ function normalizeIsoTimestamp(nowDate) {
   if (nowDate === undefined || nowDate === null || String(nowDate).trim() === '') {
     return new Date().toISOString();
   }
-  if (nowDate instanceof Date && !Number.isNaN(nowDate.getTime())) {
+  if (nowDate instanceof Date) {
+    if (Number.isNaN(nowDate.getTime())) {
+      throw makeError('INVALID_DATE_FORMAT', 'Invalid Date object (NaN).');
+    }
     return nowDate.toISOString();
   }
   const s = String(nowDate).trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    if (!isStrictCalendarDate(s)) {
+      throw makeError('INVALID_DATE_FORMAT', `Invalid calendar date "${nowDate}".`);
+    }
     return `${s}T00:00:00.000Z`;
+  }
+  const tsMatch = STRICT_ISO_TIMESTAMP_RE.exec(s);
+  if (!tsMatch || !isStrictCalendarDate(tsMatch[1])) {
+    throw makeError('INVALID_DATE_FORMAT', `Invalid timestamp "${nowDate}".`);
   }
   const parsed = new Date(s);
   if (Number.isNaN(parsed.getTime())) {
@@ -740,12 +782,22 @@ function atomicWriteTextSafe(targetPath, content) {
     fs.chmodSync(targetPath, 0o666);
   }
   const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
-  const normalized = content.endsWith('\n') ? content : `${content}\n`;
+  const normalized = content.length === 0 ? '' : content.endsWith('\n') ? content : `${content}\n`;
   fs.writeFileSync(tmpPath, normalized, 'utf8');
   try {
     try {
       fs.renameSync(tmpPath, targetPath);
     } catch {
+      const curSt = safeLstat(targetPath);
+      if (curSt && (curSt.isSymbolicLink() || !curSt.isFile())) {
+        throw makeError(
+          'SYMLINK_FORBIDDEN_IN_WISDOM',
+          `Refusing to write text through symbolic link or non-file "${targetPath}".`
+        );
+      }
+      if (curSt && (curSt.mode & 0o200) === 0) {
+        fs.chmodSync(targetPath, 0o666);
+      }
       fs.copyFileSync(tmpPath, targetPath);
     }
   } finally {
@@ -943,6 +995,28 @@ export function normalizeMethodologyAxis(rawAxis) {
   );
 }
 
+export function assertSafeWisdomSlug(rawSlug, label = 'topicFamily') {
+  if (typeof rawSlug !== 'string') {
+    throw makeError('UNSAFE_WISDOM_SLUG', `Wisdom ${label} must be a non-empty single-segment slug string.`);
+  }
+  const s = rawSlug.trim();
+  if (
+    !s ||
+    s.length > 48 ||
+    s === '.' ||
+    s === '..' ||
+    FORBIDDEN_OBJECT_KEYS.has(s) ||
+    FORBIDDEN_OBJECT_KEYS.has(s.toLowerCase()) ||
+    /^-+$/.test(s) ||
+    /[/\\:\0]/.test(s) ||
+    s.includes('..') ||
+    !/^[a-z0-9\u4e00-\u9fff][a-z0-9\u4e00-\u9fff_-]*$/i.test(s)
+  ) {
+    throw makeError('UNSAFE_WISDOM_SLUG', `Unsafe or out-of-bounds wisdom ${label} slug "${rawSlug}".`);
+  }
+  return s;
+}
+
 export function slugifyTopicFamily(rawTopic) {
   const cleaned = sanitizeWisdomText(rawTopic)
     .toLowerCase()
@@ -951,20 +1025,38 @@ export function slugifyTopicFamily(rawTopic) {
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
     .replace(/-+$/g, '');
-  if (!cleaned || FORBIDDEN_OBJECT_KEYS.has(cleaned) || cleaned === '.' || cleaned === '..') {
+  if (!cleaned || FORBIDDEN_OBJECT_KEYS.has(cleaned) || cleaned === '.' || cleaned === '..' || /^-+$/.test(cleaned)) {
     return 'general-topic';
   }
-  return cleaned;
+  return assertSafeWisdomSlug(cleaned, 'topicFamily');
 }
 
 function resolveOrMatchTopicFamily(rawTopicFamily, domain, category, indexObj, mutateAliases = false) {
   if (category === 'role-tactics') {
-    const roleClean = String(rawTopicFamily || 'res-specialist')
-      .trim()
-      .replace(/^@+/, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]/g, '-');
-    return baseShardRole(roleClean) || 'res-specialist';
+    const provided = rawTopicFamily === undefined || rawTopicFamily === null ? '' : String(rawTopicFamily).trim();
+    if (!provided) return 'res-specialist';
+    const strippedAt = provided.replace(/^@+/, '').trim();
+    if (
+      !strippedAt ||
+      strippedAt === '.' ||
+      strippedAt === '..' ||
+      FORBIDDEN_OBJECT_KEYS.has(strippedAt) ||
+      FORBIDDEN_OBJECT_KEYS.has(strippedAt.toLowerCase()) ||
+      /[/\\:\0]/.test(strippedAt) ||
+      strippedAt.includes('..') ||
+      /^[-_]+$/.test(strippedAt)
+    ) {
+      throw makeError('UNSAFE_WISDOM_SLUG', `Unsafe role-tactics slug "${rawTopicFamily}".`);
+    }
+    const roleClean = baseShardRole(
+      strippedAt
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48)
+        .replace(/-+$/g, '')
+    );
+    return assertSafeWisdomSlug(roleClean, 'role-tactics');
   }
   const rawTrimmed = String(rawTopicFamily || '').trim();
   if (!rawTrimmed) {
@@ -975,13 +1067,17 @@ function resolveOrMatchTopicFamily(rawTopicFamily, domain, category, indexObj, m
   const aliasKey = `${domain}::${candidateSlug}`;
   const rawAliasKey = `${domain}::${rawTrimmed.toLowerCase()}`;
 
-  if (typeof safeOwnGet(aliases, aliasKey) === 'string') return aliases[aliasKey];
-  if (typeof safeOwnGet(aliases, rawAliasKey) === 'string') return aliases[rawAliasKey];
+  if (typeof safeOwnGet(aliases, aliasKey) === 'string') {
+    return assertSafeWisdomSlug(aliases[aliasKey], 'topicAliases');
+  }
+  if (typeof safeOwnGet(aliases, rawAliasKey) === 'string') {
+    return assertSafeWisdomSlug(aliases[rawAliasKey], 'topicAliases');
+  }
 
   const existingFamilies = new Set();
   for (const c of Array.isArray(indexObj?.cards) ? indexObj.cards : []) {
     if (c.domain === domain && c.category !== 'role-tactics' && c.topicFamily) {
-      existingFamilies.add(c.topicFamily);
+      existingFamilies.add(assertSafeWisdomSlug(c.topicFamily, 'topicFamily'));
     }
   }
   if (existingFamilies.has(candidateSlug)) return candidateSlug;
@@ -1042,6 +1138,21 @@ function parseGenerationSeq(genStr) {
   const m = /^(?:gen-)?0*(\d+)$/i.exec(s);
   if (!m) return 1;
   return Math.max(1, Number(m[1]));
+}
+
+function parseExplicitGenerationId(rawToGen) {
+  if (typeof rawToGen === 'number') {
+    if (!Number.isInteger(rawToGen) || rawToGen < 1) {
+      throw makeError('INVALID_GENERATION_ID', `Invalid --to-gen "${rawToGen}" (expected gen-001..gen-NNN).`);
+    }
+    return formatGenerationId(rawToGen);
+  }
+  const s = String(rawToGen ?? '').trim();
+  const m = /^(?:gen-)?0*([1-9]\d*)$/i.exec(s);
+  if (!m) {
+    throw makeError('INVALID_GENERATION_ID', `Invalid --to-gen "${rawToGen}" (expected gen-001..gen-NNN).`);
+  }
+  return formatGenerationId(Number(m[1]));
 }
 
 // ============================================================================
@@ -1227,23 +1338,30 @@ function syncAllWisdomMarkdownFiles(hubDir, indexObj, todayDate) {
     const domCards = indexObj.cards.filter((c) => c.domain === dom && c.category !== 'role-tactics');
     atomicWriteTextSafe(path.join(domDir, '_domain-map.md'), renderDomainMapMd(dom, domCards, freshnessDays, todayDate));
 
-    const activeFamilies = new Set(domCards.map((c) => c.topicFamily));
+    const activeFamilies = new Set(domCards.map((c) => assertSafeWisdomSlug(c.topicFamily, 'topicFamily')));
     // Clean up obsolete topic family dirs that have zero active cards left (e.g. after DELETE)
     for (const entry of fs.readdirSync(domDir, { withFileTypes: true })) {
       if (!entry.isSymbolicLink() && entry.isDirectory() && !activeFamilies.has(entry.name)) {
-        fs.rmSync(path.join(domDir, entry.name), { recursive: true, force: true });
+        const obsDir = path.join(domDir, entry.name);
+        clearReadOnlyAttributes(obsDir);
+        fs.rmSync(obsDir, { recursive: true, force: true });
       }
     }
 
+    const absDomDir = path.resolve(domDir);
     for (const fam of activeFamilies) {
-      const famDir = path.join(domDir, fam);
+      const safeFam = assertSafeWisdomSlug(fam, 'topicFamily');
+      const famDir = path.resolve(domDir, safeFam);
+      if (famDir !== absDomDir && !famDir.startsWith(absDomDir + path.sep)) {
+        throw makeError('UNSAFE_WISDOM_SLUG', `Topic family "${safeFam}" escaped domain root "${absDomDir}".`);
+      }
       fs.mkdirSync(famDir, { recursive: true });
-      const famCards = domCards.filter((c) => c.topicFamily === fam);
-      atomicWriteTextSafe(path.join(famDir, '_overview.md'), renderTopicOverviewMd(dom, fam, famCards));
+      const famCards = domCards.filter((c) => c.topicFamily === safeFam);
+      atomicWriteTextSafe(path.join(famDir, '_overview.md'), renderTopicOverviewMd(dom, safeFam, famCards));
 
       for (const cat of ['foundations', 'verified-insights', 'pitfalls-and-dead-ends']) {
         const catCards = famCards.filter((c) => c.category === cat);
-        const catHeader = `# ${KB_CATEGORY_LABELS[cat]}（\`${dom}/${fam}\`）`;
+        const catHeader = `# ${KB_CATEGORY_LABELS[cat]}（\`${dom}/${safeFam}\`）`;
         const catBody =
           catCards.length === 0
             ? `${catHeader}\n\n- 暂无条目。\n`
@@ -1255,19 +1373,27 @@ function syncAllWisdomMarkdownFiles(hubDir, indexObj, todayDate) {
 
   // 3. Write role-tactics/<role>.md
   const roleCards = indexObj.cards.filter((c) => c.category === 'role-tactics');
-  const activeRoles = new Set(roleCards.map((c) => c.topicFamily));
+  const activeRoles = new Set(roleCards.map((c) => assertSafeWisdomSlug(c.topicFamily, 'role-tactics')));
   for (const entry of fs.readdirSync(roleTacticsDir, { withFileTypes: true })) {
     if (!entry.isSymbolicLink() && entry.isFile() && entry.name.endsWith('.md')) {
       const roleBase = entry.name.slice(0, -3);
       if (!activeRoles.has(roleBase)) {
-        fs.rmSync(path.join(roleTacticsDir, entry.name), { force: true });
+        const obsRoleFile = path.join(roleTacticsDir, entry.name);
+        clearReadOnlyAttributes(obsRoleFile);
+        fs.rmSync(obsRoleFile, { force: true });
       }
     }
   }
+  const absRoleDir = path.resolve(roleTacticsDir);
   for (const rName of activeRoles) {
-    const rList = roleCards.filter((c) => c.topicFamily === rName);
-    const body = `# 角色实战战术卡：@${rName}\n\n${rList.map((c) => renderSingleKbCardLines(c).join('\n')).join('\n\n')}\n`;
-    atomicWriteTextSafe(path.join(roleTacticsDir, `${rName}.md`), body);
+    const safeRole = assertSafeWisdomSlug(rName, 'role-tactics');
+    const roleFile = path.resolve(roleTacticsDir, `${safeRole}.md`);
+    if (!roleFile.startsWith(absRoleDir + path.sep)) {
+      throw makeError('UNSAFE_WISDOM_SLUG', `Role slug "${safeRole}" escaped role-tactics root.`);
+    }
+    const rList = roleCards.filter((c) => c.topicFamily === safeRole);
+    const body = `# 角色实战战术卡：@${safeRole}\n\n${rList.map((c) => renderSingleKbCardLines(c).join('\n')).join('\n\n')}\n`;
+    atomicWriteTextSafe(roleFile, body);
   }
 
   // 4. Write top-level MANIFEST.md (<=60 lines)
@@ -1333,14 +1459,18 @@ function invalidateWisdomCache(hubDir) {
 }
 
 function loadPromotedMethodologyOverlay(slug = pluginSlug()) {
-  const overlayPath = path.join(pluginRoot(), 'skills', slug, 'references', 'promoted-methodology.json');
-  const st = safeLstat(overlayPath);
-  if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0) return [];
-  const raw = fs.readFileSync(overlayPath, 'utf8').trim();
-  if (!raw) return [];
-  const parsed = JSON.parse(raw);
-  if (isPlainObject(parsed) && Array.isArray(parsed.rules)) {
-    return parsed.rules.filter((r) => isPlainObject(r)).map((r) => sanitizePlainManifest(r));
+  try {
+    const overlayPath = path.join(pluginRoot(), 'skills', slug, 'references', 'promoted-methodology.json');
+    const st = safeLstat(overlayPath);
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0) return [];
+    const raw = fs.readFileSync(overlayPath, 'utf8').trim();
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (isPlainObject(parsed) && Array.isArray(parsed.rules)) {
+      return parsed.rules.filter((r) => isPlainObject(r)).map((r) => sanitizePlainManifest(r));
+    }
+  } catch {
+    return [];
   }
   return [];
 }
@@ -1420,7 +1550,7 @@ function buildInitialSeedIndex(todayDate, slug = pluginSlug()) {
   };
 }
 
-function readWisdomIndexFast(hubDir) {
+function readWisdomIndexFast(hubDir, { clone = false } = {}) {
   const indexPath = path.join(hubDir, 'index.json');
   const st = safeLstat(indexPath);
   if (!st) return null;
@@ -1429,8 +1559,15 @@ function readWisdomIndexFast(hubDir) {
   }
   const cacheKey = process.platform === 'win32' ? path.resolve(hubDir).toLowerCase() : path.resolve(hubDir);
   const cached = wisdomIndexMemoryCache.get(cacheKey);
-  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-    return cached.index;
+  if (
+    cached &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs &&
+    cached.birthtimeMs === st.birthtimeMs &&
+    cached.size === st.size &&
+    cached.ino === st.ino
+  ) {
+    return clone ? structuredClone(cached.index) : cached.index;
   }
 
   let parsed;
@@ -1445,10 +1582,13 @@ function readWisdomIndexFast(hubDir) {
   }
   wisdomIndexMemoryCache.set(cacheKey, {
     mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs,
+    birthtimeMs: st.birthtimeMs,
     size: st.size,
+    ino: st.ino,
     index: parsed,
   });
-  return parsed;
+  return clone ? structuredClone(parsed) : parsed;
 }
 
 function saveWisdomIndexAndPyramid(hubDir, indexObj, todayDate) {
@@ -1722,10 +1862,11 @@ function capturePreMutationWisdomSnapshot(hubDir, currentGen) {
   const targetSnapDir = path.join(snapsRoot, genLabel);
   const stagingSnapDir = `${targetSnapDir}.tmp.${process.pid}.${Date.now()}`;
 
+  clearReadOnlyAttributes(stagingSnapDir);
   fs.rmSync(stagingSnapDir, { recursive: true, force: true });
   fs.mkdirSync(stagingSnapDir, { recursive: true });
 
-  for (const topFile of ['index.json', 'MANIFEST.md']) {
+  for (const topFile of ['index.json', 'MANIFEST.md', 'deprecated.jsonl', 'utility-ledger.jsonl']) {
     const src = path.join(hubDir, topFile);
     if (fs.existsSync(src)) {
       fs.copyFileSync(src, path.join(stagingSnapDir, topFile));
@@ -1739,13 +1880,18 @@ function capturePreMutationWisdomSnapshot(hubDir, currentGen) {
   }
 
   if (fs.existsSync(targetSnapDir)) {
+    clearReadOnlyAttributes(targetSnapDir);
     fs.rmSync(targetSnapDir, { recursive: true, force: true });
   }
   fs.renameSync(stagingSnapDir, targetSnapDir);
   return { snapshotGen: genLabel, snapshotDir: targetSnapDir };
 }
 
-export function rollbackWisdom({ wisdomDir, homeDir, slug = pluginSlug(), toGen } = {}) {
+export function rollbackWisdom({ cwd = process.cwd(), wisdomDir, homeDir, slug = pluginSlug(), toGen } = {}) {
+  assertCoordinatorGovernanceAuthority(cwd, slug);
+  const explicitToGen = toGen !== undefined && toGen !== null && String(toGen).trim() !== '';
+  const requestedTargetGen = explicitToGen ? parseExplicitGenerationId(toGen) : null;
+
   const hubDir = resolveWisdomDir({ wisdomDir, homeDir, slug });
   return withWisdomLock(hubDir, () => {
     const snapsRoot = path.join(hubDir, 'snapshots');
@@ -1762,12 +1908,7 @@ export function rollbackWisdom({ wisdomDir, homeDir, slug = pluginSlug(), toGen 
       throw makeError('SNAPSHOT_NOT_FOUND', 'No wisdom snapshots exist yet to roll back to.');
     }
 
-    let targetGen;
-    if (toGen !== undefined && toGen !== null && String(toGen).trim() !== '') {
-      targetGen = formatGenerationId(parseGenerationSeq(toGen));
-    } else {
-      targetGen = available[available.length - 1];
-    }
+    const targetGen = requestedTargetGen || available[available.length - 1];
 
     const snapDir = path.join(snapsRoot, targetGen);
     if (!fs.existsSync(snapDir) || !fs.existsSync(path.join(snapDir, 'index.json'))) {
@@ -1782,9 +1923,24 @@ export function rollbackWisdom({ wisdomDir, homeDir, slug = pluginSlug(), toGen 
       throw makeError('SYMLINK_FORBIDDEN_IN_WISDOM', `Symbolic link "${symHit}" detected in snapshot "${targetGen}".`);
     }
 
+    // Preserve active un-snapshotted generation before overwriting it on rollback (`F5`)
+    let currentIdx = null;
+    try {
+      currentIdx = readWisdomIndexFast(hubDir);
+    } catch {
+      currentIdx = null;
+    }
+    if (currentIdx?.generation) {
+      const curGenLabel = formatGenerationId(parseGenerationSeq(currentIdx.generation));
+      if (curGenLabel !== targetGen && !fs.existsSync(path.join(snapsRoot, curGenLabel))) {
+        capturePreMutationWisdomSnapshot(hubDir, curGenLabel);
+      }
+    }
+
     for (const topDir of ['01-methodology', '02-knowledge-base']) {
       const dst = path.join(hubDir, topDir);
       const src = path.join(snapDir, topDir);
+      clearReadOnlyAttributes(dst);
       fs.rmSync(dst, { recursive: true, force: true });
       if (fs.existsSync(src)) {
         copyDirectoryCleanSync(src, dst);
@@ -1795,6 +1951,16 @@ export function rollbackWisdom({ wisdomDir, homeDir, slug = pluginSlug(), toGen 
       if (fs.existsSync(src)) {
         const content = fs.readFileSync(src, 'utf8');
         atomicWriteTextSafe(path.join(hubDir, topFile), content);
+      }
+    }
+    for (const ledgerFile of ['deprecated.jsonl', 'utility-ledger.jsonl']) {
+      const src = path.join(snapDir, ledgerFile);
+      const dst = path.join(hubDir, ledgerFile);
+      if (fs.existsSync(src)) {
+        const content = fs.readFileSync(src, 'utf8');
+        atomicWriteTextSafe(dst, content);
+      } else if (fs.existsSync(dst)) {
+        atomicWriteTextSafe(dst, '');
       }
     }
 
@@ -2057,99 +2223,103 @@ export function buildWorkerWisdomInjection({
   query = '',
   nowDate,
 } = {}) {
-  const hasCandidatePath = Boolean(
-    (wisdomDir && String(wisdomDir).trim()) ||
-      (homeDir && String(homeDir).trim()) ||
-      (typeof process.env.EUREKA_WISDOM_DIR === 'string' && process.env.EUREKA_WISDOM_DIR.trim()) ||
-      resolveDefaultHomeDir()
-  );
-  if (!hasCandidatePath) return '';
-  const hubDir = resolveWisdomDir({ wisdomDir, homeDir, slug });
-  const idx = readWisdomIndexFast(hubDir);
-  if (!idx) return '';
+  try {
+    const hasCandidatePath = Boolean(
+      (wisdomDir && String(wisdomDir).trim()) ||
+        (homeDir && String(homeDir).trim()) ||
+        (typeof process.env.EUREKA_WISDOM_DIR === 'string' && process.env.EUREKA_WISDOM_DIR.trim()) ||
+        resolveDefaultHomeDir()
+    );
+    if (!hasCandidatePath) return '';
+    const hubDir = resolveWisdomDir({ wisdomDir, homeDir, slug });
+    const idx = readWisdomIndexFast(hubDir);
+    if (!idx) return '';
 
-  const todayDate = normalizeIsoDate(nowDate);
-  const rawDom = String(csDomain || '').trim().toLowerCase();
-  const safeDomain = !rawDom
-    ? ''
-    : VALID_CS_DOMAINS.has(rawDom)
-      ? rawDom
-      : Object.hasOwn(DOMAIN_ALIASES, rawDom)
-        ? DOMAIN_ALIASES[rawDom]
-        : 'ai-ml';
+    const todayDate = normalizeIsoDate(nowDate);
+    const rawDom = String(csDomain || '').trim().toLowerCase();
+    const safeDomain = !rawDom
+      ? ''
+      : VALID_CS_DOMAINS.has(rawDom)
+        ? rawDom
+        : Object.hasOwn(DOMAIN_ALIASES, rawDom)
+          ? DOMAIN_ALIASES[rawDom]
+          : 'ai-ml';
 
-  const searchRes = queryWisdom({
-    wisdomDir: hubDir,
-    slug,
-    domain: safeDomain,
-    topicFamily: topicTitle,
-    query: `${topicTitle || ''} ${query || ''}`.trim(),
-    phase,
-    role,
-    transfer: false,
-    limit: 3,
-    nowDate: todayDate,
-  });
+    const searchRes = queryWisdom({
+      wisdomDir: hubDir,
+      slug,
+      domain: safeDomain,
+      topicFamily: topicTitle,
+      query: `${topicTitle || ''} ${query || ''}`.trim(),
+      phase,
+      role,
+      transfer: false,
+      limit: 3,
+      nowDate: todayDate,
+    });
 
-  const lines = [
-    `=== 科学家历史经验与思维铁律速览（${idx.generation}）===`,
-    '【第 1 层：本轮触发的大白话科研思维准则】',
-  ];
+    const lines = [
+      `=== 科学家历史经验与思维铁律速览（${idx.generation}）===`,
+      '【第 1 层：本轮触发的大白话科研思维准则】',
+    ];
 
-  for (const m of searchRes.methodologyMatches.slice(0, 3)) {
-    lines.push(`- [${m.id}] ${m.title}：${cleanSingleLine(m.coreAction, 110)}`);
-    lines.push(`  ↳ 先自问：${cleanSingleLine(m.sharpQuestion, 95)}`);
-  }
+    for (const m of searchRes.methodologyMatches.slice(0, 3)) {
+      lines.push(`- [${m.id}] ${m.title}：${cleanSingleLine(m.coreAction, 110)}`);
+      lines.push(`  ↳ 先自问：${cleanSingleLine(m.sharpQuestion, 95)}`);
+    }
 
-  // Optional matched topic `_overview.md` digest
-  if (safeDomain && VALID_CS_DOMAINS.has(safeDomain) && topicTitle) {
-    const matchedFam = resolveOrMatchTopicFamily(topicTitle, safeDomain, 'foundations', idx, false);
-    const overviewPath = path.join(hubDir, '02-knowledge-base', safeDomain, matchedFam, '_overview.md');
-    const ovSt = safeLstat(overviewPath);
-    if (ovSt && !ovSt.isSymbolicLink() && ovSt.isFile()) {
-      const ovLines = fs
-        .readFileSync(overviewPath, 'utf8')
-        .trim()
-        .split(/\r?\n/)
-        .filter((l) => l.trim() && !l.startsWith('## '))
-        .slice(0, 4);
-      if (ovLines.length > 0) {
-        lines.push(`【第 2 层：课题族全景摘要（${safeDomain}/${matchedFam}）】`);
-        for (const ol of ovLines) {
-          lines.push(`  ${cleanSingleLine(ol, 125)}`);
+    // Optional matched topic `_overview.md` digest
+    if (safeDomain && VALID_CS_DOMAINS.has(safeDomain) && topicTitle) {
+      const matchedFam = resolveOrMatchTopicFamily(topicTitle, safeDomain, 'foundations', idx, false);
+      const overviewPath = path.join(hubDir, '02-knowledge-base', safeDomain, matchedFam, '_overview.md');
+      const ovSt = safeLstat(overviewPath);
+      if (ovSt && !ovSt.isSymbolicLink() && ovSt.isFile()) {
+        const ovLines = fs
+          .readFileSync(overviewPath, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .filter((l) => l.trim() && !l.startsWith('## '))
+          .slice(0, 4);
+        if (ovLines.length > 0) {
+          lines.push(`【第 2 层：课题族全景摘要（${safeDomain}/${matchedFam}）】`);
+          for (const ol of ovLines) {
+            lines.push(`  ${cleanSingleLine(ol, 125)}`);
+          }
         }
       }
     }
-  }
 
-  if (searchRes.cardMatches.length > 0) {
-    lines.push('【第 2 层：高相关历史实测卡片与避坑前提】');
-    for (const c of searchRes.cardMatches.slice(0, 3)) {
-      if (c.isStale && c.stalenessBanner) {
-        lines.push(`- ${c.stalenessBanner}`);
-        const badge =
-          c.category === 'pitfalls-and-dead-ends' && c.failureCategory
-            ? `${PITFALL_CATEGORY_BADGES[c.failureCategory] || ''} `
-            : '';
-        lines.push(
-          `  ↳ [${c.id}] ${badge}${cleanSingleLine(c.title, 55)}：${cleanSingleLine(c.summary, 95)}（前提：${cleanSingleLine(c.validWhen, 45)}；禁区：${cleanSingleLine(c.invalidWhen, 45)}）`
-        );
-      } else {
-        const badge =
-          c.category === 'pitfalls-and-dead-ends' && c.failureCategory
-            ? `${PITFALL_CATEGORY_BADGES[c.failureCategory] || ''} `
-            : '';
-        lines.push(
-          `- [${c.id} · 更新于 ${c.updatedAt}] ${badge}${cleanSingleLine(c.title, 55)}：${cleanSingleLine(c.summary, 95)}`
-        );
-        lines.push(
-          `  ↳ 成立前提：${cleanSingleLine(c.validWhen, 58)} ｜ 失效边界：${cleanSingleLine(c.invalidWhen, 58)}`
-        );
+    if (searchRes.cardMatches.length > 0) {
+      lines.push('【第 2 层：高相关历史实测卡片与避坑前提】');
+      for (const c of searchRes.cardMatches.slice(0, 3)) {
+        if (c.isStale && c.stalenessBanner) {
+          lines.push(`- ${c.stalenessBanner}`);
+          const badge =
+            c.category === 'pitfalls-and-dead-ends' && c.failureCategory
+              ? `${PITFALL_CATEGORY_BADGES[c.failureCategory] || ''} `
+              : '';
+          lines.push(
+            `  ↳ [${c.id}] ${badge}${cleanSingleLine(c.title, 55)}：${cleanSingleLine(c.summary, 95)}（前提：${cleanSingleLine(c.validWhen, 45)}；禁区：${cleanSingleLine(c.invalidWhen, 45)}）`
+          );
+        } else {
+          const badge =
+            c.category === 'pitfalls-and-dead-ends' && c.failureCategory
+              ? `${PITFALL_CATEGORY_BADGES[c.failureCategory] || ''} `
+              : '';
+          lines.push(
+            `- [${c.id} · 更新于 ${c.updatedAt}] ${badge}${cleanSingleLine(c.title, 55)}：${cleanSingleLine(c.summary, 95)}`
+          );
+          lines.push(
+            `  ↳ 成立前提：${cleanSingleLine(c.validWhen, 58)} ｜ 失效边界：${cleanSingleLine(c.invalidWhen, 58)}`
+          );
+        }
       }
     }
-  }
 
-  return lines.slice(0, WORKER_INJECTION_MAX_LINES).join('\n');
+    return lines.slice(0, WORKER_INJECTION_MAX_LINES).join('\n');
+  } catch {
+    return '';
+  }
 }
 
 // ============================================================================
@@ -2189,7 +2359,7 @@ export function voteWisdom({
 
   return withWisdomLock(hubDir, () => {
     ensureWisdomInitialized({ wisdomDir: hubDir, slug, nowDate: todayDate });
-    const idx = readWisdomIndexFast(hubDir);
+    const idx = readWisdomIndexFast(hubDir, { clone: true });
 
     let targetItem = null;
     let layer = '';
@@ -3100,6 +3270,118 @@ function writeRetroReportToWorkspace(canonicalRoot, localCwd, markdown) {
 // `proposeRetro`, `markRetroTurnYielded`, `applyRetro` & `setRetroPolicy`
 // ============================================================================
 
+function canonicalizeWorkerRoleCandidate(rawRole, slug = pluginSlug()) {
+  if (typeof rawRole !== 'string' || !rawRole.trim()) return '';
+  let tok = rawRole.trim().replace(/^@+/, '').toLowerCase();
+  const normSlug = String(slug || 'eureka-research-swarm').trim().toLowerCase();
+  if (tok.includes(':')) {
+    const [ns, rest] = tok.split(':', 2);
+    if (ns === normSlug || ns === 'ers' || ns.startsWith(`${normSlug}-`)) {
+      tok = rest;
+    }
+  }
+  if (tok.startsWith(`${normSlug}-`)) tok = tok.slice(normSlug.length + 1);
+  else if (tok.startsWith('ers-')) tok = tok.slice(4);
+  const shardMatch = /^(.+?)(-\d+)$/.exec(tok);
+  const base = shardMatch ? shardMatch[1] : tok;
+  const suffix = shardMatch ? shardMatch[2] : '';
+  if (base === 'curator') return `res-curator${suffix}`;
+  if (base === 'lead') return `res-lead${suffix}`;
+  return `${base}${suffix}`;
+}
+
+function isAllowedCuratorOrLeadRole(roleStr) {
+  if (!roleStr) return false;
+  const base = baseShardRole(roleStr);
+  return isCuratorRole(roleStr, base) || base === 'res-lead';
+}
+
+function assertCuratorOrCoordinatorForProposal(cwd, slug) {
+  const candidates = [];
+  const envRole = canonicalizeWorkerRoleCandidate(process.env.EUREKA_SWARM_ROLE || '', slug);
+  if (envRole && envRole !== 'coordinator' && envRole !== 'orchestrator') {
+    candidates.push(envRole);
+  }
+  const wt = readWorktreeLink(path.resolve(cwd), slug);
+  if (wt.isWorktree && wt.worker) {
+    candidates.push(canonicalizeWorkerRoleCandidate(wt.worker, slug));
+  }
+  const procWt = readWorktreeLink(path.resolve(process.cwd()), slug);
+  if (procWt.isWorktree && procWt.worker) {
+    candidates.push(canonicalizeWorkerRoleCandidate(procWt.worker, slug));
+  }
+  for (const cand of candidates) {
+    if (!isAllowedCuratorOrLeadRole(cand)) {
+      throw makeError(
+        'FORBIDDEN_WORKER_RETRO_PROPOSAL',
+        `Worker role "@${cand}" is forbidden from proposing retro updates; only @res-curator, @res-lead, or @coordinator may run "retro propose".`
+      );
+    }
+  }
+}
+
+function isAuthorizedAutoCuratorWorker(cwd, slug) {
+  const explicitRoles = [];
+  const envRole = canonicalizeWorkerRoleCandidate(process.env.EUREKA_SWARM_ROLE || '', slug);
+  if (envRole && envRole !== 'coordinator' && envRole !== 'orchestrator') {
+    explicitRoles.push(envRole);
+  }
+  let mainRoot = path.resolve(cwd);
+  try {
+    const wt = readWorktreeLink(path.resolve(cwd), slug);
+    mainRoot = wt.mainRoot;
+    if (wt.isWorktree && wt.worker) {
+      explicitRoles.push(canonicalizeWorkerRoleCandidate(wt.worker, slug));
+    }
+    const procWt = readWorktreeLink(path.resolve(process.cwd()), slug);
+    if (procWt.isWorktree && procWt.worker) {
+      explicitRoles.push(canonicalizeWorkerRoleCandidate(procWt.worker, slug));
+    }
+  } catch {
+    return false;
+  }
+  if (explicitRoles.length > 0) {
+    return explicitRoles.every((r) => isAllowedCuratorOrLeadRole(r));
+  }
+  const activeCli = findActiveWorkingCliWorker(mainRoot, slug);
+  if (activeCli && activeCli.name) {
+    // Do NOT allow env-stripped subprocesses without explicit EUREKA_SWARM_ROLE or worktree identity
+    // unless EUREKA_SWARM_WORKER_MODE === 'cli' was NOT stripped or role matches
+    const hasSwarmEnv = Boolean(
+      (process.env.EUREKA_SWARM_ROLE && process.env.EUREKA_SWARM_ROLE.trim()) ||
+        String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli'
+    );
+    if (!hasSwarmEnv) return false;
+    return isAllowedCuratorOrLeadRole(canonicalizeWorkerRoleCandidate(activeCli.name, slug));
+  }
+  return false;
+}
+
+export function readRetroProposalFileSafe(cwd = process.cwd(), proposalFile = '') {
+  const rawPath = String(proposalFile || '').trim();
+  if (!rawPath) {
+    throw makeError('INVALID_RETRO_PROPOSAL', 'Proposal file path cannot be empty.');
+  }
+  assertNoPathTraversalOrAds(rawPath, 'proposalFile');
+  const absProp = path.resolve(cwd, rawPath);
+  assertNoSymlinkChain(absProp);
+  const st = safeLstat(absProp);
+  if (!st || st.isSymbolicLink() || !st.isFile()) {
+    throw makeError('INVALID_RETRO_PROPOSAL', `Proposal file "${proposalFile}" does not exist or is a symbolic link.`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(absProp, 'utf8'));
+  } catch (err) {
+    throw makeError(
+      'INVALID_RETRO_PROPOSAL',
+      `Invalid JSON in proposal file "${proposalFile}": ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  assertNoForbiddenObjectKeys(parsed, 'proposalFile');
+  return parsed;
+}
+
 export function proposeRetro({
   cwd = process.cwd(),
   proposal,
@@ -3110,17 +3392,12 @@ export function proposeRetro({
   nowDate,
 } = {}) {
   const localCwd = path.resolve(cwd);
+  assertCuratorOrCoordinatorForProposal(localCwd, slug);
   const canonicalRoot = resolveCanonicalProjectRoot(localCwd, slug);
 
   let rawProposal = proposal;
   if (!rawProposal && proposalFile) {
-    assertNoPathTraversalOrAds(proposalFile, 'proposalFile');
-    const absProp = path.resolve(localCwd, proposalFile);
-    const st = safeLstat(absProp);
-    if (!st || st.isSymbolicLink() || !st.isFile()) {
-      throw makeError('INVALID_RETRO_PROPOSAL', `Proposal file "${proposalFile}" does not exist or is a symbolic link.`);
-    }
-    rawProposal = JSON.parse(fs.readFileSync(absProp, 'utf8'));
+    rawProposal = readRetroProposalFileSafe(localCwd, proposalFile);
   }
 
   const todayDate = normalizeIsoDate(nowDate);
@@ -3143,6 +3420,13 @@ export function proposeRetro({
     }
 
     const project = projState.project;
+    if (isPlainObject(project.pendingRetroApproval)) {
+      throw makeError(
+        'RETRO_APPROVAL_REQUIRED',
+        `Cannot propose or overwrite retro while "${project.pendingRetroApproval.retroId}" is pending user confirmation. Present "${RETRO_REPORT_REL_PATH}" and run "research-ledger-cli.mjs retro apply --cwd <dir> --choice <A|B|C>" first.`
+      );
+    }
+
     const retroMode = resolveEffectiveRetroMode(project);
     if (retroMode === 'off') {
       throw makeError(
@@ -3184,6 +3468,8 @@ export function proposeRetro({
       atomicWriteJson(path.join(memDir, 'retro-proposal.json'), proposalRecord);
     }
     writeRetroReportToWorkspace(canonicalRoot, localCwd, reportMd);
+    const mainProposalPath = path.join(canonicalRoot, `.${slug}`, 'memory', 'retro-proposal.json');
+    const proposalSha256 = computeFileSha256OrNull(mainProposalPath);
 
     let pendingObj = null;
     if (retroMode === 'manual') {
@@ -3194,6 +3480,7 @@ export function proposeRetro({
         reportPath: RETRO_REPORT_REL_PATH,
         opCount: validation.ops.length,
         opIds: validation.ops.map((o) => o.opId),
+        proposalSha256,
         awaitingTurnYield: true,
       };
       const updatedProject = {
@@ -3210,7 +3497,7 @@ export function proposeRetro({
       const updatedProject = {
         ...project,
         retroMode,
-        pendingRetroApproval: project.pendingRetroApproval ?? null,
+        pendingRetroApproval: null,
         updatedAt: nowTs,
       };
       atomicWriteJson(projState.path, updatedProject);
@@ -3343,7 +3630,7 @@ function parseRetroChoice(rawChoice, rawOnlyIds) {
 
 function executeValidatedOpsOnWisdomHub({ hubDir, slug, opsToApply, todayDate, nowTs }) {
   ensureWisdomInitialized({ wisdomDir: hubDir, slug, nowDate: todayDate });
-  const idx = readWisdomIndexFast(hubDir);
+  const idx = readWisdomIndexFast(hubDir, { clone: true });
 
   const snapInfo = capturePreMutationWisdomSnapshot(hubDir, idx.generation);
   const depPath = path.join(hubDir, 'deprecated.jsonl');
@@ -3642,9 +3929,10 @@ export function applyRetro({
   nowDate,
 } = {}) {
   const boolAuto = Boolean(auto === true || String(auto).toLowerCase() === 'true');
-  // Swarm workers are ALWAYS forbidden from executing `retro apply` when manual approval is active or without legitimate auto mode;
-  // check Coordinator governance authority first!
-  assertCoordinatorGovernanceAuthority(cwd, slug);
+  const curatorAutoAllowed = boolAuto && isAuthorizedAutoCuratorWorker(cwd, slug);
+  if (!curatorAutoAllowed) {
+    assertCoordinatorGovernanceAuthority(cwd, slug);
+  }
 
   const canonicalRoot = resolveCanonicalProjectRoot(cwd, slug);
   const hubDir = resolveWisdomDir({ wisdomDir, homeDir, slug });
@@ -3663,6 +3951,20 @@ export function applyRetro({
     const project = { ...projState.project };
     const retroMode = resolveEffectiveRetroMode(project);
     const pending = isPlainObject(project.pendingRetroApproval) ? project.pendingRetroApproval : null;
+
+    if (retroMode !== 'auto' || pending !== null) {
+      if (curatorAutoAllowed) {
+        // If @res-curator attempted `retro apply --auto` while manual approval is active/required, enforce Coordinator authority first
+        assertCoordinatorGovernanceAuthority(cwd, slug);
+      }
+    }
+
+    if (retroMode === 'off' && pending === null) {
+      throw makeError(
+        'RETRO_MODE_DISABLED',
+        'Experience retro curation is currently set to "off" in project.json. Run "research-ledger-cli.mjs retro policy --mode <manual|auto>" to enable.'
+      );
+    }
 
     if (boolAuto && (retroMode === 'manual' || pending !== null)) {
       throw makeError(
@@ -3688,7 +3990,22 @@ export function applyRetro({
     if (!propSt || propSt.isSymbolicLink() || !propSt.isFile()) {
       throw makeError('MISSING_RETRO_PROPOSAL', `No retro-proposal.json found at "${proposalPath}". Run "retro propose" first.`);
     }
+    const liveProposalSha = computeFileSha256OrNull(proposalPath);
     const proposalDoc = sanitizePlainManifest(JSON.parse(fs.readFileSync(proposalPath, 'utf8')));
+    if (pending) {
+      if (!proposalDoc.retroId || String(proposalDoc.retroId) !== String(pending.retroId)) {
+        throw makeError(
+          'RETRO_PROPOSAL_TAMPERED',
+          `retro-proposal.json retroId "${proposalDoc.retroId || ''}" does not match pending approval "${pending.retroId}".`
+        );
+      }
+      if (pending.proposalSha256 && liveProposalSha !== pending.proposalSha256) {
+        throw makeError(
+          'RETRO_PROPOSAL_TAMPERED',
+          `retro-proposal.json SHA-256 integrity mismatch for pending approval "${pending.retroId}" (unreviewed proposal replacement blocked).`
+        );
+      }
+    }
     const retroId = pending?.retroId || proposalDoc.retroId || allocateNextRetroId(readRetroHistory(canonicalRoot, slug), project);
     const { choiceKey, onlySet } = parseRetroChoice(boolAuto ? 'A' : choice, onlyIds);
     const cleanNote = cleanSingleLine(note || '', 220);
@@ -3831,10 +4148,16 @@ export function setRetroPolicy({
     }
 
     const project = projState.project;
-    if (isPlainObject(project.pendingRetroApproval) && project.pendingRetroApproval.awaitingTurnYield === true) {
+    if (isPlainObject(project.pendingRetroApproval)) {
+      if (project.pendingRetroApproval.awaitingTurnYield === true) {
+        throw makeError(
+          'SELF_APPROVAL_SAME_TURN_BLOCKED',
+          `Cannot switch retro policy in the same turn while "${project.pendingRetroApproval.retroId}" has not been yielded to the user yet.`
+        );
+      }
       throw makeError(
-        'SELF_APPROVAL_SAME_TURN_BLOCKED',
-        `Cannot switch retro policy in the same turn while "${project.pendingRetroApproval.retroId}" has not been yielded to the user yet.`
+        'RETRO_APPROVAL_REQUIRED',
+        `Cannot switch retro policy while "${project.pendingRetroApproval.retroId}" is awaiting user confirmation. Settle the active proposal via "research-ledger-cli.mjs retro apply --cwd <dir> --choice <A|B|C>" first.`
       );
     }
 
@@ -4004,6 +4327,21 @@ export function exportWisdomBundle({
     antiDogma: sanitizeWisdomText(m.antiDogma),
   }));
 
+  const activeKeys = new Set();
+  for (const m of idx.methodology) {
+    activeKeys.add(`methodology::${String(m.id || '').toUpperCase()}::${cleanSingleLine(m.title || '', 110)}`);
+  }
+  for (const c of idx.cards) {
+    activeKeys.add(`knowledge-base::${String(c.id || '').toUpperCase()}::${cleanSingleLine(c.title || '', 110)}`);
+  }
+  const filteredDeprecated = deprecated.filter((d) => {
+    if (!isPlainObject(d)) return false;
+    const dId = String(d.id || '').trim().toUpperCase();
+    const dLayer = d.layer || (dId.startsWith('M-') ? 'methodology' : 'knowledge-base');
+    const dTitle = cleanSingleLine(d.title || '', 110);
+    return !activeKeys.has(`${dLayer}::${dId}::${dTitle}`);
+  });
+
   const bundle = {
     bundleSchemaVersion: 1,
     exportedAt: normalizeIsoTimestamp(nowDate),
@@ -4011,7 +4349,7 @@ export function exportWisdomBundle({
     domainFilter: filterDom || null,
     methodology: exportedMethodology,
     cards: exportedCards,
-    deprecated: deprecated.map((d) => ({
+    deprecated: filteredDeprecated.map((d) => ({
       ...d,
       title: sanitizeWisdomText(d.title || ''),
       reason: sanitizeWisdomText(d.reason || ''),
@@ -4037,7 +4375,28 @@ export function exportWisdomBundle({
   };
 }
 
+function clampImportedDatePair(rawCreatedAt, rawUpdatedAt, todayDate) {
+  let updatedAt = rawUpdatedAt ? normalizeIsoDate(rawUpdatedAt) : todayDate;
+  if (updatedAt > todayDate) updatedAt = todayDate;
+  let createdAt = rawCreatedAt ? normalizeIsoDate(rawCreatedAt) : updatedAt;
+  if (createdAt > todayDate) createdAt = todayDate;
+  if (createdAt > updatedAt) createdAt = updatedAt;
+  return { createdAt, updatedAt };
+}
+
+function clampImportedRetiredTimestamp(rawRetiredAt, todayDate) {
+  const fallbackTs = normalizeIsoTimestamp(todayDate);
+  if (!rawRetiredAt || !String(rawRetiredAt).trim()) return fallbackTs;
+  try {
+    const ts = normalizeIsoTimestamp(rawRetiredAt);
+    return ts.slice(0, 10) > todayDate ? fallbackTs : ts;
+  } catch {
+    return fallbackTs;
+  }
+}
+
 export function importWisdomBundle({
+  cwd = process.cwd(),
   wisdomDir,
   homeDir,
   slug = pluginSlug(),
@@ -4045,6 +4404,7 @@ export function importWisdomBundle({
   bundle = null,
   nowDate,
 } = {}) {
+  assertCoordinatorGovernanceAuthority(cwd, slug);
   let incoming = bundle;
   if (!incoming) {
     if (!inPath || !String(inPath).trim()) {
@@ -4070,7 +4430,7 @@ export function importWisdomBundle({
 
   return withWisdomLock(hubDir, () => {
     ensureWisdomInitialized({ wisdomDir: hubDir, slug, nowDate: todayDate });
-    const idx = readWisdomIndexFast(hubDir);
+    const idx = readWisdomIndexFast(hubDir, { clone: true });
     const snapInfo = capturePreMutationWisdomSnapshot(hubDir, idx.generation);
 
     const depPath = path.join(hubDir, 'deprecated.jsonl');
@@ -4092,7 +4452,7 @@ export function importWisdomBundle({
           domain: d.domain || null,
           topicFamily: d.topicFamily || null,
           title: cleanTitle,
-          retiredAt: d.retiredAt || normalizeIsoTimestamp(nowDate),
+          retiredAt: clampImportedRetiredTimestamp(d.retiredAt, todayDate),
           supersededBy: d.supersededBy || null,
           reason: cleanSingleLine(d.reason || 'Imported deprecated tombstone', 200),
         });
@@ -4143,8 +4503,11 @@ export function importWisdomBundle({
           Number(existingM.utility?.verifiedTopicsCount || 0),
           Number(rawM.utility?.verifiedTopicsCount || 0)
         );
-        if (rawM.updatedAt && normalizeIsoDate(rawM.updatedAt) > existingM.updatedAt) {
-          existingM.updatedAt = normalizeIsoDate(rawM.updatedAt);
+        if (rawM.updatedAt) {
+          const clampedMUp = clampImportedDatePair(null, rawM.updatedAt, todayDate).updatedAt;
+          if (clampedMUp > existingM.updatedAt) {
+            existingM.updatedAt = clampedMUp;
+          }
         }
         existingM.netScore = computeUtilityNetScore(existingM.utility);
         mergedMethodology++;
@@ -4172,13 +4535,14 @@ export function importWisdomBundle({
         downvotes: Number(rawM.utility?.downvotes || 0),
         verifiedTopicsCount: Number(rawM.utility?.verifiedTopicsCount || 0),
       };
+      const clampedMDates = clampImportedDatePair(rawM.createdAt, rawM.updatedAt, todayDate);
       idx.methodology.push({
         id: newMId,
         axis,
         ...candidateRule,
         triggers: Array.isArray(rawM.triggers) ? rawM.triggers.map((t) => String(t).trim().toUpperCase()) : ['P1', 'P2'],
-        createdAt: rawM.createdAt ? normalizeIsoDate(rawM.createdAt) : todayDate,
-        updatedAt: rawM.updatedAt ? normalizeIsoDate(rawM.updatedAt) : todayDate,
+        createdAt: clampedMDates.createdAt,
+        updatedAt: clampedMDates.updatedAt,
         utility,
         netScore: computeUtilityNetScore(utility),
       });
@@ -4236,7 +4600,7 @@ export function importWisdomBundle({
 
       if (duplicateTarget) {
         duplicateTarget.verifiedCount = Number(duplicateTarget.verifiedCount || 1) + Number(rawC.verifiedCount || 1);
-        const incUpdated = rawC.updatedAt ? normalizeIsoDate(rawC.updatedAt) : todayDate;
+        const incUpdated = clampImportedDatePair(null, rawC.updatedAt, todayDate).updatedAt;
         if (incUpdated > duplicateTarget.updatedAt) duplicateTarget.updatedAt = incUpdated;
         if (rawC.id) idRemap.set(String(rawC.id).toUpperCase(), duplicateTarget.id);
         pendingLinkPatch.push({ localCard: duplicateTarget, rawLinks: rawC.links });
@@ -4246,6 +4610,7 @@ export function importWisdomBundle({
 
       const newKbId = `KB-${String(idx.nextCardSeq++).padStart(4, '0')}`;
       if (rawC.id) idRemap.set(String(rawC.id).toUpperCase(), newKbId);
+      const clampedCDates = clampImportedDatePair(rawC.createdAt, rawC.updatedAt, todayDate);
       const cardObj = {
         id: newKbId,
         domain,
@@ -4253,8 +4618,8 @@ export function importWisdomBundle({
         category,
         ...(failureCategory ? { failureCategory } : {}),
         title,
-        createdAt: rawC.createdAt ? normalizeIsoDate(rawC.createdAt) : todayDate,
-        updatedAt: rawC.updatedAt ? normalizeIsoDate(rawC.updatedAt) : todayDate,
+        createdAt: clampedCDates.createdAt,
+        updatedAt: clampedCDates.updatedAt,
         verifiedCount: Math.max(1, Math.floor(Number(rawC.verifiedCount) || 1)),
         summary,
         relationalSignature,
@@ -4305,12 +4670,14 @@ export function importWisdomBundle({
 }
 
 export function promoteMethodologyToPlugin({
+  cwd = process.cwd(),
   wisdomDir,
   homeDir,
   slug = pluginSlug(),
   id,
   pluginDir,
 } = {}) {
+  assertCoordinatorGovernanceAuthority(cwd, slug);
   const cleanId = String(id ?? '').trim().toUpperCase();
   if (!cleanId) {
     throw makeError('MISSING_WISDOM_ID', 'retro promote requires --id <M-xx>.');

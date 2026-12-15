@@ -111,7 +111,7 @@
   "res-curator": {
     "allow": [
       "work/plan/**",
-      ".eureka-research-swarm/**"
+      ".eureka-research-swarm/memory/retro-*.json"
     ],
     "deny": [
       "work/deliverables/**",

@@ -252,8 +252,10 @@ export function uninstallEurekaSwarm({
           if (fs.existsSync(hubRoot) && fs.readdirSync(hubRoot).length === 0) {
             fs.rmdirSync(hubRoot);
           }
-        } catch {
-          /* keep hubRoot if other runtime state files exist */
+        } catch (err) {
+          if (!err || !['ENOTEMPTY', 'ENOENT', 'EBUSY', 'EPERM', 'EACCES'].includes(err.code)) {
+            throw err;
+          }
         }
       }
       if (!removedPaths.includes(wisdomDir)) {

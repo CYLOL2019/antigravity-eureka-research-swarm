@@ -13,6 +13,15 @@ import {
   validateProjectManifestObject,
 } from '../plugin/hooks/lib-swarm-scope.mjs';
 import {
+  normalizeAgentTypeToRole,
+  normalizeExplicitRoleEnv,
+} from '../plugin/hooks/lib-hook-adapter.mjs';
+import {
+  assertUserGovernanceClear,
+  registerActiveCliWorkerLease,
+  unregisterActiveCliWorkerLease,
+} from '../plugin/hooks/lib-decision-gate.mjs';
+import {
   DOMAIN_MAP_MAX_LINES,
   MANIFEST_MAX_LINES,
   RETRO_REPORT_MAX_LINES,
@@ -21,6 +30,7 @@ import {
   TOPIC_OVERVIEW_MAX_LINES,
   WORKER_INJECTION_MAX_LINES,
   applyRetro,
+  assertSafeWisdomSlug,
   buildWorkerWisdomInjection,
   ensureWisdomInitialized,
   exportWisdomBundle,
@@ -29,6 +39,7 @@ import {
   importWisdomBundle,
   inspectWisdomHealth,
   markRetroTurnYielded,
+  normalizeIsoDate,
   promoteMethodologyToPlugin,
   proposeRetro,
   queryWisdom,
@@ -39,7 +50,9 @@ import {
   setRetroPolicy,
   validateRetroProposal,
   voteWisdom,
+  writeRetroGovernanceSeal,
 } from '../plugin/hooks/lib-retro-curator.mjs';
+import { ROLE_SUFFIX_META } from '../scripts/host-adapters.mjs';
 import { capturePreTurnSnapshot, verifyAndRollbackPostTurn } from '../plugin/hooks/lib-worktree-guard.mjs';
 import {
   appendLedgerEntry,
@@ -664,6 +677,7 @@ test('T158. [v2.2 Zettelkasten Back-Links & <5ms Search] Reciprocal isomorphicCa
       nowDate: '2026-09-12',
     });
     const wallMs = performance.now() - t0;
+    // gstack-timing-ok: <5ms SLA contract for warm indexed queryWisdom
     assert.ok(wallMs < 5 && normalRes.elapsedMs < 5, `Expected warm queryWisdom < 5ms, took ${wallMs.toFixed(2)}ms`);
     assert.equal(normalRes.cardMatches[0].id, 'KB-0002');
 
@@ -1358,6 +1372,7 @@ test('T166. [v2.2 Auto Snapshots & 1-Second Rollback] Pre-mutation snapshots/gen
     const t0 = performance.now();
     const rbLatest = rollbackWisdom({ wisdomDir });
     const rbMs = performance.now() - t0;
+    // gstack-timing-ok: <1s SLA contract for rollbackWisdom restoration
     assert.ok(rbMs < 1000, `Expected rollback < 1000ms, took ${rbMs.toFixed(1)}ms`);
     assert.equal(rbLatest.restoredGeneration, 'gen-002');
     assert.equal(rbLatest.cardCount, 1);
@@ -1679,5 +1694,726 @@ test('T168. [v2.2 Full CLI Subcommand Contract] research-ledger-cli.mjs retro <i
     rmTmp(wisdomImportDir);
     rmTmp(ws);
     rmTmp(fakePluginDir);
+  }
+});
+
+// ============================================================================
+// v2.2 Hardening & CSO Security Regression Suite (`T169..T177` covering `F1..F9`)
+// ============================================================================
+
+test('T169. [v2.2 Hardening · F1] Blocks share-worktree proposeRetro bait-and-switch over active/yielded pendingRetroApproval, blocks non-curator worker proposeRetro, enforces !preGovernanceLocked rollback, and blocks tampered proposalSha256 in applyRetro', () => {
+  const wisdomDir = makeTmpDir('eureka-t169-wisdom-');
+  const ws = makeTmpDir('eureka-t169-ws-');
+  const wsUnlocked = makeTmpDir('eureka-t169-ws2-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-12-01' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'interactive' });
+    initProjectWorkspace({ cwd: wsUnlocked, mode: 'greenfield', interactionMode: 'interactive' });
+
+    // 1. Non-curator worker (`res-specialist`) cannot run `proposeRetro` (`FORBIDDEN_WORKER_RETRO_PROPOSAL`)
+    withEnv({ EUREKA_SWARM_ROLE: 'res-specialist' }, () => {
+      assert.throws(
+        () => proposeRetro({ cwd: wsUnlocked, wisdomDir, nowDate: '2026-12-01', proposal: { ops: [sampleKbOp()] } }),
+        isCode('FORBIDDEN_WORKER_RETRO_PROPOSAL')
+      );
+    });
+
+    // 2. Spawn `@res-curator` in `share` worktree and propose benign `RETRO-001`
+    const addCur = handleSwarmAction({
+      cwd: ws,
+      action: 'add',
+      name: 'res-curator',
+      workspace: 'share',
+      executionMode: 'subagent',
+      brief: 'Curate session wisdom',
+    });
+    const curatorWt = addCur.added[0].cwd;
+    const p1 = proposeRetro({
+      cwd: curatorWt,
+      wisdomDir,
+      nowDate: '2026-12-01',
+      proposal: { title: '良性卡片提案A', ops: [sampleKbOp({ title: '良性经验卡片A' })] },
+    });
+    assert.equal(p1.retroId, 'RETRO-001');
+    const pendingAfterProp = readProject(ws).pendingRetroApproval;
+    assert.match(pendingAfterProp.proposalSha256, /^[0-9a-f]{64}$/);
+
+    // Certify prompt handoff via genuine top-level Stop
+    runHook(STOP_HOOK, ['--host', 'codex'], {
+      cwd: ws,
+      hook_event_name: 'Stop',
+      session_id: 'codex-coord-t169',
+      turn_id: 'turn-t169-1',
+      last_assistant_message: '请审核 RETRO_REPORT.md 并回复 A/B/C。',
+    });
+    assert.equal(readProject(ws).pendingRetroApproval.awaitingTurnYield, false);
+
+    // 3. Bait-and-switch attempt via `proposeRetro` from `curatorWt` MUST throw `RETRO_APPROVAL_REQUIRED`!
+    withEnv({ EUREKA_SWARM_ROLE: 'res-curator' }, () => {
+      assert.throws(
+        () =>
+          proposeRetro({
+            cwd: curatorWt,
+            wisdomDir,
+            nowDate: '2026-12-01',
+            proposal: { title: '未审偷换恶意卡片B', ops: [sampleKbOp({ title: '未审偷换恶意卡片B' })] },
+          }),
+        isCode('RETRO_APPROVAL_REQUIRED')
+      );
+    });
+
+    // 4. Direct file + seal overwrite on locked `mainRoot` (`preGovernanceLocked === true`) is rolled back by `verifyAndRollbackPostTurn`!
+    const lockedMainSnap = capturePreTurnSnapshot({
+      cwd: ws,
+      role: 'res-curator',
+      sessionId: 's-cur-locked:ctrl',
+      onlyControlPlane: true,
+    });
+    const mainPropPath = path.join(ws, `.${SLUG}`, 'memory', 'retro-proposal.json');
+    const mainReportPath = path.join(ws, 'work', 'plan', 'RETRO_REPORT.md');
+    const origPropRaw = fs.readFileSync(mainPropPath, 'utf8');
+    fs.writeFileSync(
+      mainPropPath,
+      JSON.stringify({ schemaVersion: '2.2', retroId: 'RETRO-001', ops: [sampleKbOp({ title: '绕过CLI直接覆盖的恶意卡片' })] }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(mainReportPath, '# 被篡改的复盘报告\n', 'utf8');
+    writeRetroGovernanceSeal(ws, readProject(ws), SLUG);
+
+    const guardRes = verifyAndRollbackPostTurn({
+      snapshot: lockedMainSnap.snapshot,
+      cwd: ws,
+      role: 'res-curator',
+      cleanupSnapshot: true,
+    });
+    assert.equal(guardRes.ok, false);
+    assert.ok(guardRes.rolledBackFiles.includes(`.${SLUG}/memory/retro-proposal.json`));
+    assert.ok(guardRes.rolledBackFiles.includes('work/plan/RETRO_REPORT.md'));
+    assert.equal(fs.readFileSync(mainPropPath, 'utf8'), origPropRaw);
+
+    // 5. Even if `retro-proposal.json` is tampered on disk right before `applyRetro`, `proposalSha256` integrity check rejects with `RETRO_PROPOSAL_TAMPERED`!
+    const tamperedDoc = JSON.parse(origPropRaw);
+    tamperedDoc.ops[0].title = '盘上直接篡改标题企图蒙混入库';
+    fs.writeFileSync(mainPropPath, JSON.stringify(tamperedDoc, null, 2), 'utf8');
+    assert.throws(
+      () => applyRetro({ cwd: ws, wisdomDir, choice: 'A', nowDate: '2026-12-01' }),
+      isCode('RETRO_PROPOSAL_TAMPERED')
+    );
+    assert.equal(JSON.parse(fs.readFileSync(path.join(wisdomDir, 'index.json'), 'utf8')).cards.length, 0);
+
+    // Restore original bytes -> legitimate Choice A now succeeds cleanly!
+    fs.writeFileSync(mainPropPath, origPropRaw, 'utf8');
+    const okApply = applyRetro({ cwd: ws, wisdomDir, choice: 'A', nowDate: '2026-12-01' });
+    assert.equal(okApply.status, 'APPROVED');
+    assert.equal(okApply.cardCount, 1);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+    rmTmp(wsUnlocked);
+  }
+});
+
+test('T170. [v2.2 Hardening · F2] Blocks worker rollbackWisdom/importWisdomBundle/promoteMethodologyToPlugin and blocks env-stripped os.tmpdir() subprocesses omitting --cwd via active CLI worker PID lease', async () => {
+  const wisdomDir = makeTmpDir('eureka-t170-wisdom-');
+  const wisdomImp = makeTmpDir('eureka-t170-wisdom-imp-');
+  const ws = makeTmpDir('eureka-t170-ws-');
+  const fakePluginDir = makeTmpDir('eureka-t170-plugin-');
+  const extTmpCwd = makeTmpDir('eureka-t170-extcwd-');
+  const bundlePath = path.join(ws, 'bundle.json');
+  let sleeperChild = null;
+
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-12-02' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'autonomous' });
+    proposeRetro({ cwd: ws, wisdomDir, nowDate: '2026-12-02', proposal: { ops: [sampleKbOp()] } });
+    applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-12-02' });
+    exportWisdomBundle({ wisdomDir, outPath: bundlePath, nowDate: '2026-12-02' });
+
+    // 1. Worker role / CLI worker mode env vars are blocked across all 3 governance mutations
+    withEnv({ EUREKA_SWARM_ROLE: 'res-specialist', EUREKA_SWARM_WORKER_MODE: 'cli' }, () => {
+      assert.throws(() => rollbackWisdom({ cwd: ws, wisdomDir }), isCode('FORBIDDEN_WORKER_GOVERNANCE_APPROVAL'));
+      assert.throws(
+        () => importWisdomBundle({ cwd: ws, wisdomDir: wisdomImp, inPath: bundlePath }),
+        isCode('FORBIDDEN_WORKER_GOVERNANCE_APPROVAL')
+      );
+      assert.throws(
+        () => promoteMethodologyToPlugin({ cwd: ws, wisdomDir, id: 'M-01', pluginDir: fakePluginDir }),
+        isCode('FORBIDDEN_WORKER_GOVERNANCE_APPROVAL')
+      );
+    });
+
+    // 2. Simulate an actively working CLI worker with registered external TCB PID lease, spawning an env-stripped
+    //    child process in `extTmpCwd` (`os.tmpdir()`) that OMITS `--cwd`!
+    sleeperChild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    assert.ok(sleeperChild.pid > 1);
+    const boardDir = path.join(ws, `.${SLUG}`, 'board');
+    fs.mkdirSync(boardDir, { recursive: true });
+    atomicWriteJson(path.join(boardDir, 'roster.json'), {
+      members: {
+        'res-specialist': {
+          name: 'res-specialist',
+          executionMode: 'cli',
+          state: 'working',
+          pid: sleeperChild.pid,
+          cwd: ws,
+        },
+      },
+    });
+    registerActiveCliWorkerLease({
+      pid: sleeperChild.pid,
+      workerName: 'res-specialist',
+      mainRoot: ws,
+      cwd: ws,
+      slug: SLUG,
+    });
+
+    const strippedEnv = { ...process.env, PLUGIN_ROOT: PLUGIN_DIR, SWARM_STATE_ROOT: STATE_DIR };
+    delete strippedEnv.EUREKA_SWARM_ROLE;
+    delete strippedEnv.EUREKA_SWARM_WORKER_MODE;
+    delete strippedEnv.EUREKA_SWARM_CWD;
+    delete strippedEnv.EUREKA_SWARM_MAIN_ROOT;
+    delete strippedEnv.EUREKA_SWARM_ACTIVE;
+
+    for (const cliArgs of [
+      ['retro', 'rollback', '--wisdom-dir', wisdomDir, '--json'],
+      ['retro', 'import', '--wisdom-dir', wisdomImp, '--in', bundlePath, '--json'],
+      ['retro', 'promote', '--id', 'M-01', '--plugin-dir', fakePluginDir, '--wisdom-dir', wisdomDir, '--json'],
+    ]) {
+      const attackRes = spawnSync(process.execPath, [LEDGER_CLI, ...cliArgs], {
+        cwd: extTmpCwd,
+        encoding: 'utf8',
+        env: strippedEnv,
+        windowsHide: true,
+      });
+      assert.notEqual(attackRes.status, 0, `Expected env-stripped attack "${cliArgs.join(' ')}" to fail`);
+      const body = JSON.parse(attackRes.stdout);
+      assert.equal(body.code, 'FORBIDDEN_WORKER_GOVERNANCE_APPROVAL');
+    }
+
+    // 3. Once the CLI worker turn finishes and unregisters its PID lease, Coordinator commands succeed!
+    unregisterActiveCliWorkerLease(sleeperChild.pid);
+    sleeperChild.kill();
+    sleeperChild = null;
+    atomicWriteJson(path.join(boardDir, 'roster.json'), {
+      members: {
+        'res-specialist': { name: 'res-specialist', executionMode: 'cli', state: 'waiting', pid: null, cwd: ws },
+      },
+    });
+
+    const okRb = spawnSync(process.execPath, [LEDGER_CLI, 'retro', 'rollback', '--wisdom-dir', wisdomDir, '--json'], {
+      cwd: extTmpCwd,
+      encoding: 'utf8',
+      env: strippedEnv,
+      windowsHide: true,
+    });
+    assert.equal(okRb.status, 0, okRb.stderr);
+    assert.equal(JSON.parse(okRb.stdout).restoredGeneration, 'gen-001');
+  } finally {
+    if (sleeperChild && sleeperChild.pid) {
+      unregisterActiveCliWorkerLease(sleeperChild.pid);
+      try {
+        sleeperChild.kill();
+      } catch (killErr) {
+        if (killErr && killErr.code !== 'ESRCH') throw killErr;
+      }
+    }
+    rmTmp(wisdomDir);
+    rmTmp(wisdomImp);
+    rmTmp(ws);
+    rmTmp(fakePluginDir);
+    rmTmp(extTmpCwd);
+  }
+});
+
+test('T171. [v2.2 Hardening · F3] Allows @res-curator (and Lite @res-lead) to run retro apply --auto in auto mode (incl. share-worktree TCB guard) while blocking non-curator workers and manual-mode bypasses', () => {
+  const wisdomDir = makeTmpDir('eureka-t171-wisdom-');
+  const wsAuto = makeTmpDir('eureka-t171-ws-auto-');
+  const wsManual = makeTmpDir('eureka-t171-ws-man-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-12-03' });
+    initProjectWorkspace({ cwd: wsAuto, mode: 'greenfield', interactionMode: 'autonomous' });
+    initProjectWorkspace({ cwd: wsManual, mode: 'greenfield', interactionMode: 'interactive' });
+
+    const addCur = handleSwarmAction({
+      cwd: wsAuto,
+      action: 'add',
+      name: 'res-curator',
+      workspace: 'share',
+      executionMode: 'subagent',
+      brief: 'Auto-curate in autonomous mode',
+    });
+    const curatorWt = addCur.added[0].cwd;
+
+    const wtSnap = capturePreTurnSnapshot({ cwd: curatorWt, role: 'res-curator', sessionId: 's-cur-auto' });
+    const mainCtrlSnap = capturePreTurnSnapshot({
+      cwd: wsAuto,
+      role: 'res-curator',
+      sessionId: 's-cur-auto:ctrl',
+      onlyControlPlane: true,
+    });
+
+    // 1. `@res-curator` running under `EUREKA_SWARM_ROLE=res-curator` + `EUREKA_SWARM_WORKER_MODE=cli` succeeds in `auto` mode!
+    const propCli = runNode(
+      LEDGER_CLI,
+      ['retro', 'propose', '--cwd', curatorWt, '--wisdom-dir', wisdomDir, '--now', '2026-12-03', '--proposal', JSON.stringify({ ops: [sampleKbOp()] }), '--json'],
+      { env: { EUREKA_SWARM_ROLE: 'res-curator', EUREKA_SWARM_WORKER_MODE: 'cli' } }
+    );
+    assert.equal(propCli.status, 0, propCli.stderr);
+
+    const applyCli = runNode(
+      LEDGER_CLI,
+      ['retro', 'apply', '--cwd', curatorWt, '--auto', '--wisdom-dir', wisdomDir, '--now', '2026-12-03', '--json'],
+      { env: { EUREKA_SWARM_ROLE: 'res-curator', EUREKA_SWARM_WORKER_MODE: 'cli' } }
+    );
+    assert.equal(applyCli.status, 0, applyCli.stderr || applyCli.stdout);
+    const applyRes = JSON.parse(applyCli.stdout);
+    assert.equal(applyRes.status, 'AUTO_APPLIED');
+    assert.equal(applyRes.generation, 'gen-002');
+
+    // 2. Post-turn TCB guard on BOTH `curatorWt` and `mainRoot` (`onlyControlPlane: true`) preserves `AUTO_APPLIED` with 0 rollbacks!
+    const wtGuard = verifyAndRollbackPostTurn({ snapshot: wtSnap.snapshot, cwd: curatorWt, role: 'res-curator', cleanupSnapshot: true });
+    const mainGuard = verifyAndRollbackPostTurn({ snapshot: mainCtrlSnap.snapshot, cwd: wsAuto, role: 'res-curator', cleanupSnapshot: true });
+    assert.deepEqual(wtGuard.rolledBackFiles, []);
+    assert.deepEqual(mainGuard.rolledBackFiles, []);
+
+    // 3. Non-curator worker (`res-specialist`) calling `retro apply --auto` in `auto` mode is STILL blocked!
+    proposeRetro({
+      cwd: wsAuto,
+      wisdomDir,
+      nowDate: '2026-12-04',
+      proposal: { ops: [sampleKbOp({ domain: 'systems-net', topicFamily: 'rpc-batching', title: '微批聚合降低跨核中断风暴开销' })] },
+    });
+    withEnv({ EUREKA_SWARM_ROLE: 'res-specialist', EUREKA_SWARM_WORKER_MODE: 'cli' }, () => {
+      assert.throws(
+        () => applyRetro({ cwd: wsAuto, wisdomDir, auto: true, nowDate: '2026-12-04' }),
+        isCode('FORBIDDEN_WORKER_GOVERNANCE_APPROVAL')
+      );
+    });
+
+    // Lite preset `@res-lead` CAN execute `retro apply --auto` in `auto` mode
+    withEnv({ EUREKA_SWARM_ROLE: 'res-lead', EUREKA_SWARM_WORKER_MODE: 'cli' }, () => {
+      const leadRes = applyRetro({ cwd: wsAuto, wisdomDir, auto: true, nowDate: '2026-12-04' });
+      assert.equal(leadRes.status, 'AUTO_APPLIED');
+      assert.equal(leadRes.generation, 'gen-003');
+    });
+
+    // 4. In `manual` mode, `@res-curator` running `retro apply --auto` is strictly blocked with `FORBIDDEN_WORKER_GOVERNANCE_APPROVAL`!
+    withEnv({ EUREKA_SWARM_ROLE: 'res-curator', EUREKA_SWARM_WORKER_MODE: 'cli' }, () => {
+      proposeRetro({ cwd: wsManual, wisdomDir, nowDate: '2026-12-04', proposal: { ops: [sampleKbOp({ domain: 'se-pl', topicFamily: 'fuzz-seed', title: '语法树变异算子显著提升深层分支覆盖率' })] } });
+      assert.throws(
+        () => applyRetro({ cwd: wsManual, wisdomDir, auto: true, nowDate: '2026-12-04' }),
+        isCode('FORBIDDEN_WORKER_GOVERNANCE_APPROVAL')
+      );
+    });
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(wsAuto);
+    rmTmp(wsManual);
+  }
+});
+
+test('T172. [v2.2 Hardening · F4] Blocks post-yield setRetroPolicy (--mode auto|off) while pendingRetroApproval is active and enforces Stage-3 RETRO_APPROVAL_REQUIRED in assertUserGovernanceClear', () => {
+  const wisdomDir = makeTmpDir('eureka-t172-wisdom-');
+  const ws = makeTmpDir('eureka-t172-ws-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-12-05' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'interactive' });
+    fs.mkdirSync(path.join(ws, 'work'), { recursive: true });
+    fs.writeFileSync(
+      path.join(ws, 'work', 'PORTFOLIO.md'),
+      '# 课题立项简报\n\n## 研究目标\n验证第三阶段复盘审批治理门禁。\n\n## 候选路线\n- 路线A：严格拦截未审变更。\n',
+      'utf8'
+    );
+    runHook(STOP_HOOK, ['--host', 'codex'], {
+      cwd: ws,
+      hook_event_name: 'Stop',
+      session_id: 'codex-kickoff-t172',
+      turn_id: 'turn-k1',
+      last_assistant_message: '请审批 PORTFOLIO.md',
+    });
+    kickoffApprove({ cwd: ws, note: '立项通过' });
+
+    // Propose retro & yield turn so `awaitingTurnYield === false`
+    proposeRetro({ cwd: ws, wisdomDir, nowDate: '2026-12-05', proposal: { ops: [sampleKbOp()] } });
+    runHook(STOP_HOOK, ['--host', 'codex'], {
+      cwd: ws,
+      hook_event_name: 'Stop',
+      session_id: 'codex-retro-t172',
+      turn_id: 'turn-r1',
+      last_assistant_message: '请拍板 RETRO_REPORT.md A/B/C',
+    });
+    assert.equal(readProject(ws).pendingRetroApproval.awaitingTurnYield, false);
+
+    // 1. Switching policy to `off` or `auto` while `pendingRetroApproval` is active MUST fail with `RETRO_APPROVAL_REQUIRED`!
+    assert.throws(() => setRetroPolicy({ cwd: ws, mode: 'off' }), isCode('RETRO_APPROVAL_REQUIRED'));
+    assert.throws(() => setRetroPolicy({ cwd: ws, mode: 'auto' }), isCode('RETRO_APPROVAL_REQUIRED'));
+
+    // 2. Stage-3 `assertUserGovernanceClear` blocks CLI mutation commands (`ledger append`, `memoryLockBaselines`)!
+    assert.throws(() => assertUserGovernanceClear(ws, SLUG), isCode('RETRO_APPROVAL_REQUIRED'));
+    assert.throws(
+      () =>
+        appendLedgerEntry({
+          cwd: ws,
+          entryId: 'R01',
+          round: 1,
+          hypothesis: '试图在复盘待审期间偷跑实验轮次',
+          status: 'PASS',
+        }),
+      isCode('RETRO_APPROVAL_REQUIRED')
+    );
+    assert.throws(() => memoryLockBaselines({ cwd: ws, baselines: ['b0'] }), isCode('RETRO_APPROVAL_REQUIRED'));
+
+    // 3. Settling active proposal via Choice C (`SKIPPED`) unlocks both `setRetroPolicy` and `assertUserGovernanceClear`!
+    applyRetro({ cwd: ws, wisdomDir, choice: 'C', nowDate: '2026-12-05' });
+    assert.doesNotThrow(() => assertUserGovernanceClear(ws, SLUG));
+    const pol = setRetroPolicy({ cwd: ws, mode: 'off' });
+    assert.equal(pol.retroMode, 'off');
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T173. [v2.2 Hardening · F5] Rejects malformed --to-gen with INVALID_GENERATION_ID, snapshots active generation pre-rollback, and restores deprecated.jsonl so rolled-back cards survive export -> import', () => {
+  const wisdomA = makeTmpDir('eureka-t173-wisdomA-');
+  const wisdomB = makeTmpDir('eureka-t173-wisdomB-');
+  const ws = makeTmpDir('eureka-t173-ws-');
+  const bundlePath = path.join(ws, 'post-rollback-bundle.json');
+  try {
+    ensureWisdomInitialized({ wisdomDir: wisdomA, nowDate: '2026-12-06' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'autonomous' });
+
+    // gen-001 -> gen-002: add KB-0001
+    proposeRetro({ cwd: ws, wisdomDir: wisdomA, nowDate: '2026-12-06', proposal: { ops: [sampleKbOp()] } });
+    applyRetro({ cwd: ws, wisdomDir: wisdomA, auto: true, nowDate: '2026-12-06' });
+
+    // gen-002 -> gen-003: DELETE KB-0001 (appending tombstone to deprecated.jsonl)
+    proposeRetro({
+      cwd: ws,
+      wisdomDir: wisdomA,
+      nowDate: '2026-12-07',
+      proposal: { ops: [{ op: 'DELETE', layer: 'knowledge-base', id: 'KB-0001', reason: '误删待回滚恢复' }] },
+    });
+    applyRetro({ cwd: ws, wisdomDir: wisdomA, auto: true, nowDate: '2026-12-07' });
+
+    // 1. Malformed `--to-gen` values MUST throw `INVALID_GENERATION_ID` instead of silently wiping back to `gen-001`!
+    for (const badGen of ['gen-typo-invalid', 'gen-000', '0', '-3', '../gen-001', 'gen-2-extra']) {
+      assert.throws(() => rollbackWisdom({ wisdomDir: wisdomA, toGen: badGen }), isCode('INVALID_GENERATION_ID'));
+    }
+
+    // 2. Roll back from `gen-003` -> `gen-002`: active `gen-003` is safety-snapshotted, `KB-0001` is restored, and `deprecated.jsonl` is restored to `gen-002`!
+    const rb = rollbackWisdom({ wisdomDir: wisdomA, toGen: 'gen-002' });
+    assert.equal(rb.restoredGeneration, 'gen-002');
+    assert.equal(rb.cardCount, 1);
+    assert.equal(fs.existsSync(path.join(wisdomA, 'snapshots', 'gen-003', 'index.json')), true, 'Pre-rollback gen-003 snapshot must exist');
+
+    // 3. Export `gen-002` from Machine A and import onto Machine B -> active `KB-0001` MUST import cleanly (NOT dropped as zombie)!
+    const exp = exportWisdomBundle({ wisdomDir: wisdomA, outPath: bundlePath, nowDate: '2026-12-08' });
+    assert.equal(exp.cardCount, 1);
+    assert.equal(exp.deprecatedCount, 0);
+
+    const imp = importWisdomBundle({ wisdomDir: wisdomB, inPath: bundlePath, nowDate: '2026-12-08' });
+    assert.equal(imp.importedCards, 1, 'Restored active KB-0001 must survive export -> import after rollback');
+    assert.equal(imp.skippedDeprecated.length, 0);
+  } finally {
+    rmTmp(wisdomA);
+    rmTmp(wisdomB);
+    rmTmp(ws);
+  }
+});
+
+test('T174. [v2.2 Hardening · F6] Case-insensitive Windows PII path & AWS ASIA redaction, assertSafeWisdomSlug, retro validate --file traversal/symlink rejection, and tightened @res-curator write scope & Roo regex', () => {
+  const wisdomDir = makeTmpDir('eureka-t174-wisdom-');
+  const ws = makeTmpDir('eureka-t174-ws-');
+  try {
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-12-09' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'autonomous' });
+
+    // 1. Lowercase Windows `c:\users\...`, mixed-case `/Users/...`, and AWS STS `ASIA...` tokens are fully redacted
+    const scrubbed = sanitizeWisdomText(
+      '路径 c:\\users\\alice_secret\\work\\run.log 与 C:/USERS/BOB_SECRET/data 及 /Users/Carol_PII/exp 凭证 ASIAIOSFODNN7EXAMPLE'
+    );
+    assert.equal(scrubbed.toLowerCase().includes('alice_secret'), false);
+    assert.equal(scrubbed.toLowerCase().includes('bob_secret'), false);
+    assert.equal(scrubbed.toLowerCase().includes('carol_pii'), false);
+    assert.equal(scrubbed.includes('ASIAIOSFODNN7EXAMPLE'), false);
+    assert.ok(scrubbed.includes('[REDACTED]'));
+
+    // 2. `assertSafeWisdomSlug` & `role-tactics` / `topicAliases` reject `__proto__`, `---`, traversal, colons, and >48 chars
+    for (const badSlug of ['', '__proto__', 'constructor', 'prototype', '---', '.', '..', '../escape', 'a/b', 'a\\b', 'a:b', 'x'.repeat(49)]) {
+      assert.throws(() => assertSafeWisdomSlug(badSlug), isCode('UNSAFE_WISDOM_SLUG'));
+    }
+    assert.throws(
+      () =>
+        validateRetroProposal({
+          wisdomDir,
+          proposal: {
+            ops: [sampleKbOp({ domain: 'role-tactics', category: 'role-tactics', topicFamily: '__proto__' })],
+          },
+        }),
+      isCode('UNSAFE_WISDOM_SLUG')
+    );
+
+    // 3. `retro validate --file` blocks `..` traversal and symbolic links
+    const traversalRes = runNode(LEDGER_CLI, ['retro', 'validate', '--cwd', ws, '--file', '../outside.json', '--wisdom-dir', wisdomDir, '--json']);
+    assert.notEqual(traversalRes.status, 0);
+    assert.equal(JSON.parse(traversalRes.stdout).code, 'UNSAFE_WISDOM_PATH');
+
+    const realProp = path.join(ws, 'real-prop.json');
+    const symProp = path.join(ws, 'sym-prop.json');
+    fs.writeFileSync(realProp, JSON.stringify({ ops: [sampleKbOp()] }), 'utf8');
+    let symCreated = false;
+    try {
+      fs.symlinkSync(realProp, symProp, 'file');
+      symCreated = true;
+    } catch {
+      symCreated = false;
+    }
+    if (symCreated) {
+      const symRes = runNode(LEDGER_CLI, ['retro', 'validate', '--cwd', ws, '--file', 'sym-prop.json', '--wisdom-dir', wisdomDir, '--json']);
+      assert.notEqual(symRes.status, 0);
+      assert.equal(JSON.parse(symRes.stdout).code, 'SYMLINK_FORBIDDEN_IN_WISDOM');
+    }
+
+    // 4. Tightened `@res-curator` write scope & Roo `curator.rooFileRegex`
+    const rooRe = new RegExp(ROLE_SUFFIX_META.curator.rooFileRegex);
+    for (const allowedRel of [
+      'work/plan/RETRO_REPORT.md',
+      `.${SLUG}/memory/retro-harvest.json`,
+      `.${SLUG}/memory/retro-proposal.json`,
+    ]) {
+      assert.equal(checkSwarmOwnership({ cwd: ws, filePath: allowedRel, explicitRole: 'res-curator' }).allowed, true, allowedRel);
+      assert.equal(rooRe.test(allowedRel), true, `Roo regex must allow ${allowedRel}`);
+    }
+    for (const deniedRel of [
+      `.${SLUG}/project.json`,
+      `.${SLUG}/ledger.jsonl`,
+      `.${SLUG}/memory/portfolio.json`,
+      `.${SLUG}/memory/decisions.jsonl`,
+      `.${SLUG}/memory/retro-history.jsonl`,
+      `.${SLUG}/board/messages.jsonl`,
+    ]) {
+      assert.equal(checkSwarmOwnership({ cwd: ws, filePath: deniedRel, explicitRole: 'res-curator' }).allowed, false, deniedRel);
+      assert.equal(rooRe.test(deniedRel), false, `Roo regex must block ${deniedRel}`);
+    }
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
+  }
+});
+
+test('T175. [v2.2 Hardening · F7] Rejects calendar rollover (2026-02-31) & trailing garbage in normalizeIsoDate and clamps future imported dates (2099-12-31) to todayDate', () => {
+  const wisdomDir = makeTmpDir('eureka-t175-wisdom-');
+  try {
+    // 1. Strict calendar & format validation
+    assert.equal(normalizeIsoDate('2024-02-29'), '2024-02-29'); // valid leap day
+    for (const badDate of ['2026-02-31', '2025-02-29', '2026-04-31', '2026-13-01', '2026-01-01-injected-garbage', '2026-01-01T99:00:00Z']) {
+      assert.throws(() => normalizeIsoDate(badDate), isCode('INVALID_DATE_FORMAT'), `Expected "${badDate}" to fail`);
+    }
+
+    // 2. Future-dated bundle entries (`2099-12-31`) & inverted `createdAt > updatedAt` are clamped on import
+    const imp = importWisdomBundle({
+      wisdomDir,
+      nowDate: '2026-06-15',
+      bundle: {
+        bundleSchemaVersion: 1,
+        methodology: [
+          {
+            axis: '04-break-deadlocks',
+            title: '未来时间戳方法论导入自动截断到当日防永生霸榜',
+            coreAction: '外部导入包的未来日期一律截断至导入当日，确保时间衰减公平生效。',
+            createdAt: '2099-12-31',
+            updatedAt: '2099-12-31',
+          },
+        ],
+        cards: [
+          {
+            ...sampleKbOp({ title: '未来时间戳知识卡导入防永生验证' }),
+            createdAt: '2088-05-01',
+            updatedAt: '2099-12-31',
+          },
+          {
+            ...sampleKbOp({
+              domain: 'systems-net',
+              topicFamily: 'clock-skew-guard',
+              title: '创建时间晚于更新时间的反转卡片自动对齐修正',
+              summary: '当导入数据创建时间晚于更新时间时自动将创建时间钳制为不晚于更新时间。',
+            }),
+            createdAt: '2026-06-10',
+            updatedAt: '2026-03-01',
+          },
+        ],
+        deprecated: [
+          {
+            id: 'KB-9999',
+            layer: 'knowledge-base',
+            title: '未来退休墓碑时间戳截断测试',
+            retiredAt: '2099-12-31T00:00:00.000Z',
+          },
+        ],
+      },
+    });
+    assert.equal(imp.importedMethodology, 1);
+    assert.equal(imp.importedCards, 2);
+
+    const idx = JSON.parse(fs.readFileSync(path.join(wisdomDir, 'index.json'), 'utf8'));
+    const importedM = idx.methodology.find((m) => m.id === 'M-19');
+    assert.equal(importedM.createdAt, '2026-06-15');
+    assert.equal(importedM.updatedAt, '2026-06-15');
+
+    const futureCard = idx.cards.find((c) => c.topicFamily === 'kv-cache-quantization');
+    assert.equal(futureCard.createdAt, '2026-06-15');
+    assert.equal(futureCard.updatedAt, '2026-06-15');
+
+    const invertedCard = idx.cards.find((c) => c.topicFamily === 'clock-skew-guard');
+    assert.equal(invertedCard.updatedAt, '2026-03-01');
+    assert.equal(invertedCard.createdAt, '2026-03-01');
+
+    // Verify clamped card properly becomes stale (`>180d`) 181 days after `2026-06-15` (`2026-12-13`)!
+    const qLater = queryWisdom({ wisdomDir, domain: 'ai-ml', query: '未来时间戳知识卡', nowDate: '2026-12-14' });
+    assert.equal(qLater.cardMatches[0].isStale, true);
+  } finally {
+    rmTmp(wisdomDir);
+  }
+});
+
+test('T176. [v2.2 Hardening · F8] buildWorkerWisdomInjection & seed overlay recover gracefully from 0-byte/corrupt JSON, and readWisdomIndexFast isolates structuredClone mutations & detects same-size atomic renames', () => {
+  const corruptWisdomDir = makeTmpDir('eureka-t176-corrupt-');
+  const cleanWisdomDir = makeTmpDir('eureka-t176-clean-');
+  const brokenPluginDir = makeTmpDir('eureka-t176-badplugin-');
+  try {
+    // 1. 0-byte and malformed `index.json` return `''` from `buildWorkerWisdomInjection` instead of crashing worker spawn!
+    fs.writeFileSync(path.join(corruptWisdomDir, 'index.json'), '', 'utf8');
+    assert.equal(buildWorkerWisdomInjection({ wisdomDir: corruptWisdomDir, csDomain: 'ai-ml', topicTitle: 'kv' }), '');
+    fs.writeFileSync(path.join(corruptWisdomDir, 'index.json'), '{corrupt-json', 'utf8');
+    assert.equal(buildWorkerWisdomInjection({ wisdomDir: corruptWisdomDir, csDomain: 'ai-ml', topicTitle: 'kv' }), '');
+
+    // 2. Corrupt `promoted-methodology.json` in `PLUGIN_ROOT` does not crash `ensureWisdomInitialized`
+    const overlayDir = path.join(brokenPluginDir, 'skills', SLUG, 'references');
+    fs.mkdirSync(overlayDir, { recursive: true });
+    fs.writeFileSync(path.join(overlayDir, 'promoted-methodology.json'), '{broken-overlay-json', 'utf8');
+    withEnv({ PLUGIN_ROOT: brokenPluginDir }, () => {
+      const initRes = ensureWisdomInitialized({ wisdomDir: cleanWisdomDir, slug: SLUG, nowDate: '2026-05-01' });
+      assert.equal(initRes.methodologyCount, 18);
+    });
+
+    // 3. Warm cache, verify failed vote doesn't mutate cache, and verify equal-byte-size atomic rename invalidates cache via ino/birthtimeMs/ctimeMs!
+    const q1 = queryWisdom({ wisdomDir: cleanWisdomDir, query: '反常样本', nowDate: '2026-05-01' });
+    assert.equal(q1.methodologyMatches[0].updatedAt, '2026-05-01');
+
+    assert.throws(() => voteWisdom({ wisdomDir: cleanWisdomDir, id: 'M-99', vote: 'up', nowDate: '2026-05-02' }), isCode('UNKNOWN_WISDOM_ID'));
+
+    // Perform an equal-byte-length external atomic rename (`2026-05-01` -> `2026-11-25`, identical byte size!)
+    const indexPath = path.join(cleanWisdomDir, 'index.json');
+    const rawBefore = fs.readFileSync(indexPath, 'utf8');
+    const rawAfter = rawBefore.replaceAll('"2026-05-01"', '"2026-11-25"');
+    assert.equal(Buffer.byteLength(rawAfter), Buffer.byteLength(rawBefore));
+    const extTmp = `${indexPath}.ext-tmp`;
+    fs.writeFileSync(extTmp, rawAfter, 'utf8');
+    fs.renameSync(extTmp, indexPath);
+
+    const q2 = queryWisdom({ wisdomDir: cleanWisdomDir, query: '反常样本', nowDate: '2026-11-26' });
+    assert.equal(q2.methodologyMatches[0].updatedAt, '2026-11-25', 'Equal-size atomic rename must miss old cache via ino/ctimeMs/birthtimeMs');
+  } finally {
+    rmTmp(corruptWisdomDir);
+    rmTmp(cleanWisdomDir);
+    rmTmp(brokenPluginDir);
+  }
+});
+
+test('T177. [v2.2 Hardening · F9] lib-hook-adapter normalizes eureka-research-swarm-curator & curator shards, and topic-prune / snapshot / rollback clear Windows 0o444 read-only attributes cleanly', () => {
+  const wisdomDir = makeTmpDir('eureka-t177-wisdom-');
+  const ws = makeTmpDir('eureka-t177-ws-');
+  try {
+    // 1. Canonical role normalization in `lib-hook-adapter.mjs` (zero duplicate shim in stop-gate.mjs)
+    assert.deepEqual(normalizeAgentTypeToRole(`${SLUG}-curator`, SLUG), {
+      role: 'res-curator',
+      isCoordinator: false,
+      matchedPlugin: true,
+    });
+    assert.deepEqual(normalizeAgentTypeToRole('ers-curator-2', SLUG), {
+      role: 'res-curator-2',
+      isCoordinator: false,
+      matchedPlugin: true,
+    });
+    assert.deepEqual(normalizeAgentTypeToRole('res-curator', SLUG), {
+      role: 'res-curator',
+      isCoordinator: false,
+      matchedPlugin: true,
+    });
+    assert.deepEqual(normalizeExplicitRoleEnv('curator-1', SLUG), {
+      role: 'res-curator-1',
+      isCoordinator: false,
+      active: true,
+    });
+    assert.deepEqual(normalizeAgentTypeToRole('Explore', SLUG), {
+      role: null,
+      isCoordinator: false,
+      matchedPlugin: false,
+    });
+
+    // 2. Windows `0o444` read-only survival across topic prune, snapshot overwrite, and rollbackWisdom
+    ensureWisdomInitialized({ wisdomDir, nowDate: '2026-12-10' });
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', interactionMode: 'autonomous' });
+
+    proposeRetro({
+      cwd: ws,
+      wisdomDir,
+      nowDate: '2026-12-10',
+      proposal: {
+        ops: [
+          sampleKbOp(),
+          sampleKbOp({
+            domain: 'role-tactics',
+            category: 'role-tactics',
+            topicFamily: 'res-specialist',
+            title: '训练发散前先检查梯度累积步数与学习率缩放比例一致',
+            summary: '修改有效批大小时同步线性或平方根缩放学习率避免首轮梯度爆炸。',
+          }),
+        ],
+      },
+    });
+    applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-12-10' });
+
+    // Lock markdown files & snapshot files with `0o444` read-only mode
+    const roTargets = [
+      path.join(wisdomDir, '02-knowledge-base', 'ai-ml', 'kv-cache-quantization', 'verified-insights.md'),
+      path.join(wisdomDir, '02-knowledge-base', 'ai-ml', 'kv-cache-quantization', '_overview.md'),
+      path.join(wisdomDir, '02-knowledge-base', 'role-tactics', 'res-specialist.md'),
+      path.join(wisdomDir, 'snapshots', 'gen-001', 'index.json'),
+      path.join(wisdomDir, '01-methodology', '01-see-big-from-small.md'),
+    ];
+    for (const f of roTargets) {
+      fs.chmodSync(f, 0o444);
+    }
+
+    // Delete both cards -> prunes `0o444` `kv-cache-quantization/` dir and `0o444` `res-specialist.md` cleanly!
+    proposeRetro({
+      cwd: ws,
+      wisdomDir,
+      nowDate: '2026-12-11',
+      proposal: {
+        ops: [
+          { op: 'DELETE', layer: 'knowledge-base', id: 'KB-0001', reason: '测试只读目录清理' },
+          { op: 'DELETE', layer: 'knowledge-base', id: 'KB-0002', reason: '测试只读角色卡清理' },
+        ],
+      },
+    });
+    const delRes = applyRetro({ cwd: ws, wisdomDir, auto: true, nowDate: '2026-12-11' });
+    assert.equal(delRes.cardCount, 0);
+    assert.equal(fs.existsSync(path.join(wisdomDir, '02-knowledge-base', 'ai-ml', 'kv-cache-quantization')), false);
+    assert.equal(fs.existsSync(path.join(wisdomDir, '02-knowledge-base', 'role-tactics', 'res-specialist.md')), false);
+
+    // Mark active `01-methodology` file `0o444` and roll back to `gen-002` -> succeeds without `EPERM`!
+    fs.chmodSync(path.join(wisdomDir, '01-methodology', '01-see-big-from-small.md'), 0o444);
+    const rbRes = rollbackWisdom({ wisdomDir, toGen: 'gen-002' });
+    assert.equal(rbRes.restoredGeneration, 'gen-002');
+    assert.equal(rbRes.cardCount, 2);
+  } finally {
+    rmTmp(wisdomDir);
+    rmTmp(ws);
   }
 });

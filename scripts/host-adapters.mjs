@@ -130,7 +130,7 @@ export const ROLE_SUFFIX_META = Object.freeze({
     displayTitle: 'Experience Distillation & Wisdom Curator',
     shortDesc: 'Distills contrastive session trajectories & user feedback into the Two-Layer Scientist Wisdom Hub.',
     readonly: false,
-    rooFileRegex: '^(work/plan/.*|\\.[a-z0-9-]+/.*)$',
+    rooFileRegex: '^(work/plan/.*|\\.[a-z0-9-]+/memory/retro-[a-z0-9_-]+\\.json)$',
   },
 });
 

@@ -102,6 +102,7 @@ import {
   promoteMethodologyToPlugin,
   proposeRetro,
   queryWisdom,
+  readRetroProposalFileSafe,
   renderWisdomTree,
   resolveWisdomDir,
   rollbackWisdom,
@@ -6618,7 +6619,7 @@ if (isMain) {
       } else if (sub === 'validate') {
         const propFile = flags['proposal-file'] || flags.file || '';
         const propObj = propFile
-          ? JSON.parse(fs.readFileSync(path.resolve(cwd, String(propFile)), 'utf8'))
+          ? readRetroProposalFileSafe(cwd, String(propFile))
           : parseJsonParam(flags.proposal, null);
         const res = validateRetroProposal({
           proposal: propObj,
@@ -6680,6 +6681,7 @@ if (isMain) {
         );
       } else if (sub === 'rollback') {
         const res = rollbackWisdom({
+          cwd,
           wisdomDir: wisdomDirFlag,
           homeDir: homeDirFlag,
           toGen: flags['to-gen'] || flags.to || flags.gen || arg3 || '',
@@ -6715,6 +6717,7 @@ if (isMain) {
         );
       } else if (sub === 'import') {
         const res = importWisdomBundle({
+          cwd,
           wisdomDir: wisdomDirFlag,
           homeDir: homeDirFlag,
           inPath: flags.in || flags['in-path'] || flags.file || '',
@@ -6727,6 +6730,7 @@ if (isMain) {
         );
       } else if (sub === 'promote') {
         const res = promoteMethodologyToPlugin({
+          cwd,
           wisdomDir: wisdomDirFlag,
           homeDir: homeDirFlag,
           id: flags.id || arg3 || '',

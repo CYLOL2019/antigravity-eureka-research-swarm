@@ -512,7 +512,7 @@ export function installEurekaSwarm({
     }
     fs.mkdirSync(wisdomDir, { recursive: true });
     if (fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-retro-curator.mjs'))) {
-      spawnSync(
+      const initRes = spawnSync(
         process.execPath,
         [path.join(runtimeDir, 'hooks', 'research-ledger-cli.mjs'), 'retro', 'init', '--home', resolvedHome, '--json'],
         {
@@ -521,6 +521,11 @@ export function installEurekaSwarm({
           env: { ...process.env, EUREKA_WISDOM_DIR: wisdomDir },
         }
       );
+      if (initRes.status !== 0) {
+        throw new Error(
+          `Wisdom Hub initialization failed (exit ${initRes.status}):\n${initRes.stderr || initRes.stdout || 'unknown error'}`
+        );
+      }
     }
   }
 

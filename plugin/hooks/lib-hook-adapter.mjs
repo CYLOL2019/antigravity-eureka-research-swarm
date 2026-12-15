@@ -544,6 +544,8 @@ const SUFFIX_TO_CANONICAL_ROLE = new Map([
   ['fw-reproducer', 'fw-reproducer'],
   ['foundry', 'role-foundry'],
   ['role-foundry', 'role-foundry'],
+  ['curator', 'res-curator'],
+  ['res-curator', 'res-curator'],
   ['planner', 'lead-planner'],
   ['lead-planner', 'lead-planner'],
   ['producer', 'producer'],
@@ -565,6 +567,7 @@ const DIRECT_EUREKA_ROSTER_ROLES = new Set([
   'fw-integrator',
   'fw-reproducer',
   'role-foundry',
+  'res-curator',
 ]);
 
 /**
