@@ -108,6 +108,21 @@
       "work/repro-reports/**"
     ]
   },
+  "res-curator": {
+    "allow": [
+      "work/plan/**",
+      ".eureka-research-swarm/**"
+    ],
+    "deny": [
+      "work/deliverables/**",
+      "work/drafts/**",
+      "work/topics/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/reviews/**",
+      "work/repro-reports/**"
+    ]
+  },
   "res-scheduler": {
     "allow": [
       "work/plan/schedule/**",

@@ -1,4 +1,4 @@
-# 跨宿主看板 MCP、多端原生决策交互、CS 全领域 MCP Server 与控制面 CLI 指南（MCP & Tooling Guide · v2.1）
+# 跨宿主看板 MCP、多端原生决策/经验审核交互、CS 全领域 MCP Server 与控制面 CLI 指南（MCP & Tooling Guide · v2.2）
 
 > **全局命名空间与宿主隔离硬约束**：
 > 1. **Antigravity 原生插件严禁挂载便携看板 MCP**：Google Antigravity 2.0 内置原生 `/swarm`（`swarm` / `post_message` / `read_board` / `swarm_wait`），因此 `plugin/mcp_config.json` **严禁注册 `eureka-research-swarm-board`** 以免同名工具冲突；所有非 Antigravity 宿主（Claude Code、OpenAI Codex CLI、Gemini CLI、Cursor、VS Code Copilot `"servers"`、Windsurf、OpenCode `"mcp"`、Roo Code）均由 `node install.mjs` 自动注册 `eureka-research-swarm-board`（启动命令 `node "<hooksDir>/swarm-mcp-server.mjs" --mcp`）。
@@ -8,9 +8,9 @@
 
 ## 一、内置便携看板 MCP + 10 大标准 `eureka-research-swarm-*` 领域 MCP 服务清单
 
-| 标准 MCP 服务键名 | 启动方式与开源包 | 核心科研与协同能力（v2.1 关键应用场景） | 适用平台 / 方向 | 凭据要求 |
+| 标准 MCP 服务键名 | 启动方式与开源包 | 核心科研与协同能力（v2.2 关键应用场景） | 适用平台 / 方向 | 凭据要求 |
 | :--- | :--- | :--- | :--- | :--- |
-| `eureka-research-swarm-board` | `node "<hooksDir>/swarm-mcp-server.mjs" --mcp` | **内置零依赖跨平台 `/swarm` 看板、决策门中断与并发调度引擎**：同名暴露 `swarm` / `post_message` / `read_board` / `swarm_wait`（挂锁时 **`0ms` 瞬时中断返回 `userDecisionRequired: true` 与 `DECISION_BRIEF.md`**，自动冻结后台 CLI 子进程零空耗，解锁后自动 `codex exec resume` / `claude -p --resume` 无损续跑） | Claude / Codex / Gemini / 全系列 IDE | 免密钥（纯本地） |
+| `eureka-research-swarm-board` | `node "<hooksDir>/swarm-mcp-server.mjs" --mcp` | **内置零依赖跨平台 `/swarm` 看板、双治理门中断、双层认知自动注入与并发调度引擎**：同名暴露 `swarm` / `post_message` / `read_board` / `swarm_wait`（挂锁时 **`0ms` 瞬时中断返回 `userDecisionRequired: true` / `DECISION_BRIEF.md` 或 `retroApprovalRequired: true` / `RETRO_REPORT.md`**，自动冻结后台 CLI 子进程零空耗，为各 CLI Worker 自动注入 `<=42` 行触发式双层认知摘要，解锁后自动 `--resume` 无损续跑） | Claude / Codex / Gemini / 全系列 IDE | 免密钥（纯本地） |
 | `eureka-research-swarm-arxiv` | `uvx arxiv-mcp-server --storage-path .eureka-research-swarm/papers` | 拉取预印本**作者原始 LaTeX `.tex` 源码**（`1+2+1` 解剖表格/附录超参与定理公式，零 PDF 解析错位） | CS 全领域 | 免密钥 |
 | `eureka-research-swarm-semantic-scholar` | `uvx semantic-scholar-mcp` | 2亿+ 文献元数据、**拉取开源 SOTA 正向施引图谱（Citing Papers）执行五通道去黑话查重第 5 通道过滤** | CS 全领域 | 可选 API Key |
 | `eureka-research-swarm-openalex` | `npx -y @cyanheads/openalex-mcp-server` | 开放学术知识图谱、正向施引交叉补全、跨领域同构机制检索与论文撤稿核验 | CS 全领域 | 免密钥 |
@@ -24,20 +24,21 @@
 
 ---
 
-## 二、`13 + 1` 角色 × MCP 与 v2.1 零依赖控制面 CLI 精确绑定矩阵
+## 二、`14 + 1` 角色 × MCP 与 v2.2 零依赖控制面 CLI 精确绑定矩阵
 
 > **上下文精简与 `<plugin-root>` 路径原则**：按岗位职责精确选用工具；调用本插件脚本时，`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录（切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量）。
 
 | 角色名称 | 推荐 `eureka-research-swarm-*` MCP | 本插件控制面 CLI（`<plugin-root>/hooks/`）与按需脚本 | 角色工具与清盘红线 |
 | :--- | :--- | :--- | :--- |
-| `coordinator` | 非 Antigravity 下挂 `board` | `research-ledger-cli.mjs project-init / kickoff / decision <status\|request\|approve\|policy> / layout-check / memory / doc check`、`resource-steward-cli.mjs probe / cleanup-sweep`、`swarm-mcp-server.mjs` | 禁同回合自批 `decision approve`；禁亲自跑长实验或代审签核 |
-| `res-lead` | `openalex`、`semantic-scholar` | `research-ledger-cli.mjs memory <add-topic\|query\|conclude-topic>`、`evolution audit-challenge`、`decision <status\|request>`、`doc check` | 禁调 `decision approve`/`policy`；禁改源码、`raw/` 或交付物 |
-| `res-librarian` | `arxiv`、`semantic-scholar`、`openalex`、`dblp-crossref`、`zotero`、`github` | `research-ledger-cli.mjs memory check-novelty`（兼容 `novelty-check`）、内置联网检索工具 | 禁手搓闭源基线；引文必核真实 DOI/arXiv |
-| `res-methodologist` | `arxiv`、`github`、`smt-solver` | `research-ledger-cli.mjs memory query <brief\|blacklist\|checklist>`、`evolution freeze-matrix` | 禁碰 `splits/test`；`search` 轮仅 1 波去重即冻结 |
+| `coordinator` | 非 Antigravity 下挂 `board` | `research-ledger-cli.mjs project-init / kickoff / decision <status\|request\|approve\|policy> / retro <query\|apply\|policy\|rollback\|export\|import\|promote> / layout-check / memory / doc check`、`resource-steward-cli.mjs probe / cleanup-sweep`、`swarm-mcp-server.mjs` | 禁同回合自批 `decision approve` 或 `retro apply`；禁亲自跑长实验或代审签核 |
+| `res-lead` | `openalex`、`semantic-scholar` | `research-ledger-cli.mjs memory <add-topic\|query\|conclude-topic>`、`retro <query\|vote>`、`evolution audit-challenge`、`decision <status\|request>`、`doc check` | 禁调 `decision approve`/`retro apply`；禁改源码、`raw/` 或交付物 |
+| `res-librarian` | `arxiv`、`semantic-scholar`、`openalex`、`dblp-crossref`、`zotero`、`github` | `research-ledger-cli.mjs memory check-novelty`、`retro <query\|vote>`（用最新文献核验 `>180d` 陈旧卡）、内置联网检索工具 | 禁手搓闭源基线；引文必核真实 DOI/arXiv |
+| `res-methodologist` | `arxiv`、`github`、`smt-solver` | `research-ledger-cli.mjs memory query <brief\|blacklist\|checklist>`、`retro query [--transfer]`、`evolution freeze-matrix` | 禁碰 `splits/test`；`search` 轮仅 1 波去重即冻结 |
 | `res-specialist` | 按领域：`lean-lsp`、`smt-solver`、`semgrep`、`playwright`、`github` | `research-ledger-cli.mjs evolution <propose\|challenge> / smoke-gate / memory <lock-baselines\|query best> / layout-check / doc check`、`resource-steward-cli.mjs run-managed / release` | `P1` 禁抢跑编造预测分；禁删测试样本或覆写 `raw/` |
 | `res-synthesizer` | `dblp-crossref`（`refs.bib` 复核） | `research-ledger-cli.mjs memory <query matrix\|query best\|export-lineage>`、`doc check --deliverables --paper-kit`、按需 `scripts/plot_evolution.py` | 禁写独立 Intro/Related Work；平时不乱画图 |
 | `res-reviewer` | `arxiv`、`semantic-scholar`、`dblp-crossref`、`lean-lsp`（只读） | 只读核对图表与 `raw/`、`layout-check --strict`、`doc check --deliverables`、`evolution challenge` | 严禁任何写操作修改代码、实验记录或报告 |
-| `res-evolver` | `semantic-scholar`（检索正交机制） | `research-ledger-cli.mjs memory <query\|record-round\|replay\|conclude-topic>`、`evolution challenge`、`doc check` | 单写者更新 `experience-board.md`；禁事后逐样本包络 |
+| `res-evolver` | `semantic-scholar`（检索正交机制） | `research-ledger-cli.mjs memory <query\|record-round\|replay\|conclude-topic>`、`retro <query\|vote>`、`evolution challenge`、`doc check` | 单写者更新 `experience-board.md`；禁事后逐样本包络 |
+| `res-curator` | 无需外部网络 MCP | `research-ledger-cli.mjs retro <status\|tree\|query\|harvest\|validate\|propose\|apply>`（`apply --auto` 仅限 `auto` 档）、`doc check` | `manual` 档严禁调 `retro apply`；全员大白话、零个人主目录路径与密钥 |
 | `res-scheduler` | 无需外部网络 MCP | `resource-steward-cli.mjs probe / recommend-branches / allocate / release / prune-round / gc / cleanup-sweep`、`research-ledger-cli.mjs schedule-approve / slot-release / queue-status` | 严禁手敲裸 `rm -rf`；每轮清零淘汰分支与大结果文件 |
 | `fw-architect` / `dev` / `integrator` | `github`、`semgrep` | `layout-check --strict`、原生单测工具（`node --test`、`pytest`、`cargo test`）、15 分钟 `--smoke` | `base_pipeline` 禁命 `*_v0`；`diagnostics/` 禁读 `splits/test` |
 | `fw-reproducer` | `lean-lsp`、`smt-solver` | `research-ledger-cli.mjs memory query best`、Clean-Room 从封存源码独立盲跑脚本 | 失败如实报 `NON_REPRODUCIBLE`，严禁代修源码 |
@@ -45,16 +46,16 @@
 
 ---
 
-## 三、全平台计划外变更原生终端/界面交互协议（Antigravity + Codex CLI + Claude Code + Gemini CLI）
+## 三、全平台计划外变更与经验蒸馏审核原生交互协议（`userDecisionRequired` & `retroApprovalRequired`）
 
-当 `swarm_wait` 在 `0ms` 内返回 `userDecisionRequired: true`（附 `work/plan/DECISION_BRIEF.md` 全文，同时后台 Reactor 已冻结所有执行类 CLI 子进程且激活 `SELF_APPROVAL_SAME_TURN_BLOCKED` 防自批锁）时，Coordinator 按宿主执行原生交互并交还输入框：
+当 `swarm_wait` 在 `0ms` 内返回 `userDecisionRequired: true`（附 `work/plan/DECISION_BRIEF.md <=35L`）或 **`retroApprovalRequired: true`**（附 `@res-curator` 产出的 `work/plan/RETRO_REPORT.md <=55L`，后台 Reactor 同步冻结执行类子进程并激活 `SELF_APPROVAL_SAME_TURN_BLOCKED` 防自批锁）时，Coordinator 按宿主执行原生交互并交还输入框：
 
-| 宿主环境 | 总控（Coordinator）原生交互呈交方式 | 话筒交接认证（Turn-Yield）与拍板解锁续跑 |
+| 宿主环境 | 总控（Coordinator）原生交互呈交方式（路线决策卡 & 经验入库提案通用） | 话筒交接认证（Turn-Yield）与拍板解锁续跑 |
 | :--- | :--- | :--- |
-| **Google Antigravity** | 展示 `DECISION_BRIEF.md` 4 段摘要，调用原生 `ask_question` 选择器（或清爽 `A / B / C` 聊天选项）后**立即结束本回合** | 根级 `hooks.json` `Stop` 钩子核验放行；下回合按用户回复调 `decision approve` |
-| **Claude Code CLI (`claude`)** | 展示 4 段摘要，优先调用原生方向键菜单 **`AskUserQuestion`**（`A / B / C` 及自定义输入）后**立即结束本回合** | `hooks/hooks.json` `Stop` 钩子翻转 `awaitingTurnYield = false`；解锁后后台自动唤醒 `claude -p --resume <session_id>` |
-| **OpenAI Codex CLI (`codex` / GPT)** | 若当前会话可用 `request_user_input` 则弹出原生单选框；否则打印 `<=35` 行 `A / B / C` 终端卡片并**立即结束本回合交还提示符**（严禁同回合再调 `swarm_wait` 或自跑 `decision approve`！） | `~/.codex/hooks.json` `Stop` 钩子完成交接盖章；下一回合解锁后自动唤醒 `codex exec resume -- <thread_id>` 无损接着干 |
-| **Gemini CLI / Cursor / VS Code / Windsurf / OpenCode / Roo** | 输出同一张 `<=35` 行 `A / B / C` 决策卡并立即结束回合等待用户输入（`watch` 直播面板同步高亮 `[PAUSED · DEC-xxx]`） | `AfterAgent` / `stop` 钩子（或无钩子宿主下一回合交互）解锁后恢复执行 |
+| **Google Antigravity** | 展示 `DECISION_BRIEF.md`（4 段摘要）或 `RETRO_REPORT.md`（新增/合并/退役条目），调用原生 `ask_question` 选择器（`A / B / C`）后**立即结束本回合** | 根级 `hooks.json` `Stop` 钩子核验交接；下回合按用户回复调 `decision approve` 或 `retro apply --choice <A\|B\|C>` |
+| **Claude Code CLI (`claude`)** | 展示摘要，优先调用原生方向键菜单 **`AskUserQuestion`**（`A / B / C` 及指定编号输入）后**立即结束本回合** | `hooks/hooks.json` `Stop` 钩子翻转 `awaitingTurnYield = false`；解锁后自动唤醒 `claude -p --resume <session_id>` |
+| **OpenAI Codex CLI (`codex` / GPT)** | 若当前会话可用 `request_user_input` 则弹出原生单选框；否则打印 `<=35L` / `<=55L` `A / B / C` 终端卡片并**立即结束本回合交还提示符**（严禁同回合再调 `swarm_wait` 或自批！） | `~/.codex/hooks.json` `Stop` 钩子完成交接盖章；下一回合解锁后自动唤醒 `codex exec resume -- <thread_id>` |
+| **Gemini CLI / Cursor / VS Code / Windsurf / OpenCode / Roo** | 输出清爽 `A / B / C` 决策/审核卡并立即结束回合等待用户输入（`watch` 直播面板同步高亮暂停状态） | `AfterAgent` / `stop` 钩子（或无钩子宿主下一回合交互）解锁后恢复执行 |
 
 ---
 

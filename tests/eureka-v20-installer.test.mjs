@@ -60,16 +60,18 @@ test('T123. [v2.0 Host Adapters] Pure thin-shell builders enforce exact 9-host M
   assert.match(cfg.claude.hooksJson.hooks.PreToolUse[0].hooks[0].command, /pre-tool-write\.mjs" --host claude$/);
   assert.match(cfg.claude.hooksJson.hooks.Stop[0].hooks[0].command, /stop-gate\.mjs" --host claude$/);
   assert.match(cfg.claude.hooksJson.hooks.SubagentStop[0].hooks[0].command, /stop-gate\.mjs" --host claude$/);
-  assert.equal(Object.keys(cfg.claude.agents).length, 13);
+  assert.equal(Object.keys(cfg.claude.agents).length, 14);
+  assert.ok(cfg.claude.agents['res-curator.md']);
+  assert.match(cfg.claude.commandSwarmMd, /RETRO_REPORT\.md/);
 
-  // Codex CLI: TOML section, apply_patch|Edit|Write + commandWindows, 13 specialist openai.yaml false vs orchestrator true
+  // Codex CLI: TOML section, apply_patch|Edit|Write + commandWindows, 14 specialist openai.yaml false vs orchestrator true
   assert.match(cfg.codex.tomlBlock, new RegExp(`\\[mcp_servers\\."${BOARD_MCP}"\\]`));
   assert.match(cfg.codex.tomlBlock, /EUREKA_HOST_CLI = "codex"/);
   assert.equal(cfg.codex.hooksJson.hooks.PreToolUse[0].matcher, 'apply_patch|Edit|Write');
   assert.match(cfg.codex.hooksJson.hooks.PreToolUse[0].hooks[0].commandWindows, /pre-tool-write\.mjs" --host codex$/);
   assert.match(cfg.codex.openAiYamls[SLUG], /allow_implicit_invocation:\s*true/);
   const specialistSkills = cfg.meta.skills.filter((s) => !s.isOrchestrator);
-  assert.equal(specialistSkills.length, 13);
+  assert.equal(specialistSkills.length, 14);
   for (const sk of specialistSkills) {
     assert.match(cfg.codex.openAiYamls[sk.folderName], /allow_implicit_invocation:\s*false/);
   }
@@ -98,7 +100,7 @@ test('T123. [v2.0 Host Adapters] Pure thin-shell builders enforce exact 9-host M
   assert.equal(oc.command[0], 'node');
   assert.equal(oc.command[2], '--mcp');
   assert.equal(oc.environment.EUREKA_HOST, 'opencode');
-  assert.equal(cfg.roo.roomodesJson.customModes.length, 13);
+  assert.equal(cfg.roo.roomodesJson.customModes.length, 14);
 });
 
 test('T124. [v2.0 Auto-Scan Installer] Default install auto-detects sandbox hosts, keeps Antigravity pure, and never touches ~/.gemini/settings.json', () => {
@@ -531,7 +533,7 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
   assert.equal(val.warnings.length, 0, val.warnings.join('; '));
 
   const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8'));
-  assert.equal(manifest.version, '2.1.0');
+  assert.equal(manifest.version, '2.2.0');
 
   const agentsMd = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
   assert.equal(agentsMd.trimStart().startsWith('---'), false);
@@ -547,7 +549,7 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
   const roleDirs = fs
     .readdirSync(path.join(PLUGIN_DIR, 'skills'), { withFileTypes: true })
     .filter((d) => d.isDirectory() && d.name.startsWith(`${SLUG}-`));
-  assert.equal(roleDirs.length, 13);
+  assert.equal(roleDirs.length, 14);
   for (const d of roleDirs) {
     const raw = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', d.name, 'SKILL.md'), 'utf8');
     const lc = raw.trimEnd().split(/\r?\n/).length;
@@ -605,4 +607,61 @@ test('T140. [I1] sanitizePlainObject recursively strips prototype-pollution keys
   assert.equal(Object.hasOwn(clean.customModes[0], 'prototype'), false);
   assert.equal(clean.hooks.PreToolUse[0].hooks[0].command, 'echo ok');
   assert.equal(clean.customModes[0].slug, 'm1');
+});
+
+test('T140b. [v2.2 Wisdom Hub Survival] <home>/.eureka-research-swarm/wisdom/ is never owned by install-receipt.json and survives upgrades & uninstall unless --purge-wisdom is passed', () => {
+  const tmpHome = makeTmpDir('eureka-t140b-home-');
+  try {
+    const inst = installEurekaSwarm({ homeDir: tmpHome, targets: 'antigravity,claude,codex', skipTests: true });
+    assert.equal(inst.ok, true);
+
+    const hubRoot = path.join(tmpHome, `.${SLUG}`);
+    const wisdomDir = path.join(hubRoot, 'wisdom');
+    const receiptPath = path.join(hubRoot, 'install-receipt.json');
+    assert.equal(fs.existsSync(wisdomDir), true);
+
+    // 1. wisdom/ must NEVER be listed in install-receipt.json ownedPaths
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    assert.equal(
+      receipt.ownedPaths.some((entry) => path.resolve(entry.path).startsWith(path.resolve(wisdomDir))),
+      false,
+      'wisdom/ must never be recorded as an installer-owned path'
+    );
+
+    // Seed accumulated user wisdom card and re-run install (upgrade) -> card survives 100%
+    const userCardPath = path.join(wisdomDir, '02-knowledge-base', 'systems-net', 'cache-eviction', 'verified-insights.md');
+    fs.mkdirSync(path.dirname(userCardPath), { recursive: true });
+    const sentinelCard = '### KB-0001 · 缓存热点分流真招\n- 创建时间: 2026-06-01 | 更新时间: 2026-06-01\n';
+    fs.writeFileSync(userCardPath, sentinelCard, 'utf8');
+
+    installEurekaSwarm({ homeDir: tmpHome, targets: 'antigravity,claude,codex', skipTests: true });
+    assert.equal(fs.readFileSync(userCardPath, 'utf8'), sentinelCard);
+
+    // 2. Normal uninstall removes runtime/hosts/receipt while preserving wisdom/ and user cards
+    const normalUn = uninstallEurekaSwarm({ homeDir: tmpHome });
+    assert.equal(normalUn.ok, true);
+    assert.equal(normalUn.removedPaths.includes(path.resolve(wisdomDir)), false);
+    assert.equal(fs.existsSync(path.join(hubRoot, 'runtime')), false);
+    assert.equal(fs.existsSync(receiptPath), false);
+    assert.equal(fs.existsSync(wisdomDir), true);
+    assert.equal(fs.readFileSync(userCardPath, 'utf8'), sentinelCard);
+
+    // 3. --dry-run --purge-wisdom previews removal without mutating wisdom/ on disk
+    const dryPurge = runNodeScript(UNINSTALL_CLI, ['--home', tmpHome, '--purge-wisdom', '--dry-run', '--json']);
+    assert.equal(dryPurge.status, 0, dryPurge.stderr);
+    const dryPurgeOut = JSON.parse(dryPurge.stdout);
+    assert.equal(dryPurgeOut.removedPaths.includes(path.resolve(wisdomDir)), true);
+    assert.equal(fs.existsSync(userCardPath), true);
+
+    // 4. Explicit --purge-wisdom deletes wisdom/ and includes it in removedPaths
+    const realPurge = runNodeScript(UNINSTALL_CLI, ['--home', tmpHome, '--purge-wisdom', '--json']);
+    assert.equal(realPurge.status, 0, realPurge.stderr);
+    const realPurgeOut = JSON.parse(realPurge.stdout);
+    assert.equal(realPurgeOut.purgeWisdom, true);
+    assert.equal(realPurgeOut.removedPaths.includes(path.resolve(wisdomDir)), true);
+    assert.equal(fs.existsSync(wisdomDir), false);
+    assert.equal(fs.existsSync(hubRoot), false);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
 });

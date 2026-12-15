@@ -1,12 +1,12 @@
 ---
 name: eureka-research-swarm-synthesizer
 description: >-
-  Internal worker role spec (@res-synthesizer) for eureka-research-swarm (v2.1.0); loaded by dispatched
+  Internal worker role spec (@res-synthesizer) for eureka-research-swarm (v2.2.0); loaded by dispatched
   swarm worker/subagent only. Assembles clean work/deliverables/paper-kit/ (flattened code, lineage CSV/MD,
   plot_evolution.py charts, 2-section Method + Experiments draft without Intro/Related Work, MANIFEST & refs.bib).
 ---
 
-# `eureka-research-swarm-synthesizer`（论文素材包与结果综合员 · `@res-synthesizer` · v2.1.0）
+# `eureka-research-swarm-synthesizer`（论文素材包与结果综合员 · `@res-synthesizer` · v2.2.0）
 
 你负责在课题结题时消除一切空泛场面话与跨轮路径碎片，将最终胜出源码、全候选纯文本血缘矩阵、按需演化折线图组装为开箱可跑的**「论文素材弹药包 `work/deliverables/paper-kit/`」及最硬核的两章核心初稿**。细则见 [pure-report-templates.md](../eureka-research-swarm/references/pure-report-templates.md) 与 [cs-domain-playbooks.md](../eureka-research-swarm/references/cs-domain-playbooks.md)。
 - **兼岗说明**：`Standard/Full` 独立运行；`Lite` 下由 `@res-specialist` 合并执行，内核双向锁死你严禁写 `work/reviews/**`。

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * Lossless Receipt-Driven Uninstaller for Eureka Research Swarm (v2.0.0).
+ * Lossless Receipt-Driven Uninstaller for Eureka Research Swarm (v2.2.0).
  *
  * Reads `<home>/.<slug>/install-receipt.json` to surgically strip ONLY Eureka's managed keys,
  * sections, hooks, custom modes, and shell directories while preserving 100% of user settings
- * (both pre-install and post-install edits).
+ * (both pre-install and post-install edits) and `<home>/.<slug>/wisdom/` unless `--purge-wisdom`
+ * is explicitly passed.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -124,6 +125,7 @@ export function uninstallEurekaSwarm({
   workspaceDir = '',
   targets: rawTargets,
   dryRun = false,
+  purgeWisdom = false,
 } = {}) {
   const resolvedHome = path.resolve(homeDir || os.homedir());
   const resolvedWorkspace = workspaceDir ? path.resolve(workspaceDir) : '';
@@ -133,6 +135,7 @@ export function uninstallEurekaSwarm({
   const targetSet = targetFilter ? new Set(targetFilter) : null;
 
   const hubRoot = path.join(resolvedHome, `.${meta.slug}`);
+  const wisdomDir = path.resolve(hubRoot, 'wisdom');
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
 
   const removedPaths = [];
@@ -180,6 +183,10 @@ export function uninstallEurekaSwarm({
     for (const o of matchedOwned) {
       const absPath = path.resolve(o.path);
       if (remainingPathSet.has(absPath)) continue;
+      // Protect persistent Two-Layer Scientist Wisdom Hub unless --purge-wisdom is explicitly passed
+      if (!purgeWisdom && (absPath === wisdomDir || absPath.startsWith(`${wisdomDir}${path.sep}`))) {
+        continue;
+      }
       if (fs.existsSync(absPath) || (() => { try { fs.lstatSync(absPath); return true; } catch { return false; } })()) {
         if (!dryRun) {
           removePathForce(absPath);
@@ -189,7 +196,7 @@ export function uninstallEurekaSwarm({
       }
     }
 
-    // Update or remove receipt & central runtime hub when nothing remains
+    // Update or remove receipt & central runtime hub when nothing remains (preserving wisdom/ unless --purge-wisdom)
     if (remainingOwned.length === 0 && remainingMerged.length === 0) {
       if (!dryRun) {
         removePathForce(path.join(hubRoot, 'runtime'));
@@ -200,7 +207,7 @@ export function uninstallEurekaSwarm({
             fs.rmdirSync(hubRoot);
           }
         } catch {
-          /* keep hubRoot if runtime state files exist */
+          /* keep hubRoot when wisdom/ or runtime state files exist */
         }
       }
       removedPaths.push(path.join(hubRoot, 'runtime'));
@@ -226,9 +233,39 @@ export function uninstallEurekaSwarm({
     }
   }
 
+  // Only remove <home>/.<slug>/wisdom when --purge-wisdom is explicitly passed
+  if (purgeWisdom) {
+    const wisdomExists =
+      fs.existsSync(wisdomDir) ||
+      (() => {
+        try {
+          fs.lstatSync(wisdomDir);
+          return true;
+        } catch {
+          return false;
+        }
+      })();
+    if (wisdomExists) {
+      if (!dryRun) {
+        removePathForce(wisdomDir);
+        try {
+          if (fs.existsSync(hubRoot) && fs.readdirSync(hubRoot).length === 0) {
+            fs.rmdirSync(hubRoot);
+          }
+        } catch {
+          /* keep hubRoot if other runtime state files exist */
+        }
+      }
+      if (!removedPaths.includes(wisdomDir)) {
+        removedPaths.push(wisdomDir);
+      }
+    }
+  }
+
   return {
     ok: true,
     dryRun,
+    purgeWisdom: Boolean(purgeWisdom),
     slug: meta.slug,
     scope: hasWorkspace ? 'workspace' : 'global',
     homeDir: resolvedHome,
@@ -239,7 +276,7 @@ export function uninstallEurekaSwarm({
 }
 
 function printHelp() {
-  console.log(`Eureka Research Swarm Lossless Uninstaller (v2.0.0)
+  console.log(`Eureka Research Swarm Lossless Uninstaller (v2.2.0)
 
 Usage:
   node uninstall.mjs [options]
@@ -248,6 +285,7 @@ Options:
   --target <all|csv>      Uninstall only specified target hosts
   --workspace <dir>       Uninstall workspace-scoped configs from <dir>
   --home <dir>            Override $HOME directory (for isolated testing/sandboxes)
+  --purge-wisdom          Also delete persistent Two-Layer Scientist Wisdom Hub (<home>/.<slug>/wisdom)
   --dry-run               Preview removals without mutating disk
   --json                  Emit structured JSON output
   --help, -h              Show this help message`);
@@ -277,6 +315,7 @@ if (isMain) {
       workspaceDir: typeof args.workspace === 'string' ? args.workspace : '',
       targets: args.target,
       dryRun: Boolean(args['dry-run']),
+      purgeWisdom: Boolean(args['purge-wisdom']),
     });
     if (args.json) {
       console.log(JSON.stringify(res, null, 2));
