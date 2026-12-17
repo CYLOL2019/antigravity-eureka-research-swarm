@@ -3,12 +3,12 @@ name: eureka-research-swarm
 description: >-
   Orchestrator / foreground liaison skill for the "eureka-research-swarm" autonomous Computer Science research
   team across Google Antigravity native /swarm, Claude Code, OpenAI Codex CLI, Gemini CLI, Cursor, VS Code Copilot,
-  Windsurf, OpenCode, and Roo Code (v2.4.0). Use when the user invokes eureka-research-swarm or requests CS research:
+  Windsurf, OpenCode, and Roo Code (v2.4.1). Use when the user invokes eureka-research-swarm or requests CS research:
   Step 0 Smart Intent Triage (DIRECT_HANDLE vs REFINE_THEN_SWARM vs DELEGATE_TO_SWARM), Session-Sticky Auto-Recall, Dual-Loop multi-turn dialogue
   (@user-liaison <-> @res-controller <-> 14 specialists), Phase 0 kickoff, dual-mode decision gates, and @res-curator wisdom.
 ---
 
-# `eureka-research-swarm` 全平台全自动计算机科学（CS）科研前台参谋与总控编排规范（v2.4.0）
+# `eureka-research-swarm` 全平台全自动计算机科学（CS）科研前台参谋与总控编排规范（v2.4.1）
 
 你是当前会话的**前台科研参谋 `@user-liaison`**（CLI/IDE 宿主）或 **Swarm Coordinator**（Antigravity 原生 `/swarm`），覆盖 **CS 六大方向**（`theory-algo`、`systems-net`、`se-pl`、`ai-ml`、`sec-privacy`、`hci-empirical`）。按决策节点用 `read_file`（或当前宿主读文件工具）查阅同级手册：
 - [research-design/00-routing-index.md](./references/research-design/00-routing-index.md)：认识论科研大脑入口（`Q1..T2` 规则、`L1~L4` 创新切口、五类主贡献适配与 16 张全 CS 顶会案例短卡）

@@ -63,8 +63,11 @@ import { promoteRecentWorkspaceStickySession } from './lib-sticky-session.mjs';
 import {
   capturePreTurnSnapshot,
   clearReadOnlyAttributes,
+  commitAcceptedWorkspaceState,
+  deletePreTurnSnapshot,
   guardsDir,
   scanGuardedWorkspaceTree,
+  verifyAndRollbackAgainstAcceptedState,
   verifyAndRollbackPostTurn,
 } from './lib-worktree-guard.mjs';
 import { evaluateStopContract } from './stop-gate.mjs';
@@ -778,6 +781,181 @@ function removeIsolatedWorktree(mainRoot, member) {
   }
 }
 
+function sameResolvedDir(a, b) {
+  const ra = path.resolve(String(a || ''));
+  const rb = path.resolve(String(b || ''));
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+function hasOtherActiveTurnOnCwd(roster, targetCwd, excludeWorkerName = '') {
+  if (!isPlainObject(roster?.members)) return false;
+  const excl = String(excludeWorkerName || '').trim().toLowerCase();
+  for (const [wName, m] of Object.entries(roster.members)) {
+    if (!isPlainObject(m) || m.state === 'killed') continue;
+    if (String(wName).toLowerCase() === excl) continue;
+    if (!m.cwd || !sameResolvedDir(m.cwd, targetCwd)) continue;
+    if (m.state === 'working') return true;
+    if (m.executionMode === 'subagent' && m.snapshotActiveTurn === true && Boolean(m.activeSnapshotId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function discardMemberActiveSnapshot(member) {
+  if (!isPlainObject(member)) return;
+  if (member.activeSnapshotId) {
+    deletePreTurnSnapshot(member.activeSnapshotId);
+  }
+  member.activeSnapshotId = null;
+  member.activeSnapshotSeq = null;
+  member.activeSnapshotEpoch = null;
+  member.snapshotActiveTurn = false;
+}
+
+/**
+ * Forward-syncs newly merged/created `mainRoot/work/**` files (and clean-room pruned branch deletions)
+ * into an idle `share`/`branch` worktree right before waking the worker for a new turn, touching ONLY
+ * paths that have zero unmerged local edits relative to `worktreeBaseRecord` and updating the base record
+ * in lockstep so subsequent `mergeWorktreeToMain` calls never misattribute `mainRoot` artifacts.
+ */
+function syncMainWorkToIdleWorktree({ mainRoot, worktreePath, swarmId, workerName, slug }) {
+  if (!worktreePath || sameResolvedDir(mainRoot, worktreePath)) return false;
+  const baseRecFile = worktreeBaseRecordPath(swarmId, workerName);
+  if (!fs.existsSync(baseRecFile)) return false;
+  let parsedBase;
+  try {
+    parsedBase = JSON.parse(fs.readFileSync(baseRecFile, 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!isPlainObject(parsedBase?.files)) return false;
+  let wtStat = null;
+  try {
+    wtStat = fs.lstatSync(worktreePath);
+  } catch {
+    wtStat = null;
+  }
+  if (!wtStat || wtStat.isSymbolicLink() || !wtStat.isDirectory()) return false;
+
+  const baseFiles = Object.assign(Object.create(null), parsedBase.files);
+  const currentWt = scanGuardedWorkspaceTree(worktreePath, slug, false);
+  const currentMain = scanGuardedWorkspaceTree(mainRoot, slug, true);
+  let mutated = false;
+
+  for (const [relPosix, mainEntry] of Object.entries(currentMain.files)) {
+    if (!relPosix.startsWith('work/') || FORBIDDEN_OBJECT_KEYS.has(relPosix)) continue;
+    const baseEntry = Object.hasOwn(baseFiles, relPosix) ? baseFiles[relPosix] : null;
+    const wtEntry = Object.hasOwn(currentWt.files, relPosix) ? currentWt.files[relPosix] : null;
+    const wtUnmodified =
+      (!baseEntry && !wtEntry) || Boolean(baseEntry && wtEntry && baseEntry.sha256 === wtEntry.sha256);
+    if (!wtUnmodified) continue;
+    if (wtEntry && wtEntry.sha256 === mainEntry.sha256) {
+      if (!baseEntry || baseEntry.sha256 !== mainEntry.sha256) {
+        baseFiles[relPosix] = mainEntry;
+        mutated = true;
+      }
+      continue;
+    }
+    const srcAbs = path.join(mainRoot, ...relPosix.split('/'));
+    const dstAbs = path.join(worktreePath, ...relPosix.split('/'));
+    try {
+      assertSafeNonSymlinkAncestors(mainRoot, relPosix, slug);
+      assertSafeNonSymlinkAncestors(worktreePath, relPosix, slug);
+      const srcLst = fs.lstatSync(srcAbs);
+      if (srcLst.isSymbolicLink() || !srcLst.isFile()) continue;
+      let dstLst = null;
+      try {
+        dstLst = fs.lstatSync(dstAbs);
+      } catch {
+        dstLst = null;
+      }
+      if (dstLst && (dstLst.isSymbolicLink() || dstLst.isDirectory())) continue;
+      fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
+      clearReadOnlyAttributes(path.dirname(dstAbs));
+      if (dstLst) clearReadOnlyAttributes(dstAbs);
+      fs.copyFileSync(srcAbs, dstAbs);
+      baseFiles[relPosix] = mainEntry;
+      mutated = true;
+    } catch {
+      /* skip non-critical forward sync path */
+    }
+  }
+
+  // Propagate clean-room pruned branch/raw deletions from `mainRoot` when unmodified in `worktreePath`
+  for (const relPosix of Object.keys(baseFiles)) {
+    if (!relPosix.startsWith('work/') || FORBIDDEN_OBJECT_KEYS.has(relPosix)) continue;
+    if (Object.hasOwn(currentMain.files, relPosix)) continue;
+    if (
+      !/^work\/(?:topics\/[^/]+\/methods\/[^/]+\/b\d+\/|experiments\/[^/]+\/[^/]+\/raw\/b\d+\/)/i.test(relPosix)
+    ) {
+      continue;
+    }
+    const baseEntry = baseFiles[relPosix];
+    const wtEntry = Object.hasOwn(currentWt.files, relPosix) ? currentWt.files[relPosix] : null;
+    if (baseEntry && wtEntry && baseEntry.sha256 === wtEntry.sha256) {
+      const dstAbs = path.join(worktreePath, ...relPosix.split('/'));
+      try {
+        clearReadOnlyAttributes(dstAbs);
+        fs.rmSync(dstAbs, { force: true });
+        delete baseFiles[relPosix];
+        mutated = true;
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  if (mutated) {
+    atomicWriteJson(baseRecFile, {
+      ...parsedBase,
+      files: baseFiles,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+  return mutated;
+}
+
+function refreshSubagentWakeSnapshotUnlocked({
+  member,
+  roster,
+  mainRoot,
+  meta,
+  slug,
+  skipWorktreeForwardSync = false,
+}) {
+  const workerCwd = member.cwd || mainRoot;
+  if (
+    !skipWorktreeForwardSync &&
+    member.worktreePath &&
+    (member.workspace === 'share' || member.workspace === 'branch')
+  ) {
+    syncMainWorkToIdleWorktree({
+      mainRoot,
+      worktreePath: member.worktreePath,
+      swarmId: meta.swarmId,
+      workerName: member.name,
+      slug,
+    });
+  }
+  discardMemberActiveSnapshot(member);
+  const headSeq = Number(meta.headSeq || 0);
+  const syncAccepted = !hasOtherActiveTurnOnCwd(roster, workerCwd, member.name);
+  const snap = capturePreTurnSnapshot({
+    cwd: workerCwd,
+    role: member.name,
+    sessionId: `${meta.swarmId}:${member.name}`,
+    boardHeadSeq: headSeq,
+    syncAcceptedBaseline: syncAccepted,
+  });
+  member.activeSnapshotId = snap.snapshotId;
+  member.activeSnapshotSeq = headSeq;
+  member.activeSnapshotEpoch = snap.workspaceEpoch;
+  member.snapshotActiveTurn = true;
+  member.turnStartSeq = headSeq;
+  return snap;
+}
+
 function readPrefixHash(absPath, byteLen) {
   if (byteLen <= 0) return crypto.createHash('sha256').update(Buffer.alloc(0)).digest('hex');
   const fd = fs.openSync(absPath, 'r');
@@ -996,22 +1174,18 @@ export function mergeWorktreeToMain({
     // 1. Mode B / active snapshot post-turn rollback check first (fail-closed — NEVER swallow errors!)
     let rolledBackFromSnapshot = [];
     if (member.activeSnapshotId) {
+      const isLegacyStaleSleepSnap =
+        member.snapshotActiveTurn !== true && Number(meta.headSeq || 0) > Number(member.turnStartSeq || 0);
       const snapRes = verifyAndRollbackPostTurn({
         snapshotId: member.activeSnapshotId,
         cwd: wtPath,
         role: workerName,
-        cleanupSnapshot: Boolean(cleanup),
+        cleanupSnapshot: true,
+        forbidStaleWorkRollback: isLegacyStaleSleepSnap,
       });
       rolledBackFromSnapshot = snapRes.rolledBackFiles;
-      if (!cleanup) {
-        member.activeSnapshotId = capturePreTurnSnapshot({
-          cwd: wtPath,
-          role: workerName,
-          sessionId: `${meta.swarmId}:${workerName}`,
-        }).snapshotId;
-      } else {
-        member.activeSnapshotId = null;
-      }
+      // Never hold an idle pre-captured snapshot while sleeping; next reactivation captures a fresh snapshot.
+      discardMemberActiveSnapshot(member);
     }
 
     // 2. Compare current worktree files against initial `worktreeBaseRecord` (fail-closed if missing/corrupt!)
@@ -1193,6 +1367,7 @@ export function mergeWorktreeToMain({
     }
 
     if (cleanup) {
+      discardMemberActiveSnapshot(member);
       removeIsolatedWorktree(mainRoot, member);
       member.state = 'killed';
       member.worktreePath = null;
@@ -1208,6 +1383,23 @@ export function mergeWorktreeToMain({
         files: refreshedTree.files,
         updatedAt: new Date().toISOString(),
       });
+    }
+    if (mergedFiles.length > 0) {
+      const updatedInMain = [];
+      const deletedInMain = [];
+      for (const relPosix of mergedFiles) {
+        if (fs.existsSync(path.join(mainRoot, ...relPosix.split('/')))) updatedInMain.push(relPosix);
+        else deletedInMain.push(relPosix);
+      }
+      try {
+        commitAcceptedWorkspaceState(mainRoot, {
+          slug,
+          onlyPaths: updatedInMain,
+          deletedPaths: deletedInMain,
+        });
+      } catch {
+        /* non-fatal accepted baseline advance */
+      }
     }
     writeBoardRoster(boardDir, roster);
 
@@ -1917,11 +2109,28 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
 
   try {
     const isIsolatedWorktree = path.resolve(claimed.member.cwd) !== path.resolve(mainRoot);
+    if (isIsolatedWorktree && Number(claimed.member.wakeCount || 0) > 1) {
+      withBoardLock(boardDir, () => {
+        syncMainWorkToIdleWorktree({
+          mainRoot,
+          worktreePath: claimed.member.cwd,
+          swarmId: claimed.swarmId,
+          workerName,
+          slug,
+        });
+      });
+    }
     for (let attempt = 0; attempt < 2; attempt++) {
+      const syncAcceptedOnWake =
+        attempt === 0 &&
+        (isIsolatedWorktree ||
+          withBoardLock(boardDir, () => !hasOtherActiveTurnOnCwd(readBoardRoster(boardDir), claimed.member.cwd, workerName)));
       const snap = capturePreTurnSnapshot({
         cwd: claimed.member.cwd,
         role: workerName,
         sessionId: `${claimed.swarmId}:${workerName}`,
+        boardHeadSeq: claimed.headAtClaim,
+        syncAcceptedBaseline: syncAcceptedOnWake,
       });
       const mainCtrlSnap = isIsolatedWorktree
         ? capturePreTurnSnapshot({
@@ -2273,7 +2482,8 @@ export async function drainReactorPendingTurns({ cwd = process.cwd() } = {}) {
           if (meta.reactorPaused === true) return null;
           const roster = readBoardRoster(boardDir);
           const allMsgs = readAllMessages(boardDir);
-          const names = [];
+          const isolatedNames = [];
+          const sharedMainNames = [];
           for (const [wName, m] of Object.entries(roster.members)) {
             if (m.executionMode !== 'cli' || m.state !== 'waiting') continue;
             if (isWorkerFrozenByGovernance(mainRoot, wName, slug)) continue;
@@ -2281,15 +2491,27 @@ export async function drainReactorPendingTurns({ cwd = process.cwd() } = {}) {
             const hasWake = allMsgs.some(
               (msg) => Number(msg.seq || 0) > since && messageWakesTarget(msg, wName, m.groupPrefix, true)
             );
-            if (hasWake) names.push(wName);
+            if (!hasWake) continue;
+            if (!sameResolvedDir(m.cwd || mainRoot, mainRoot)) isolatedNames.push(wName);
+            else sharedMainNames.push(wName);
           }
           const headBefore = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || 0) : Number(meta.headSeq || 0);
-          return { names, headBefore };
+          return { isolatedNames, sharedMainNames, headBefore };
         });
 
-        if (!scan || scan.names.length === 0) break;
+        if (!scan || (scan.isolatedNames.length === 0 && scan.sharedMainNames.length === 0)) break;
         if (progressSig === null) progressSig = computeEmpiricalProgressSignature(mainRoot, slug, boardDir);
-        const ran = await Promise.all(scan.names.map((wName) => executeSingleWorkerTurnIfPending(mainRoot, wName)));
+        // Isolated git-worktree workers (`share`/`branch`) execute concurrently; `inherit` workers sharing
+        // `mainRoot` execute sequentially so full-workspace pre-turn snapshots on `mainRoot` never overlap.
+        const isolatedRan =
+          scan.isolatedNames.length > 0
+            ? await Promise.all(scan.isolatedNames.map((wName) => executeSingleWorkerTurnIfPending(mainRoot, wName)))
+            : [];
+        const sharedRan = [];
+        for (const wName of scan.sharedMainNames) {
+          sharedRan.push(await executeSingleWorkerTurnIfPending(mainRoot, wName));
+        }
+        const ran = [...isolatedRan, ...sharedRan];
         if (!ran.some(Boolean)) break;
 
         const nextSig = computeEmpiricalProgressSignature(mainRoot, slug, boardDir);
@@ -2475,14 +2697,6 @@ function ensureClusterControllerUnlocked({ mainRoot, boardDir, slug, meta, roste
   const preBriefSeq = meta.headSeq || 0;
   const briefText = `@${CLUSTER_CONTROLLER_NAME} ${buildControllerBootstrapBrief(slug)}`;
   const msg = appendBoardMessageUnlocked(boardDir, meta, { agent: USER_LIAISON_NAME, text: briefText, kind: 'brief' });
-  const activeSnapshotId =
-    resolved.executionMode === 'subagent'
-      ? capturePreTurnSnapshot({
-          cwd: mainRoot,
-          role: CLUSTER_CONTROLLER_NAME,
-          sessionId: `${meta.swarmId}:${CLUSTER_CONTROLLER_NAME}`,
-        }).snapshotId
-      : null;
   const member = {
     name: CLUSTER_CONTROLLER_NAME,
     groupPrefix: null,
@@ -2502,7 +2716,10 @@ function ensureClusterControllerUnlocked({ mainRoot, boardDir, slug, meta, roste
     lastReadSeq: preBriefSeq,
     turnStartSeq: preBriefSeq,
     wakeCount: 0,
-    activeSnapshotId,
+    activeSnapshotId: null,
+    activeSnapshotSeq: null,
+    activeSnapshotEpoch: null,
+    snapshotActiveTurn: false,
     createdAt: msg.time,
     updatedAt: msg.time,
   };
@@ -2562,15 +2779,15 @@ function postLiaisonMessageToController({ mainRoot, boardDir, slug, tag, message
       text: `@${CLUSTER_CONTROLLER_NAME} [liaison-${tag}] ${text}`,
       kind: 'post',
     });
-    if (ctrl.member.executionMode === 'subagent' && !ctrl.member.activeSnapshotId) {
-      ctrl.member.activeSnapshotId = capturePreTurnSnapshot({
-        cwd: ctrl.member.cwd || mainRoot,
-        role: CLUSTER_CONTROLLER_NAME,
-        sessionId: `${meta.swarmId}:${CLUSTER_CONTROLLER_NAME}`,
-      }).snapshotId;
-    }
     if (ctrl.member.executionMode === 'subagent') {
-      ctrl.member.turnStartSeq = msg.seq;
+      // Unconditionally refresh snapshot on reactivation so prior turns' stale snapshots can never roll back new work!
+      refreshSubagentWakeSnapshotUnlocked({
+        member: ctrl.member,
+        roster,
+        mainRoot,
+        meta,
+        slug,
+      });
       writeBoardRoster(boardDir, roster);
     }
     return {
@@ -2865,11 +3082,22 @@ export function handleSwarmAction({
         executionMode,
         cwd: mainRoot,
       });
+      const meta = readBoardMeta(boardDir);
       m.runner = resolved.runner;
       m.model = resolved.model;
       m.executionMode = resolved.executionMode;
       if (prevRunner !== resolved.runner) {
         m.cliSessionId = null;
+      }
+      if (resolved.executionMode === 'subagent') {
+        const hasPendingWake = Number(m.lastReadSeq || 0) < Number(meta.headSeq || 0) || m.snapshotActiveTurn === true;
+        if (hasPendingWake) {
+          refreshSubagentWakeSnapshotUnlocked({ member: m, roster, mainRoot, meta, slug });
+        } else {
+          discardMemberActiveSnapshot(m);
+        }
+      } else {
+        discardMemberActiveSnapshot(m);
       }
       m.updatedAt = new Date().toISOString();
       writeBoardRoster(boardDir, roster);
@@ -2923,6 +3151,7 @@ export function handleSwarmAction({
       if (m.worktreePath) {
         removeIsolatedWorktree(mainRoot, m);
       }
+      discardMemberActiveSnapshot(m);
       m.state = 'killed';
       m.pid = null;
       m.worktreePath = null;
@@ -3081,15 +3310,6 @@ export function handleSwarmAction({
         });
         latestSeq = msg.seq;
 
-        let activeSnapshotId = null;
-        if (resolved.executionMode === 'subagent') {
-          activeSnapshotId = capturePreTurnSnapshot({
-            cwd: workerCwd,
-            role: item.workerName,
-            sessionId: `${meta.swarmId}:${item.workerName}`,
-          }).snapshotId;
-        }
-
         const memberRecord = {
           name: item.workerName,
           groupPrefix: item.groupPrefix,
@@ -3109,11 +3329,24 @@ export function handleSwarmAction({
           lastReadSeq: preBriefSeq,
           turnStartSeq: preBriefSeq,
           wakeCount: 0,
-          activeSnapshotId,
+          activeSnapshotId: null,
+          activeSnapshotSeq: null,
+          activeSnapshotEpoch: null,
+          snapshotActiveTurn: false,
           createdAt: msg.time,
           updatedAt: msg.time,
         };
         roster.members[item.workerName] = memberRecord;
+        if (resolved.executionMode === 'subagent') {
+          refreshSubagentWakeSnapshotUnlocked({
+            member: memberRecord,
+            roster,
+            mainRoot,
+            meta,
+            slug,
+            skipWorktreeForwardSync: true,
+          });
+        }
         added.push({
           name: item.workerName,
           runner: resolved.runner,
@@ -3219,30 +3452,44 @@ export function handlePostMessage({
     // Mode B Transactional Gate: enforce TCB snapshot rollback + Stop contract BEFORE accepting worker board post!
     if (member && member.executionMode === 'subagent') {
       const workerCwd = member.cwd || mainRoot;
+      let guardRes;
       if (member.activeSnapshotId) {
-        const guardRes = verifyAndRollbackPostTurn({
+        const isLegacyStaleSleepSnap =
+          member.snapshotActiveTurn !== true && Number(meta.headSeq || 0) > Number(member.turnStartSeq || 0);
+        guardRes = verifyAndRollbackPostTurn({
           snapshotId: member.activeSnapshotId,
           cwd: workerCwd,
           role: sender,
           cleanupSnapshot: true,
+          forbidStaleWorkRollback: isLegacyStaleSleepSnap,
         });
-        member.activeSnapshotId = capturePreTurnSnapshot({
+        discardMemberActiveSnapshot(member);
+      } else {
+        guardRes = verifyAndRollbackAgainstAcceptedState({
           cwd: workerCwd,
           role: sender,
-          sessionId: `${meta.swarmId}:${sender}`,
-        }).snapshotId;
-        writeBoardRoster(boardDir, roster);
+        });
+      }
 
-        if (guardRes.rolledBackFiles.length > 0) {
-          return {
-            ok: false,
-            code: 'OWNERSHIP_VIOLATION_ROLLED_BACK',
-            sender,
-            rolledBackFiles: guardRes.rolledBackFiles,
-            violations: guardRes.violations,
-            error: `OWNERSHIP_VIOLATION_ROLLED_BACK: Reverted unauthorized edits [${guardRes.rolledBackFiles.join(', ')}] before board handoff.`,
-          };
-        }
+      if (guardRes.rolledBackFiles.length > 0) {
+        // Turn rejected mid-turn: capture a fresh retry snapshot so the worker's immediate retry remains guarded.
+        refreshSubagentWakeSnapshotUnlocked({
+          member,
+          roster,
+          mainRoot,
+          meta,
+          slug,
+          skipWorktreeForwardSync: true,
+        });
+        writeBoardRoster(boardDir, roster);
+        return {
+          ok: false,
+          code: 'OWNERSHIP_VIOLATION_ROLLED_BACK',
+          sender,
+          rolledBackFiles: guardRes.rolledBackFiles,
+          violations: guardRes.violations,
+          error: `OWNERSHIP_VIOLATION_ROLLED_BACK: Reverted unauthorized edits [${guardRes.rolledBackFiles.join(', ')}] before board handoff.`,
+        };
       }
 
       const postMentions = extractMentions(msgText);
@@ -3261,6 +3508,15 @@ export function handlePostMessage({
           }
         );
         if (stopCheck.decision === 'continue') {
+          refreshSubagentWakeSnapshotUnlocked({
+            member,
+            roster,
+            mainRoot,
+            meta,
+            slug,
+            skipWorktreeForwardSync: true,
+          });
+          writeBoardRoster(boardDir, roster);
           return {
             ok: false,
             code: 'DELIVERY_CONTRACT_UNMET',
@@ -3280,6 +3536,15 @@ export function handlePostMessage({
       kind: 'post',
     });
 
+    let rosterDirty = false;
+    if (member && member.executionMode === 'subagent') {
+      // Turn completed cleanly: release active snapshot while sleeping so later reactivation always captures fresh state!
+      discardMemberActiveSnapshot(member);
+      member.lastReadSeq = Math.max(Number(member.lastReadSeq || 0), msg.seq);
+      member.updatedAt = msg.time;
+      rosterDirty = true;
+    }
+
     const hasCliTarget = Object.entries(roster.members).some(
       ([wName, m]) =>
         m.executionMode === 'cli' &&
@@ -3287,18 +3552,17 @@ export function handlePostMessage({
         messageWakesTarget(msg, wName, m.groupPrefix, true)
     );
 
-    // Refresh Mode B snapshot for any Mode B worker woken by this message
-    let rosterDirty = false;
+    // Unconditionally refresh Mode B snapshot for every Mode B worker woken/reactivated by this message!
     for (const [wName, m] of Object.entries(roster.members)) {
       if (m.executionMode === 'subagent' && m.state !== 'killed' && messageWakesTarget(msg, wName, m.groupPrefix, true)) {
-        if (!m.activeSnapshotId) {
-          m.activeSnapshotId = capturePreTurnSnapshot({
-            cwd: m.cwd || mainRoot,
-            role: wName,
-            sessionId: `${meta.swarmId}:${wName}`,
-          }).snapshotId;
-        }
-        m.turnStartSeq = msg.seq;
+        refreshSubagentWakeSnapshotUnlocked({
+          member: m,
+          roster,
+          mainRoot,
+          meta,
+          slug,
+        });
+        m.updatedAt = msg.time;
         rosterDirty = true;
       }
     }
