@@ -1651,6 +1651,8 @@ export const VALID_MEMORY_QUERIES = new Set([
 ]);
 
 const JUNK_FILENAME_RE = /(?:_v\d+|_final|_backup|_old|_copy|_fixed|^tmp_|\scopy)/i;
+const REDUNDANT_HANDOFF_DOC_RE = /^(?:HANDOFF|HANDOVER)(?:[-_.].+)?\.md$/i;
+const UNREQUESTED_ARCHIVE_EXT_RE = /\.(?:zip|tar\.gz|tgz|7z|rar)$/i;
 const FORBIDDEN_TOPIC_WEIGHT_EXT_RE = /\.(?:pt|pth|ckpt|bin|safetensors|onnx|gguf)$/i;
 const MAX_TOPIC_FILE_BYTES = 5 * 1024 * 1024;
 const CODE_OR_CONFIG_EXT_RE = /\.(?:py|mjs|js|ts|sh|ps1|rs|cpp|cc|c|h|hpp|go|java|rb|lua|r|jl|sql|yaml|yml|json|toml)$/i;
@@ -2823,8 +2825,48 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
           detail: `Stray script "${entry.name}" in workspace root (move under work/framework/ or work/topics/<T>/methods/rXX/).`,
         });
       }
+      if (entry.isFile() && REDUNDANT_HANDOFF_DOC_RE.test(entry.name)) {
+        violations.push({
+          rule: 'REDUNDANT_HANDOFF_DOC',
+          path: entry.name,
+          detail:
+            'Redundant handoff document is forbidden; use work/PORTFOLIO.md, work/topics/<T>/TOPIC.md, and the interactive portal instead.',
+        });
+      }
     }
   }
+
+  if (workStat && !workStat.isSymbolicLink() && workStat.isDirectory()) {
+    for (const entry of fs.readdirSync(path.join(resolvedCwd, 'work'), { withFileTypes: true })) {
+      const relWorkChild = `work/${entry.name}`;
+      if (isInsideMounted(relWorkChild)) continue;
+      if (!entry.isSymbolicLink() && entry.isFile() && REDUNDANT_HANDOFF_DOC_RE.test(entry.name)) {
+        violations.push({
+          rule: 'REDUNDANT_HANDOFF_DOC',
+          path: relWorkChild,
+          detail:
+            'Redundant handoff document is forbidden; use work/PORTFOLIO.md, work/topics/<T>/TOPIC.md, and the interactive portal instead.',
+        });
+      }
+    }
+  }
+
+  const handoffGuardedSubtrees = new Set([
+    'work/topics',
+    'work/plan',
+    'work/deliverables',
+    'work/drafts',
+    'work/literature',
+    'work/reviews',
+    'work/repro-reports',
+  ]);
+  const archiveForbiddenSubtrees = new Set([
+    'work/deliverables',
+    'work/topics',
+    'work/plan',
+    'work/reviews',
+    'work/repro-reports',
+  ]);
 
   for (const sub of [
     'work/topics',
@@ -2832,6 +2874,7 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
     'work/baselines',
     'work/plan',
     'work/deliverables',
+    'work/drafts',
     'work/literature',
     'work/reviews',
     'work/repro-reports',
@@ -2846,6 +2889,25 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
           path: rel,
           detail: `Junk filename "${rel}" matches forbidden sprawl pattern (*_v2, *_final, *_backup, *_copy, tmp_*).`,
         });
+      }
+      if (isInsideMounted(rel)) return;
+      if (!entry.isSymbolicLink() && entry.isFile()) {
+        if (handoffGuardedSubtrees.has(sub) && REDUNDANT_HANDOFF_DOC_RE.test(entry.name)) {
+          violations.push({
+            rule: 'REDUNDANT_HANDOFF_DOC',
+            path: rel,
+            detail:
+              'Redundant handoff document is forbidden; use work/PORTFOLIO.md, work/topics/<T>/TOPIC.md, and the interactive portal instead.',
+          });
+        }
+        if (archiveForbiddenSubtrees.has(sub) && UNREQUESTED_ARCHIVE_EXT_RE.test(entry.name)) {
+          violations.push({
+            rule: 'UNREQUESTED_ARCHIVE_FILE',
+            path: rel,
+            detail:
+              'Archive bundle inside managed deliverables/topics is forbidden by default to avoid duplicate disk & token waste; deliver clean directories and explore.html instead.',
+          });
+        }
       }
     });
   }
@@ -5591,6 +5653,7 @@ export function checkHumanDocs({
   requireTopicDoc = true,
   checkDeliverables = true,
   requirePaperKit = false,
+  requirePaperDraft = false,
   requireDataProfile = false,
   requireRetroReport = false,
   targetFile = '',
@@ -5837,12 +5900,13 @@ export function checkHumanDocs({
     const pkEntries = pkStat && !pkStat.isSymbolicLink() && pkStat.isDirectory() ? fs.readdirSync(pkAbs) : [];
     const isLineageStagingOnly =
       !Boolean(requirePaperKit) &&
+      !Boolean(requirePaperDraft) &&
       pkEntries.length === 1 &&
       pkEntries[0] === 'results' &&
       fs.existsSync(path.join(pkAbs, 'results', 'evolution_series.json'));
     if (pkStat && pkStat.isSymbolicLink()) {
       pushDocSymlink(pkRel);
-    } else if (Boolean(requirePaperKit) || (pkStat && pkStat.isDirectory() && !isLineageStagingOnly)) {
+    } else if (Boolean(requirePaperKit) || Boolean(requirePaperDraft) || (pkStat && pkStat.isDirectory() && !isLineageStagingOnly)) {
       if (!pkStat || !pkStat.isDirectory()) {
         violations.push({
           file: pkRel,
@@ -5963,12 +6027,14 @@ export function checkHumanDocs({
         const draftRel = `${pkRel}/method_and_experiments_draft.md`;
         const draftStat = safeLstat(draftAbs);
         if (!draftStat) {
-          violations.push({
-            file: draftRel,
-            rule: 'MISSING_PAPER_KIT_COMPONENT',
-            line: 1,
-            detail: `Missing required core draft "${draftRel}".`,
-          });
+          if (Boolean(requirePaperDraft)) {
+            violations.push({
+              file: draftRel,
+              rule: 'MISSING_PAPER_KIT_COMPONENT',
+              line: 1,
+              detail: `Missing required core draft "${draftRel}".`,
+            });
+          }
         } else if (draftStat.isSymbolicLink()) {
           pushDocSymlink(draftRel);
         } else if (!draftStat.isFile() || draftStat.size === 0) {
@@ -6002,6 +6068,8 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'external-blocker',
   'deliverables',
   'paper-kit',
+  'with-paper-draft',
+  'require-paper-draft',
   'data-profile',
   'per-sample-envelope',
   'prune',
@@ -6498,6 +6566,10 @@ if (isMain) {
       );
     } else if (cmd === 'doc' && sub === 'check') {
       const boolPaperKit = parseStrictBoolean(flags['paper-kit'], 'paper-kit', false);
+      const boolPaperDraft =
+        flags['with-paper-draft'] !== undefined
+          ? parseStrictBoolean(flags['with-paper-draft'], 'with-paper-draft', false)
+          : parseStrictBoolean(flags['require-paper-draft'], 'require-paper-draft', false);
       const boolDataProfile = parseStrictBoolean(flags['data-profile'], 'data-profile', false);
       const boolRetroReport = parseStrictBoolean(flags['retro-report'], 'retro-report', false);
       const targetDocFile = flags.file ? String(flags.file) : '';
@@ -6507,9 +6579,15 @@ if (isMain) {
         cwd,
         topic: flags.topic || '',
         requireTopicDoc:
-          !boolPaperKit && !Boolean(explicitDeliverables) && !boolDataProfile && !boolRetroReport && !targetDocFile,
+          !boolPaperKit &&
+          !boolPaperDraft &&
+          !Boolean(explicitDeliverables) &&
+          !boolDataProfile &&
+          !boolRetroReport &&
+          !targetDocFile,
         checkDeliverables: explicitDeliverables !== false,
         requirePaperKit: boolPaperKit,
+        requirePaperDraft: boolPaperDraft,
         requireDataProfile: boolDataProfile,
         requireRetroReport: boolRetroReport,
         targetFile: targetDocFile,
