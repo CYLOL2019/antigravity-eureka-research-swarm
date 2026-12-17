@@ -1428,6 +1428,8 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
     fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-sticky-session.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-swarm-diagnostics.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-write-attribution.mjs')) &&
+    fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-portal-collector.mjs')) &&
+    fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-portal-renderer.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-tool-write.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-tool-bash.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'stop-gate.mjs')) &&
@@ -1448,7 +1450,7 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
       check: 'central-runtime-hub',
       ok: centralHubOk,
       detail: !runtimeInstalled
-        ? `Missing core hooks/skills (incl. swarm-mcp-server.mjs, lib-swarm-diagnostics.mjs, lib-write-attribution.mjs, or plugin.json) in ${runtimeDir}`
+        ? `Missing core hooks/skills (incl. swarm-mcp-server.mjs, lib-swarm-diagnostics.mjs, lib-write-attribution.mjs, lib-portal-collector.mjs, lib-portal-renderer.mjs, or plugin.json) in ${runtimeDir}`
         : !versionAlignment.ok
           ? versionAlignment.detail
           : `Runtime ready at ${runtimeDir} (portable MCP script present: ${portableBoardMcpReady}; ${versionAlignment.detail})`,

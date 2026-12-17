@@ -747,8 +747,13 @@ test('T140c. [v2.5 Diagnostics Blackbox Survival & Doctor Version Alignment] ins
     fs.writeFileSync(agyManifestPath, origAgyManifest, 'utf8');
     assert.equal(runEurekaDoctor({ homeDir: tmpHome }).ok, true);
 
-    // 3b. Doctor central-runtime-hub also verifies runtime/hooks/lib-swarm-diagnostics.mjs & lib-write-attribution.mjs exist
-    for (const requiredLib of ['lib-swarm-diagnostics.mjs', 'lib-write-attribution.mjs']) {
+    // 3b. Doctor central-runtime-hub also verifies runtime/hooks/lib-swarm-diagnostics.mjs, lib-write-attribution.mjs, lib-portal-collector.mjs & lib-portal-renderer.mjs exist
+    for (const requiredLib of [
+      'lib-swarm-diagnostics.mjs',
+      'lib-write-attribution.mjs',
+      'lib-portal-collector.mjs',
+      'lib-portal-renderer.mjs',
+    ]) {
       const libPath = path.join(hubRoot, 'runtime', 'hooks', requiredLib);
       const savedLib = fs.readFileSync(libPath, 'utf8');
       fs.unlinkSync(libPath);
