@@ -34,8 +34,80 @@ const TOKEN_MAX_UNBIASED_BYTE = 252; // 36 * 7 = 252 (zero modulo bias)
 
 export const ROBOTS_TXT_DISALLOW_ALL = 'User-agent: *\nDisallow: /\n';
 
-const PORTAL_CSP_HEADER =
+const PORTAL_HTML_CSP_HEADER =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'";
+const PORTAL_ASSET_CSP_HEADER =
+  "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+function sanitizeParsedJson(val) {
+  if (Array.isArray(val)) {
+    return val.map(sanitizeParsedJson);
+  }
+  if (val && typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(k)) continue;
+      out[k] = sanitizeParsedJson(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+export function computePortalWorkspaceId(canonicalRoot) {
+  const absRoot = path.resolve(canonicalRoot || process.cwd());
+  const wsKey = process.platform === 'win32' ? absRoot.toLowerCase() : absRoot;
+  return crypto.createHash('sha256').update(wsKey, 'utf8').digest('hex').slice(0, 16);
+}
+
+function extractPortalWorkspaceIdFromHtml(htmlSnippet) {
+  const m = /<meta\s+name="eureka-workspace-id"\s+content="([a-f0-9]{16})"\s*>/i.exec(String(htmlSnippet || ''));
+  return m ? m[1].toLowerCase() : '';
+}
+
+function readHtmlHeadSnippetSafe(filePath, maxBytes = 4096) {
+  const st = safeLstat(filePath);
+  if (!st || st.isSymbolicLink() || !st.isFile() || st.size <= 0) return '';
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const len = Math.min(st.size, maxBytes);
+    const buf = Buffer.alloc(len);
+    const bytesRead = fs.readSync(fd, buf, 0, len, 0);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return '';
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function discoverWorkspaceTopicIdsQuick(canonicalRoot, slug = pluginSlug()) {
+  const found = new Set();
+  for (const dirAbs of [
+    path.join(canonicalRoot, `.${slug}`, 'memory', 'topics'),
+    path.join(canonicalRoot, 'work', 'topics'),
+  ]) {
+    const dSt = safeLstat(dirAbs);
+    if (!dSt || dSt.isSymbolicLink() || !dSt.isDirectory()) continue;
+    try {
+      for (const e of fs.readdirSync(dirAbs, { withFileTypes: true })) {
+        if (!e.isSymbolicLink() && e.isDirectory() && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(e.name)) {
+          found.add(e.name);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return [...found].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+}
 
 function makePortalError(code, message) {
   const err = new Error(`${code}: ${message}`);
@@ -271,7 +343,7 @@ export function readPortalHostConfig({ env = process.env, slug = pluginSlug() } 
       throw makePortalError('CORRUPT_PORTAL_HOST_CONFIG', `Portal host config "${configPath}" cannot be a symbolic link or non-file.`);
     }
     try {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      const parsed = sanitizeParsedJson(JSON.parse(fs.readFileSync(configPath, 'utf8')));
       if (!isPlainObject(parsed)) throw new Error('Root must be an object');
       stored = parsed;
     } catch (err) {
@@ -463,7 +535,7 @@ export function ensureProjectPortalConfig(
       throw makePortalError('CORRUPT_PORTAL_CONFIG', `portal-config.json ("${configPath}") cannot be a symbolic link or non-file.`);
     }
     try {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      const parsed = sanitizeParsedJson(JSON.parse(fs.readFileSync(configPath, 'utf8')));
       if (isPlainObject(parsed)) existing = parsed;
     } catch (err) {
       throw makePortalError(
@@ -485,7 +557,7 @@ export function ensureProjectPortalConfig(
     const portSt = safeLstat(portJsonPath);
     if (portSt && !portSt.isSymbolicLink() && portSt.isFile()) {
       try {
-        const pObj = JSON.parse(fs.readFileSync(portJsonPath, 'utf8'));
+        const pObj = sanitizeParsedJson(JSON.parse(fs.readFileSync(portJsonPath, 'utf8')));
         if (typeof pObj?.topics?.[0]?.title === 'string' && !/^Primary Research Topic$/i.test(pObj.topics[0].title.trim())) {
           seedTitle = pObj.topics[0].title.trim();
         }
@@ -495,13 +567,20 @@ export function ensureProjectPortalConfig(
     }
   }
 
+  const existingValidSlug =
+    typeof existing?.projectSlug === 'string' && /^[a-z0-9][a-z0-9-]{1,39}$/.test(existing.projectSlug)
+      ? existing.projectSlug
+      : '';
+  const existingValidToken =
+    typeof existing?.token === 'string' && /^[a-z0-9]{8}$/.test(existing.token) ? existing.token : '';
+
   const projectSlug = slugName
     ? deriveProjectAsciiSlug(slugName, canonicalRoot, true)
-    : existing?.projectSlug && /^[a-z0-9][a-z0-9-]{1,39}$/.test(existing.projectSlug)
-      ? existing.projectSlug
+    : existingValidSlug
+      ? existingValidSlug
       : deriveProjectAsciiSlug(seedTitle || path.basename(canonicalRoot), canonicalRoot, false);
 
-  let token = typeof existing?.token === 'string' && /^[a-z0-9]{8}$/.test(existing.token) ? existing.token : '';
+  let token = existingValidToken;
   if (effectiveTokenMode === 'off') {
     if (rotateToken) token = generateCapabilityToken(8);
   } else if (rotateToken || !token) {
@@ -513,8 +592,13 @@ export function ensureProjectPortalConfig(
   }
 
   const projectUrlKey = effectiveTokenMode === 'off' ? projectSlug : `${projectSlug}--${token}`;
+  const isConsistentPreviousKey =
+    Boolean(existingValidSlug) &&
+    typeof existing?.projectUrlKey === 'string' &&
+    (existing.projectUrlKey === existingValidSlug ||
+      (Boolean(existingValidToken) && existing.projectUrlKey === `${existingValidSlug}--${existingValidToken}`));
   const previousUrlKey =
-    typeof existing?.projectUrlKey === 'string' && existing.projectUrlKey !== projectUrlKey
+    isConsistentPreviousKey && existing.projectUrlKey !== projectUrlKey
       ? existing.projectUrlKey
       : null;
 
@@ -538,17 +622,36 @@ export function ensureProjectPortalConfig(
 
   if (needsWrite) {
     atomicWriteJson(configPath, savedRecord);
+    writePortalGovernanceSealSafe(canonicalRoot, [configPath], env, slug);
   }
 
+  const effectiveTopicIds =
+    Array.isArray(topicIds) && topicIds.length > 0 ? topicIds : discoverWorkspaceTopicIdsQuick(canonicalRoot, slug);
   const hostCfg = readPortalHostConfig({ env, slug });
-  const urls = buildProjectPortalUrls(hostCfg.enabled ? hostCfg.baseUrl : '', projectUrlKey, topicIds);
+  const urls = buildProjectPortalUrls(hostCfg.enabled ? hostCfg.baseUrl : '', projectUrlKey, effectiveTopicIds);
 
-  // Revoke stale URL directory in clean-room webRoot on token rotation or slug change
+  // Revoke stale URL directory in clean-room webRoot ONLY when structurally & cryptographically owned by this workspace
   if (previousUrlKey && hostCfg.webRoot && /^[a-z0-9][a-z0-9-]{1,52}$/.test(previousUrlKey)) {
     const staleDir = path.join(hostCfg.webRoot, previousUrlKey);
     const staleSt = safeLstat(staleDir);
     if (staleSt && !staleSt.isSymbolicLink() && staleSt.isDirectory()) {
-      fs.rmSync(staleDir, { recursive: true, force: true });
+      let safeToDelete = false;
+      try {
+        const realWebRoot = fs.realpathSync(hostCfg.webRoot);
+        const realStaleDir = fs.realpathSync(staleDir);
+        if (realStaleDir !== realWebRoot && isRealPathInside(realWebRoot, realStaleDir)) {
+          const headSnippet = readHtmlHeadSnippetSafe(path.join(staleDir, 'index.html'));
+          const ownerWsId = extractPortalWorkspaceIdFromHtml(headSnippet);
+          if (ownerWsId && ownerWsId === computePortalWorkspaceId(canonicalRoot)) {
+            safeToDelete = true;
+          }
+        }
+      } catch {
+        safeToDelete = false;
+      }
+      if (safeToDelete) {
+        fs.rmSync(staleDir, { recursive: true, force: true });
+      }
     }
   }
 
@@ -873,11 +976,18 @@ function buildInlinePortalClientScript() {
     '    var headers = Array.isArray(table && table.headers) ? table.headers : [];',
     '    var rows = Array.isArray(table && table.rows) ? table.rows : [];',
     '    var escCsv = function(v) {',
-    '      var s = String(v === null || v === undefined ? "" : v).replace(/\\r?\\n+/g, " ").trim();',
-    '      if (s.indexOf(",") !== -1 || s.indexOf("\\"") !== -1) {',
-    '        return "\\"" + s.replace(/\\"/g, "\\"\\"") + "\\"";',
+    '      if (v === null || v === undefined) return "";',
+    '      if (typeof v === "number" || typeof v === "boolean") return String(v);',
+    '      var rawStr = String(v);',
+    '      var s = rawStr.replace(/\\r?\\n+/g, " ").trim();',
+    '      if (!s) return "";',
+    '      var isPureNum = /^[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[-+]?\\d+)?$/i.test(s);',
+    '      var hasFormulaPrefix = /^[=+\\-@]/.test(s) || /^[\\t\\r]/.test(rawStr);',
+    '      var safeStr = !isPureNum && hasFormulaPrefix ? "\'" + s : s;',
+    '      if (safeStr.indexOf(",") !== -1 || safeStr.indexOf("\\"") !== -1 || safeStr.indexOf("\'") !== -1 || safeStr !== s) {',
+    '        return "\\"" + safeStr.replace(/\\"/g, "\\"\\"") + "\\"";',
     '      }',
-    '      return s;',
+    '      return safeStr;',
     '    };',
     '    var out = [headers.map(escCsv).join(",")];',
     '    for (var r = 0; r < rows.length; r++) {',
@@ -1909,15 +2019,16 @@ function buildInlinePortalClientScript() {
     '    var minV = Math.min(0, Math.min.apply(null, vals));',
     '    var span = (maxV - minV) || 1;',
     '    var W = 460, H = Math.max(130, items.length * 30 + 28);',
-    '    var padL = 130, padR = 64, padT = 12;',
+    '    var padL = 152, padR = 64, padT = 12;',
     '    var barW = W - padL - padR;',
     '    var kids = [];',
     '    for (var i = 0; i < items.length; i++) {',
     '      var it = items[i];',
     '      var y = padT + i * 28;',
     '      var w = Math.max(3, ((it.value - minV) / span) * barW);',
-    '      kids.push(svgEl("text", { x: padL - 8, y: y + 14, "text-anchor": "end", fill: "var(--ink-secondary)", "font-size": 11.5 }, it.label.slice(0, 18)));',
-    '      kids.push(svgEl("rect", { x: padL, y: y + 3, width: w, height: 15, rx: 3, fill: i === items.length - 1 ? "var(--accent)" : "var(--border-strong)" }));',
+    '      var hi = typeof it.isHighlight === "boolean" ? it.isHighlight : i === items.length - 1;',
+    '      kids.push(svgEl("text", { x: padL - 8, y: y + 14, "text-anchor": "end", fill: "var(--ink-secondary)", "font-size": 11.5 }, String(it.label || "").slice(0, 24)));',
+    '      kids.push(svgEl("rect", { x: padL, y: y + 3, width: w, height: 15, rx: 3, fill: hi ? "var(--accent)" : "var(--border-strong)" }));',
     '      kids.push(svgEl("text", { x: padL + w + 6, y: y + 14, fill: "var(--ink)", "font-size": 11.5, "font-family": "var(--font-mono)" }, fmtNum(it.value)));',
     '    }',
     '    return el("div", { className: "panel" }, [',
@@ -2155,7 +2266,7 @@ function buildInlinePortalClientScript() {
   ].join('\n');
 }
 
-export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '' } = {}) {
+export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '', workspaceId = '' } = {}) {
   const safeDataset = isPlainObject(dataset) ? { ...dataset } : { topics: [] };
   if (mode === 'topic' && safeDataset.topics?.length === 1) {
     safeDataset.isolatedSingleTopic = true;
@@ -2170,6 +2281,7 @@ export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '' } =
       : `${safeDataset.project?.title || 'Eureka Research Project'} — Experiment Portal`;
 
   const safeTitle = escapeHtmlText(scrubPortalText(rawTitle, 180));
+  const cleanWsId = /^[a-f0-9]{16}$/i.test(String(workspaceId || '')) ? String(workspaceId).toLowerCase() : '';
   const serializedJson = safeSerializeJsonForHtmlScript(safeDataset);
 
   return [
@@ -2179,6 +2291,7 @@ export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '' } =
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta name="robots" content="noindex, nofollow, noarchive">',
+    ...(cleanWsId ? [`<meta name="eureka-workspace-id" content="${cleanWsId}">`] : []),
     `<title>${safeTitle}</title>`,
     '<style>',
     buildInlinePortalStyles(),
@@ -2203,62 +2316,68 @@ export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '' } =
 // 3. Dual-Track Build & Clean-Room Web Publish (`buildProjectPortal`)
 // ============================================================================
 
-function syncControlPortalInAcceptedTreeSafe(canonicalRoot, absFilePaths, env = process.env) {
+function writePortalGovernanceSealSafe(canonicalRoot, absFilePaths, env = process.env, slug = pluginSlug()) {
   try {
     const absRoot = path.resolve(canonicalRoot);
     const wsKey = process.platform === 'win32' ? absRoot.toLowerCase() : absRoot;
     const wsHash = crypto.createHash('sha256').update(wsKey, 'utf8').digest('hex').slice(0, 16);
-    const guardsRoot = path.join(resolveStateRootForEnv(env), 'guards');
-    const acceptedPath = path.join(guardsRoot, 'accepted-trees', `${wsHash}.json`);
-    const accSt = safeLstat(acceptedPath);
-    if (!accSt || accSt.isSymbolicLink() || !accSt.isFile()) return;
+    const sealsDir = path.join(resolveStateRootForEnv(env), 'guards', 'portal-seals');
+    fs.mkdirSync(sealsDir, { recursive: true });
+    const sealPath = path.join(sealsDir, `${wsHash}.json`);
 
-    const accepted = JSON.parse(fs.readFileSync(acceptedPath, 'utf8'));
-    if (!isPlainObject(accepted) || !isPlainObject(accepted.files)) return;
-    if (!isPlainObject(accepted.dirs)) accepted.dirs = {};
+    let filesMap = {};
+    let dirsMap = {};
+    const existingSt = safeLstat(sealPath);
+    if (existingSt && !existingSt.isSymbolicLink() && existingSt.isFile()) {
+      try {
+        const prev = sanitizeParsedJson(JSON.parse(fs.readFileSync(sealPath, 'utf8')));
+        if (isPlainObject(prev?.files)) filesMap = { ...prev.files };
+        if (isPlainObject(prev?.dirs)) dirsMap = { ...prev.dirs };
+      } catch {
+        filesMap = {};
+        dirsMap = {};
+      }
+    }
 
+    const ctrlConfigRel = `.${slug}/portal-config.json`;
+    const ctrlPortalPrefix = `.${slug}/portal/`;
+    const ctrlPortalDir = `.${slug}/portal`;
     let mutated = false;
+
     for (const absFile of absFilePaths) {
       const lst = safeLstat(absFile);
       if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
       const relPosix = path.relative(absRoot, absFile).replace(/\\/g, '/');
-      if (!relPosix || relPosix.startsWith('..')) continue;
+      if (!relPosix || relPosix.startsWith('..') || FORBIDDEN_OBJECT_KEYS.has(relPosix)) continue;
+      if (relPosix !== ctrlConfigRel && !relPosix.startsWith(ctrlPortalPrefix)) continue;
 
-      const buf = fs.readFileSync(absFile);
-      const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-      const blobDir = path.join(guardsRoot, 'blobs', sha256.slice(0, 2) || '00');
-      const blobPath = path.join(blobDir, `${sha256}.blob`);
-      if (!fs.existsSync(blobPath)) {
-        fs.mkdirSync(blobDir, { recursive: true });
-        fs.writeFileSync(blobPath, buf);
-      }
-
-      accepted.files[relPosix] = {
-        size: lst.size,
-        mode: lst.mode & 0o777,
-        mtimeMs: lst.mtimeMs,
-        sha256,
-        hasBlob: true,
-        ...(lst.size <= 256 * 1024 ? { inlineBase64: buf.toString('base64') } : {}),
-      };
+      const sha256 = crypto.createHash('sha256').update(fs.readFileSync(absFile)).digest('hex');
+      filesMap[relPosix] = sha256;
 
       const parts = relPosix.split('/');
       let curDir = '';
       for (let i = 0; i < parts.length - 1; i++) {
         curDir = curDir ? `${curDir}/${parts[i]}` : parts[i];
-        if (!Object.hasOwn(accepted.dirs, curDir)) {
-          const dSt = safeLstat(path.join(absRoot, ...curDir.split('/')));
-          accepted.dirs[curDir] = dSt ? dSt.mode & 0o777 : 0o755;
+        if (
+          !FORBIDDEN_OBJECT_KEYS.has(curDir) &&
+          (curDir === ctrlPortalDir || curDir.startsWith(ctrlPortalPrefix))
+        ) {
+          dirsMap[curDir] = true;
         }
       }
       mutated = true;
     }
 
     if (mutated) {
-      atomicWriteJson(acceptedPath, accepted);
+      atomicWriteJson(sealPath, {
+        schemaVersion: '2.6.0',
+        updatedAt: new Date().toISOString(),
+        files: filesMap,
+        dirs: dirsMap,
+      });
     }
   } catch {
-    /* non-fatal accepted-tree sync */
+    /* non-fatal portal seal sync */
   }
 }
 
@@ -2287,13 +2406,15 @@ export function buildProjectPortal({
     env,
   });
 
+  const workspaceId = computePortalWorkspaceId(canonicalRoot);
   const effectiveFocus = focusTopic || fullDataset.defaultTopicId || fullDataset.topicIds?.[0] || 'T1';
   const multiTopicPortalHtml = renderPortalHtml(fullDataset, {
     mode: 'portal',
     focusTopic: effectiveFocus,
+    workspaceId,
   });
 
-  // Render strictly isolated single-topic pages (`includeAllTopics: false`) for `/topics/<T>/explore.html`
+  // Render strictly isolated single-topic pages (`includeAllTopics: false`) for `/topics/<T>/explore.html` & per-topic `paper-kit/results/explore.html`
   const isolatedHtmlByTopic = new Map();
   for (const tId of fullDataset.topicIds || []) {
     const isolatedDataset = collectProjectPortalDataset({
@@ -2308,6 +2429,7 @@ export function buildProjectPortal({
       renderPortalHtml(isolatedDataset, {
         mode: 'topic',
         focusTopic: tId,
+        workspaceId,
       })
     );
   }
@@ -2324,10 +2446,11 @@ export function buildProjectPortal({
     controlIsolatedPaths[tId] = tOut;
   }
 
-  syncControlPortalInAcceptedTreeSafe(
+  writePortalGovernanceSealSafe(
     canonicalRoot,
     [portalCfg.configPath, controlPortalIndexPath, ...Object.values(controlIsolatedPaths)],
-    env
+    env,
+    slug
   );
 
   // Track 2 (Deliverables phase / retroactive `portal build` ONLY — never touches `work/deliverables/**` during live round recording!)
@@ -2338,10 +2461,22 @@ export function buildProjectPortal({
     const normAbs = path.resolve(targetAbs);
     if (writtenSet.has(normAbs)) return;
     assertNoSymlinkChain(canonicalRoot, normAbs, 'SYMLINK_FORBIDDEN_IN_PORTAL');
-    const explorerHtml = renderPortalHtml(fullDataset, {
-      mode: 'portal',
-      focusTopic: topicToFocus || effectiveFocus,
-    });
+    const focusId = topicToFocus || effectiveFocus;
+    let explorerHtml = isolatedHtmlByTopic.get(focusId);
+    if (!explorerHtml) {
+      const isolatedFallback = collectProjectPortalDataset({
+        cwd: canonicalRoot,
+        focusTopic: focusId,
+        includeAllTopics: false,
+        slug,
+        env,
+      });
+      explorerHtml = renderPortalHtml(isolatedFallback, {
+        mode: 'topic',
+        focusTopic: focusId,
+        workspaceId,
+      });
+    }
     atomicWriteTextNoSymlink(canonicalRoot, normAbs, explorerHtml);
     writtenSet.add(normAbs);
     deliverableExplorerPaths.push(normAbs);
@@ -2364,7 +2499,7 @@ export function buildProjectPortal({
       const serSt = safeLstat(seriesPath);
       if (serSt && !serSt.isSymbolicLink() && serSt.isFile()) {
         try {
-          const serObj = JSON.parse(fs.readFileSync(seriesPath, 'utf8'));
+          const serObj = sanitizeParsedJson(JSON.parse(fs.readFileSync(seriesPath, 'utf8')));
           if (typeof serObj?.topicId === 'string' && serObj.topicId.trim()) {
             sharedTopic = serObj.topicId.trim();
           }
@@ -2391,6 +2526,15 @@ export function buildProjectPortal({
   if (syncWeb !== false && hostCfg.enabled && hostCfg.webRoot) {
     const cleanWebRoot = ensureCleanRoomWebRootIndex(hostCfg.webRoot, slug);
     webProjectDir = path.join(cleanWebRoot, portalCfg.projectUrlKey);
+    const existingWebIndex = path.join(webProjectDir, 'index.html');
+    const existingSnippet = readHtmlHeadSnippetSafe(existingWebIndex);
+    const existingOwnerWsId = extractPortalWorkspaceIdFromHtml(existingSnippet);
+    if (existingOwnerWsId && existingOwnerWsId !== workspaceId) {
+      throw makePortalError(
+        'PORTAL_WEB_SLUG_COLLISION',
+        `Refusing to overwrite webRoot directory "${webProjectDir}" owned by a different workspace (${existingOwnerWsId} != ${workspaceId}).`
+      );
+    }
     atomicWriteTextNoSymlink(cleanWebRoot, path.join(webProjectDir, 'robots.txt'), ROBOTS_TXT_DISALLOW_ALL, 'SYMLINK_FORBIDDEN_IN_WEB_ROOT');
     atomicWriteTextNoSymlink(cleanWebRoot, path.join(webProjectDir, 'index.html'), multiTopicPortalHtml, 'SYMLINK_FORBIDDEN_IN_WEB_ROOT');
     for (const [tId, singleHtml] of isolatedHtmlByTopic.entries()) {
@@ -2452,19 +2596,53 @@ export function getPortalStatus({ cwd = process.cwd(), slug = pluginSlug(), env 
   const hostCfg = readPortalHostConfig({ env, slug });
   const projConfigPath = path.join(canonicalRoot, `.${slug}`, 'portal-config.json');
   const projJsonExists = Boolean(safeLstat(path.join(canonicalRoot, `.${slug}`, 'project.json'))?.isFile());
+  const cfgSt = safeLstat(projConfigPath);
+  if (cfgSt && (cfgSt.isSymbolicLink() || !cfgSt.isFile())) {
+    throw makePortalError('CORRUPT_PORTAL_CONFIG', `portal-config.json ("${projConfigPath}") cannot be a symbolic link or non-file.`);
+  }
 
   let projectCfg = null;
-  if (projJsonExists || safeLstat(projConfigPath)?.isFile()) {
-    const memTopicsDir = path.join(canonicalRoot, `.${slug}`, 'memory', 'topics');
-    const tIds = [];
-    const mSt = safeLstat(memTopicsDir);
-    if (mSt && !mSt.isSymbolicLink() && mSt.isDirectory()) {
-      for (const e of fs.readdirSync(memTopicsDir, { withFileTypes: true })) {
-        if (!e.isSymbolicLink() && e.isDirectory()) tIds.push(e.name);
+  if (projJsonExists || cfgSt?.isFile()) {
+    const tIds = discoverWorkspaceTopicIdsQuick(canonicalRoot, slug);
+    let storedCfg = null;
+    if (cfgSt?.isFile()) {
+      try {
+        const parsed = sanitizeParsedJson(JSON.parse(fs.readFileSync(projConfigPath, 'utf8')));
+        if (isPlainObject(parsed)) storedCfg = parsed;
+      } catch (err) {
+        throw makePortalError(
+          'CORRUPT_PORTAL_CONFIG',
+          `Invalid JSON in "${projConfigPath}": ${err instanceof Error ? err.message : String(err)}`
+        );
       }
     }
-    tIds.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
-    projectCfg = ensureProjectPortalConfig(canonicalRoot, { topicIds: tIds, slug, env });
+    const validSlug =
+      typeof storedCfg?.projectSlug === 'string' && /^[a-z0-9][a-z0-9-]{1,39}$/.test(storedCfg.projectSlug)
+        ? storedCfg.projectSlug
+        : deriveProjectAsciiSlug(path.basename(canonicalRoot), canonicalRoot, false);
+    const tokenMode = storedCfg?.tokenMode === 'off' ? 'off' : 'auto';
+    const validToken =
+      typeof storedCfg?.token === 'string' && /^[a-z0-9]{8}$/.test(storedCfg.token) ? storedCfg.token : '';
+    const expectedUrlKey = tokenMode === 'off' ? validSlug : validToken ? `${validSlug}--${validToken}` : null;
+    const projectUrlKey =
+      expectedUrlKey && (!storedCfg?.projectUrlKey || storedCfg.projectUrlKey === expectedUrlKey)
+        ? expectedUrlKey
+        : expectedUrlKey;
+    const urls = buildProjectPortalUrls(
+      hostCfg.enabled && projectUrlKey ? hostCfg.baseUrl : '',
+      projectUrlKey || '',
+      tIds
+    );
+    projectCfg = {
+      configured: Boolean(storedCfg && projectUrlKey),
+      configPath: projConfigPath,
+      projectSlug: validSlug,
+      tokenMode,
+      projectUrlKey,
+      portalUrl: urls.portalUrl,
+      topicUrls: urls.topicUrls,
+      isolatedTopicUrls: urls.isolatedTopicUrls,
+    };
   }
 
   const controlPortalPath = path.join(canonicalRoot, `.${slug}`, 'portal', 'index.html');
@@ -2474,24 +2652,14 @@ export function getPortalStatus({ cwd = process.cwd(), slug = pluginSlug(), env 
     ok: true,
     canonicalRoot,
     host: hostCfg,
-    project: projectCfg
-      ? {
-          configPath: projectCfg.configPath,
-          projectSlug: projectCfg.projectSlug,
-          tokenMode: projectCfg.tokenMode,
-          projectUrlKey: projectCfg.projectUrlKey,
-          portalUrl: projectCfg.urls.portalUrl,
-          topicUrls: projectCfg.urls.topicUrls,
-          isolatedTopicUrls: projectCfg.urls.isolatedTopicUrls,
-        }
-      : null,
+    project: projectCfg,
     files: {
       controlPortalExists: Boolean(safeLstat(controlPortalPath)?.isFile()),
       controlPortalPath,
       deliverablePortalExists: Boolean(safeLstat(deliverablePortalPath)?.isFile()),
       deliverablePortalPath,
       webPublishedExists:
-        Boolean(hostCfg.webRoot && projectCfg) &&
+        Boolean(hostCfg.webRoot && projectCfg?.projectUrlKey) &&
         Boolean(safeLstat(path.join(hostCfg.webRoot, projectCfg.projectUrlKey, 'index.html'))?.isFile()),
     },
   };
@@ -2514,13 +2682,14 @@ const CONTENT_TYPES_BY_EXT = Object.freeze({
 });
 
 function setHardenedPortalHeaders(res, contentType = 'text/plain; charset=utf-8') {
+  const isHtml = String(contentType || '').trim().toLowerCase().startsWith('text/html');
   res.setHeader('Content-Type', contentType);
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Content-Security-Policy', PORTAL_CSP_HEADER);
+  res.setHeader('Content-Security-Policy', isHtml ? PORTAL_HTML_CSP_HEADER : PORTAL_ASSET_CSP_HEADER);
 }
 
 function sendErrorResponse(req, res, statusCode, message) {

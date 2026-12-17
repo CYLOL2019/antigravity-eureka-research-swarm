@@ -104,6 +104,33 @@ export function readAcceptedWorkspaceState(cwd = process.cwd()) {
   }
 }
 
+export function readPortalGovernanceSeal(cwd = process.cwd()) {
+  const file = path.join(guardsDir(), 'portal-seals', `${workspaceGuardHash(path.resolve(cwd))}.json`);
+  try {
+    const lst = fs.lstatSync(file);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.files)) return null;
+    const files = {};
+    for (const [k, v] of Object.entries(parsed.files)) {
+      if (!FORBIDDEN_OBJECT_KEYS.has(k) && typeof v === 'string' && /^[a-f0-9]{64}$/i.test(v)) {
+        files[k] = v.toLowerCase();
+      }
+    }
+    const dirs = {};
+    if (isPlainObject(parsed.dirs)) {
+      for (const [k, v] of Object.entries(parsed.dirs)) {
+        if (!FORBIDDEN_OBJECT_KEYS.has(k) && v === true) {
+          dirs[k] = true;
+        }
+      }
+    }
+    return { files, dirs };
+  } catch {
+    return null;
+  }
+}
+
 export function deletePreTurnSnapshot(snapshotId) {
   const id = String(snapshotId || '').trim();
   if (!id || !/^[a-zA-Z0-9_-]{8,96}$/.test(id)) return false;
@@ -1334,6 +1361,7 @@ export function verifyAndRollbackPostTurn({
   }
   const decisionSeal = readDecisionGovernanceSeal(canonicalRoot, slug);
   const retroSeal = readRetroGovernanceSeal(canonicalRoot, slug);
+  const portalSeal = readPortalGovernanceSeal(canonicalRoot);
 
   const accepted = !onlyControlPlane ? readAcceptedWorkspaceState(resolvedCwd) : null;
   const snapEpoch = typeof snap.workspaceEpoch === 'number' ? snap.workspaceEpoch : 0;
@@ -1765,6 +1793,19 @@ export function verifyAndRollbackPostTurn({
       denyReason = null;
     }
 
+    if (
+      denyReason &&
+      changeType !== 'deleted' &&
+      !preGovernanceLocked &&
+      (relPosix === `.${slug}/portal-config.json` || relPosix.startsWith(`.${slug}/portal/`)) &&
+      portalSeal?.files &&
+      Object.hasOwn(portalSeal.files, relPosix) &&
+      newEntry?.sha256 &&
+      portalSeal.files[relPosix] === newEntry.sha256
+    ) {
+      denyReason = null;
+    }
+
     // Extra monotonic + TCB seal check if `project.json` was modified
     if (relPosix === `.${slug}/project.json`) {
       if (changeType === 'deleted') {
@@ -1889,6 +1930,18 @@ export function verifyAndRollbackPostTurn({
         continue;
       }
       if (forbidStaleWorkRollback && (dirRel === 'work' || dirRel.startsWith('work/'))) {
+        continue;
+      }
+      if (
+        !Boolean(
+          isPlainObject(effectivePreTurnProject?.pendingUserDecision) ||
+            isPlainObject(effectivePreTurnProject?.pendingRetroApproval) ||
+            (effectivePreTurnProject?.kickoffRequired === true && effectivePreTurnProject?.kickoffApproved !== true)
+        ) &&
+        (dirRel === `.${slug}/portal` || dirRel.startsWith(`.${slug}/portal/`)) &&
+        portalSeal?.dirs &&
+        Object.hasOwn(portalSeal.dirs, dirRel)
+      ) {
         continue;
       }
       if (

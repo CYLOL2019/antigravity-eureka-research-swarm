@@ -696,17 +696,99 @@ function inferColumnDirections(headers, defaultHigherIsBetter = true) {
   });
 }
 
-function sanitizeSvgContent(rawSvg) {
+const DANGEROUS_SVG_TAG_NAMES =
+  '(?:[a-z0-9_-]+:)?(?:script|foreignObject|iframe|object|embed|applet|meta|link|base|frame|frameset|form|input|button|textarea|select|audio|video|source|track|canvas|set|animate|animateMotion|animateTransform|animateColor|handler|listener|use|feImage)';
+const SVG_PAIRED_BACKREF_RE = new RegExp(`<(${DANGEROUS_SVG_TAG_NAMES})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>`, 'gi');
+const SVG_PAIRED_ANY_RE = new RegExp(`<(?:${DANGEROUS_SVG_TAG_NAMES})\\b[^>]*>[\\s\\S]*?<\\/(?:${DANGEROUS_SVG_TAG_NAMES})\\s*>`, 'gi');
+const SVG_SINGLE_TAG_RE = new RegExp(`<\\/?(?:${DANGEROUS_SVG_TAG_NAMES})(?=[\\s/>]|$)[^>]*>?`, 'gi');
+
+function decodeXmlEntitiesForUriCheck(rawVal) {
+  let s = String(rawVal ?? '');
+  const namedMap = {
+    colon: ':',
+    tab: '\t',
+    newline: '\n',
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+  };
+  for (let pass = 0; pass < 3; pass++) {
+    const prev = s;
+    s = s
+      .replace(/&#x([0-9a-f]{1,6});?/gi, (_, hex) => {
+        const cp = parseInt(hex, 16);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&#(\d{1,7});?/g, (_, dec) => {
+        const cp = parseInt(dec, 10);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&([a-z]+);?/gi, (m, name) => {
+        const k = String(name).toLowerCase();
+        return Object.hasOwn(namedMap, k) ? namedMap[k] : m;
+      });
+    if (s === prev) break;
+  }
+  return s.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+}
+
+function isDangerousSvgUri(rawVal) {
+  const norm = decodeXmlEntitiesForUriCheck(rawVal);
+  if (!norm) return false;
+  if (
+    norm.startsWith('javascript:') ||
+    norm.startsWith('vbscript:') ||
+    norm.startsWith('data:') ||
+    norm.startsWith('file:') ||
+    norm.startsWith('blob:') ||
+    norm.startsWith('http:') ||
+    norm.startsWith('https:') ||
+    norm.startsWith('//')
+  ) {
+    return true;
+  }
+  return /^[a-z][a-z0-9+.-]*:/.test(norm);
+}
+
+export function sanitizeSvgContent(rawSvg) {
   if (!rawSvg || typeof rawSvg !== 'string') return '';
   let clean = rawSvg
     .replace(/<\?xml[\s\S]*?\?>/gi, '')
     .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<script[^>]*\/?>/gi, '')
-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
-    .replace(/\son[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\s(?:xlink:)?href\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*'|javascript:[^\s>]+)/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, inner) =>
+      String(inner ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+    );
+
+  for (let pass = 0; pass < 16; pass++) {
+    const prev = clean;
+    clean = clean
+      .replace(SVG_PAIRED_BACKREF_RE, '')
+      .replace(SVG_PAIRED_ANY_RE, '')
+      .replace(SVG_SINGLE_TAG_RE, '')
+      .replace(/(?<=[\s"'/<])on[a-z0-9_:-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, ' ')
+      .replace(
+        /(?<=[\s"'/<])((?:[a-z0-9_-]+:)?(?:href|src|action|formaction|poster))\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+        (full, _attr, dVal, sVal, uVal) => {
+          const val = dVal ?? sVal ?? uVal ?? '';
+          return isDangerousSvgUri(val) ? ' ' : full;
+        }
+      )
+      .replace(/@import\b[^;{}]*;?/gi, '')
+      .replace(/expression\s*\([^)]*\)/gi, '')
+      .replace(/url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi, (full, dVal, sVal, uVal) => {
+        const val = dVal ?? sVal ?? uVal ?? '';
+        return isDangerousSvgUri(val) ? 'none' : full;
+      });
+    if (clean === prev) break;
+  }
+
+  clean = clean
     .replace(HOME_PATH_SCRUB_RE, '~')
     .replace(PREFIXED_SECRET_KV_RE, '$1$2$3[REDACTED]');
   clean = redactDiagnosticText(clean, MAX_INLINE_IMAGE_BYTES);
@@ -880,7 +962,7 @@ function harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter) {
               return {
                 title: scrubPortalText(h.title || h.label || '', 120),
                 detail: scrubPortalText(h.detail || h.text || h.summary || '', 400),
-                metric: scrubPortalText(h.metric || h.delta || h.value || '', 80),
+                metric: scrubPortalText(h.metric || h.delta || h.value || h.evidence || '', 120),
               };
             }
             return null;
@@ -893,28 +975,70 @@ function harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter) {
           .slice(0, 6)
           .map((ch, idx) => {
             if (!isPlainObject(ch)) return null;
-            const rawItems = Array.isArray(ch.items)
-              ? ch.items
-              : Array.isArray(ch.series)
-                ? ch.series
-                : Array.isArray(ch.data)
-                  ? ch.data
-                  : [];
-            const items = rawItems
-              .slice(0, 20)
-              .map((it) => {
-                if (!isPlainObject(it)) return null;
-                const numVal = Number(it.value ?? it.score ?? it.metric ?? it.y);
-                if (!Number.isFinite(numVal)) return null;
-                const stdVal = Number(it.std ?? it.sd);
-                return {
-                  label: scrubPortalText(it.label ?? it.name ?? it.x ?? '', 80),
-                  value: numVal,
-                  std: Number.isFinite(stdVal) && stdVal >= 0 ? stdVal : null,
-                  note: scrubPortalText(it.note || '', 120),
-                };
-              })
-              .filter(Boolean);
+            let items = [];
+            const hasGroupedSeriesSchema =
+              Array.isArray(ch.series) &&
+              ch.series.some((s) => isPlainObject(s) && Array.isArray(s.values));
+            if (hasGroupedSeriesSchema) {
+              const rawLabels = Array.isArray(ch.labels) ? ch.labels : [];
+              const validSeries = ch.series.filter((s) => isPlainObject(s) && Array.isArray(s.values)).slice(0, 6);
+              const maxLen = Math.min(
+                16,
+                Math.max(rawLabels.length, ...validSeries.map((s) => s.values.length))
+              );
+              for (let i = 0; i < maxLen && items.length < 24; i++) {
+                const baseLabel = scrubPortalText(rawLabels[i] ?? `#${i + 1}`, 48);
+                for (let sIdx = 0; sIdx < validSeries.length && items.length < 24; sIdx++) {
+                  const s = validSeries[sIdx];
+                  const numVal = Number(s.values[i]);
+                  if (!Number.isFinite(numVal)) continue;
+                  const sName = scrubPortalText(s.name || s.label || `S${sIdx + 1}`, 48);
+                  const stdArr = Array.isArray(s.stds) ? s.stds : Array.isArray(s.std) ? s.std : null;
+                  const stdVal = stdArr ? Number(stdArr[i]) : NaN;
+                  const isOurs =
+                    validSeries.length === 1 ||
+                    sIdx === validSeries.length - 1 ||
+                    /(?:ours|winner|proposed|champion|本文|本课题|胜出|我们)/i.test(sName);
+                  items.push({
+                    label: validSeries.length === 1 ? baseLabel : scrubPortalText(`${baseLabel} · ${sName}`, 80),
+                    value: numVal,
+                    std: Number.isFinite(stdVal) && stdVal >= 0 ? stdVal : null,
+                    note: sName,
+                    isHighlight: isOurs,
+                  });
+                }
+              }
+            } else {
+              const rawItems = Array.isArray(ch.items)
+                ? ch.items
+                : Array.isArray(ch.series)
+                  ? ch.series
+                  : Array.isArray(ch.data)
+                    ? ch.data
+                    : [];
+              items = rawItems
+                .slice(0, 24)
+                .map((it, itIdx, arr) => {
+                  if (!isPlainObject(it)) return null;
+                  const numVal = Number(it.value ?? it.score ?? it.metric ?? it.y);
+                  if (!Number.isFinite(numVal)) return null;
+                  const stdVal = Number(it.std ?? it.sd);
+                  const lbl = scrubPortalText(it.label ?? it.name ?? it.x ?? '', 80);
+                  const isOurs =
+                    typeof it.isHighlight === 'boolean'
+                      ? it.isHighlight
+                      : itIdx === arr.length - 1 ||
+                        /(?:ours|winner|proposed|champion|本文|本课题|胜出|我们)/i.test(lbl);
+                  return {
+                    label: lbl,
+                    value: numVal,
+                    std: Number.isFinite(stdVal) && stdVal >= 0 ? stdVal : null,
+                    note: scrubPortalText(it.note || '', 120),
+                    isHighlight: isOurs,
+                  };
+                })
+                .filter(Boolean);
+            }
             if (items.length === 0) return null;
             return {
               id: scrubPortalText(ch.id || `insight-chart-${idx + 1}`, 48),
@@ -1092,10 +1216,20 @@ function detectCleanRoomReproStatus(canonicalRoot, topicId, blackboardObj, allTo
   return { status: 'PENDING', labelZh: '待结题阶段执行', labelEn: 'Pending Final Phase', reportPath: '' };
 }
 
-function detectNoveltySeal(canonicalRoot, topicId, blackboardObj) {
+function detectNoveltySeal(canonicalRoot, topicId, blackboardObj, { isolatedMode = false } = {}) {
   const latest = String(blackboardObj?.noveltyStatus?.latest || '').toUpperCase();
-  const relFile = blackboardObj?.noveltyStatus?.file || `work/literature/novelty-${topicId}.md`;
-  const rawNov = readTextFileSafe(canonicalRoot, path.join(canonicalRoot, ...String(relFile).split('/')), 64 * 1024);
+  const defaultRelFile = `work/literature/novelty-${topicId}.md`;
+  const hasExplicitFile =
+    typeof blackboardObj?.noveltyStatus?.file === 'string' && blackboardObj.noveltyStatus.file.trim().length > 0;
+  const candidateRel = hasExplicitFile
+    ? blackboardObj.noveltyStatus.file.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+    : defaultRelFile;
+  const isAllowedLiteraturePath = isolatedMode
+    ? candidateRel === defaultRelFile
+    : /^work\/literature\/[A-Za-z0-9._-]+\.md$/.test(candidateRel) && !candidateRel.includes('..');
+  const rawNov = isAllowedLiteraturePath
+    ? readTextFileSafe(canonicalRoot, path.join(canonicalRoot, ...candidateRel.split('/')), 64 * 1024)
+    : null;
   if (latest === 'CLEAR') {
     return {
       status: 'VERIFIED',
@@ -1180,6 +1314,7 @@ function extractSingleTopicDataset({
   projectObj,
   dataManifestObj,
   ledgerEntries,
+  isolatedMode = false,
 }) {
   const topicMemDir = path.join(canonicalRoot, `.${slug}`, 'memory', 'topics', topicId);
   const bb = readJsonFileSafe(canonicalRoot, path.join(topicMemDir, 'blackboard.json')) || {};
@@ -1631,7 +1766,7 @@ function extractSingleTopicDataset({
           detail: translateJargon('epistemic', 'Q2').zh,
         };
 
-  const noveltySeal = detectNoveltySeal(canonicalRoot, topicId, bb);
+  const noveltySeal = detectNoveltySeal(canonicalRoot, topicId, bb, { isolatedMode });
   const reproSeal = detectCleanRoomReproStatus(canonicalRoot, topicId, bb, allDiscoveredTopicIds);
 
   // Challenges & Q1..Q4 Audits
@@ -1840,6 +1975,7 @@ export function collectProjectPortalDataset({
       ledgerEntries: isolatedMode
         ? rawLedger.filter((e) => !e.topic || String(e.topic) === tId)
         : rawLedger,
+      isolatedMode,
     })
   );
 

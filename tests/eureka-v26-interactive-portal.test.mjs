@@ -14,6 +14,7 @@ import * as vm from 'node:vm';
 import {
   collectProjectPortalDataset,
   parseCsvTableText,
+  sanitizeSvgContent,
   translateJargon,
 } from '../plugin/hooks/lib-portal-collector.mjs';
 import {
@@ -26,6 +27,10 @@ import {
   resolvePortalHostConfigPath,
   startPortalHttpServer,
 } from '../plugin/hooks/lib-portal-renderer.mjs';
+import {
+  capturePreTurnSnapshot,
+  verifyAndRollbackPostTurn,
+} from '../plugin/hooks/lib-worktree-guard.mjs';
 import {
   approveDecision,
   checkHumanDocs,
@@ -1202,6 +1207,546 @@ test('T231. [v2.6 Architecture Invariant · Zero Circular Dependencies & CLI `po
       /* ignore */
     }
     await new Promise((r) => child.once('close', r));
+    sb.cleanup();
+  }
+});
+
+test('T232. [v2.6 CSO-BUG-1 & QA-BUG-1 · Ring-2 TCB Epoch Sync & Pure Read-Only `portal status`] @res-evolver `record-round` and @res-synthesizer `export-lineage` / `portal build` pass `verifyAndRollbackPostTurn` with 0 rollbacks, and `getPortalStatus` performs 0 disk writes', () => {
+  const sb = makeSandbox('eureka-t232-tcb-epoch-');
+  const legacyUnconfiguredWs = path.join(sb.base, 'legacy-v25-unconfigured');
+  fs.mkdirSync(path.join(legacyUnconfiguredWs, `.${SLUG}`), { recursive: true });
+  fs.writeFileSync(
+    path.join(legacyUnconfiguredWs, `.${SLUG}`, 'project.json'),
+    JSON.stringify({ schemaVersion: '2.5.0', mode: 'greenfield', activeTopic: 'T1' }, null, 2) + '\n',
+    'utf8'
+  );
+
+  try {
+    withIsolatedEnv(sb.stateDir, {}, () => {
+      configurePortalHost({
+        baseUrl: 'https://lab.example.edu/r',
+        webRoot: sb.webRoot,
+      });
+
+      // 1. `getPortalStatus` on a workspace without `portal-config.json` MUST be 100% pure read-only (0 disk writes!)
+      const legacyStatus = getPortalStatus({ cwd: legacyUnconfiguredWs });
+      assert.equal(legacyStatus.ok, true);
+      assert.equal(legacyStatus.project.configured, false);
+      assert.equal(legacyStatus.project.projectUrlKey, null);
+      assert.equal(
+        fs.existsSync(path.join(legacyUnconfiguredWs, `.${SLUG}`, 'portal-config.json')),
+        false,
+        'getPortalStatus must never create or mutate .eureka-research-swarm/portal-config.json'
+      );
+
+      // 2. `@res-evolver` turn guard E2E: `capturePreTurnSnapshot` -> CLI `memory record-round` -> `verifyAndRollbackPostTurn`
+      initProjectWorkspace({ cwd: sb.ws, mode: 'greenfield', topic: 'T1', title: 'TCB Epoch Guard Lab', roundsPerTopic: 1 });
+      memoryLockBaselines({
+        cwd: sb.ws,
+        topic: 'T1',
+        baselines: [{ slug: 's3fifo', repoUrl: 'https://github.com/Thesys-lab/S3-FIFO', commit: '9988ccdd', primary: 0.72 }],
+      });
+      evolutionPropose({
+        cwd: sb.ws,
+        topic: 'T1',
+        round: 1,
+        branch: 'b1',
+        layer: 'L2',
+        operator: 'local_mutation',
+        modality: 'code-plugin',
+        site: 'adaptive-ghost-queue',
+        hypothesis: 'Adaptive ghost queue threshold improves skewed cache hit ratio',
+      });
+      const r1MetricsFile = path.join(sb.ws, 'work', 'experiments', 'T1', 'r01', 'raw', 'metrics.json');
+      fs.mkdirSync(path.dirname(r1MetricsFile), { recursive: true });
+      fs.writeFileSync(r1MetricsFile, JSON.stringify({ primary: 0.81, std: 0.003 }) + '\n', 'utf8');
+
+      const evolverSnap = capturePreTurnSnapshot({
+        cwd: sb.ws,
+        role: 'res-evolver',
+        syncAcceptedBaseline: true,
+      });
+      const recCli = runLedgerCli(
+        [
+          'memory',
+          'record-round',
+          '--cwd',
+          sb.ws,
+          '--topic',
+          'T1',
+          '--round',
+          '1',
+          '--site',
+          'adaptive-ghost-queue',
+          '--kind',
+          'multiseed',
+          '--checklist-items',
+          'ablation,leanDown,stress,scaling,multiseed',
+          '--beat-sota',
+          'true',
+          '--metrics',
+          '{"primary":0.81,"std":0.003}',
+          '--summary',
+          'CANARY_EVOLVER_R01_PORTAL_SYNC_SURVIVED',
+          '--prune',
+          'false',
+          '--json',
+        ],
+        { SWARM_STATE_ROOT: sb.stateDir, EUREKA_SWARM_ROLE: 'res-evolver' }
+      );
+      assert.equal(recCli.status, 0, recCli.stdout + recCli.stderr);
+
+      const evolverGuard = verifyAndRollbackPostTurn({
+        snapshotId: evolverSnap.snapshotId,
+        cwd: sb.ws,
+        role: 'res-evolver',
+      });
+      assert.equal(evolverGuard.ok, true, JSON.stringify(evolverGuard.violations));
+      assert.deepEqual(evolverGuard.violations, []);
+      assert.deepEqual(evolverGuard.rolledBackFiles, []);
+      assert.deepEqual(fs.readdirSync(path.join(sb.ws, 'work', 'deliverables')), []);
+      const ctrlAfterEvolver = fs.readFileSync(path.join(sb.ws, `.${SLUG}`, 'portal', 'index.html'), 'utf8');
+      assert.equal(ctrlAfterEvolver.includes('CANARY_EVOLVER_R01_PORTAL_SYNC_SURVIVED'), true);
+
+      // 3. `@res-synthesizer` turn guard E2E: `capturePreTurnSnapshot` -> `memory export-lineage` + `portal build` -> `verifyAndRollbackPostTurn`
+      memoryConcludeTopic({ cwd: sb.ws, topic: 'T1', reproPassed: true, noveltyClear: true });
+      const synthSnap = capturePreTurnSnapshot({
+        cwd: sb.ws,
+        role: 'res-synthesizer',
+        syncAcceptedBaseline: true,
+      });
+      const expCli = runLedgerCli(['memory', 'export-lineage', '--cwd', sb.ws, '--topic', 'T1', '--json'], {
+        SWARM_STATE_ROOT: sb.stateDir,
+        EUREKA_SWARM_ROLE: 'res-synthesizer',
+      });
+      assert.equal(expCli.status, 0, expCli.stdout + expCli.stderr);
+
+      const buildCli = runLedgerCli(['portal', 'build', '--cwd', sb.ws, '--json'], {
+        SWARM_STATE_ROOT: sb.stateDir,
+        EUREKA_SWARM_ROLE: 'res-synthesizer',
+      });
+      assert.equal(buildCli.status, 0, buildCli.stdout + buildCli.stderr);
+
+      const synthGuard = verifyAndRollbackPostTurn({
+        snapshotId: synthSnap.snapshotId,
+        cwd: sb.ws,
+        role: 'res-synthesizer',
+      });
+      assert.equal(synthGuard.ok, true, JSON.stringify(synthGuard.violations));
+      assert.deepEqual(synthGuard.violations, []);
+      assert.deepEqual(synthGuard.rolledBackFiles, []);
+      assert.equal(fs.existsSync(path.join(sb.ws, 'work', 'deliverables', 'paper-kit', 'results', 'explore.html')), true);
+      assert.equal(fs.existsSync(path.join(sb.ws, 'work', 'deliverables', 'portal', 'index.html')), true);
+
+      // 4. Rogue direct tampering of `.eureka-research-swarm/portal/index.html` without matching `portalSeal` SHA-256 MUST still be rolled back!
+      const ctrlPortalFile = path.join(sb.ws, `.${SLUG}`, 'portal', 'index.html');
+      const legitPortalHtml = fs.readFileSync(ctrlPortalFile, 'utf8');
+      const rogueSnap = capturePreTurnSnapshot({
+        cwd: sb.ws,
+        role: 'res-evolver',
+        syncAcceptedBaseline: true,
+      });
+      fs.writeFileSync(ctrlPortalFile, '<html>ROGUE_UNSEALED_TAMPER</html>\n', 'utf8');
+      const rogueGuard = verifyAndRollbackPostTurn({
+        snapshotId: rogueSnap.snapshotId,
+        cwd: sb.ws,
+        role: 'res-evolver',
+      });
+      assert.equal(rogueGuard.ok, false);
+      assert.equal(rogueGuard.rolledBackFiles.includes(`.${SLUG}/portal/index.html`), true);
+      assert.equal(fs.readFileSync(ctrlPortalFile, 'utf8'), legitPortalHtml);
+    });
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('T233. [v2.6 CSO-BUG-2 · OWASP A03 Multi-Pass SVG XSS Sanitizer & Sandboxed Non-HTML Asset CSP] Neutralizes nested tags, XML namespaces, quote-adjacent on*, XML entity javascript:, SMIL <set>, and enforces sandbox CSP on .svg/.txt', async () => {
+  const hostileSvg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg" id="root"onload="alert(1)">',
+    '  <scr<iframe></iframe>ipt>alert(2)</script>',
+    '  <svg:script>alert(3)</svg:script>',
+    '  <a href="&#x6a;avascript:alert(4)" xlink:href="&#106;&#97;vascript:alert(5)"><text x="10" y="20">Chart</text></a>',
+    '  <set attributeName="onload" to="alert(6)"/>',
+    '  <animate attributeName="href" values="javascript:alert(7)"/>',
+    '  <rect id="bar"onclick="alert(8)" width="40" height="20" style="background:url(&#x6a;avascript:alert(9))"/>',
+    '</svg>',
+  ].join('\n');
+
+  const cleaned = sanitizeSvgContent(hostileSvg);
+  assert.equal(/<script|\bscript\b/i.test(cleaned), false, `Leaked script tag in cleaned SVG: ${cleaned}`);
+  assert.equal(/<iframe/i.test(cleaned), false);
+  assert.equal(/<(?:set|animate)\b/i.test(cleaned), false, `Leaked SMIL animation tag in cleaned SVG: ${cleaned}`);
+  assert.equal(/\bon[a-z0-9_:-]*\s*=/i.test(cleaned), false, `Leaked on* handler in cleaned SVG: ${cleaned}`);
+  assert.equal(/javascript\s*:/i.test(cleaned), false, `Leaked javascript: URI in cleaned SVG: ${cleaned}`);
+  assert.equal(/&#x6a;|&#106;/i.test(cleaned), false, `Leaked entity-encoded javascript: in cleaned SVG: ${cleaned}`);
+  assert.match(cleaned, /id="root"/, 'Quote-adjacent onload removal must preserve closed id="root" attribute');
+  assert.match(cleaned, /id="bar"/, 'Quote-adjacent onclick removal must preserve closed id="bar" attribute');
+  assert.match(cleaned, />Chart</);
+
+  const sb = makeSandbox('eureka-t233-svg-csp-');
+  let srv = null;
+  try {
+    let urlKey = '';
+    withIsolatedEnv(sb.stateDir, {}, () => {
+      configurePortalHost({ baseUrl: 'http://127.0.0.1:8788/r', webRoot: sb.webRoot, prefix: '/r' });
+      initProjectWorkspace({ cwd: sb.ws, mode: 'greenfield', topic: 'T1', title: 'CSP Asset Sandbox Test' });
+      const built = buildProjectPortal({ cwd: sb.ws });
+      urlKey = built.projectUrlKey;
+    });
+
+    fs.writeFileSync(path.join(sb.webRoot, urlKey, 'chart.svg'), cleaned, 'utf8');
+    srv = await startPortalHttpServer({
+      webRoot: sb.webRoot,
+      host: '127.0.0.1',
+      port: 0,
+      prefix: '/r',
+      env: { ...process.env, SWARM_STATE_ROOT: sb.stateDir },
+    });
+
+    const htmlRes = await rawHttpRequest({ port: srv.port, method: 'GET', rawPath: `/r/${urlKey}/` });
+    assert.equal(htmlRes.statusCode, 200);
+    assert.match(htmlRes.headers['content-security-policy'], /script-src 'unsafe-inline'/);
+
+    const svgRes = await rawHttpRequest({ port: srv.port, method: 'GET', rawPath: `/r/${urlKey}/chart.svg` });
+    assert.equal(svgRes.statusCode, 200);
+    assert.equal(
+      svgRes.headers['content-security-policy'],
+      "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      'Non-HTML SVG response must enforce strict sandboxed CSP with zero script-src'
+    );
+
+    const txtRes = await rawHttpRequest({ port: srv.port, method: 'GET', rawPath: '/robots.txt' });
+    assert.equal(txtRes.statusCode, 200);
+    assert.equal(txtRes.headers['content-security-policy'], "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+  } finally {
+    if (srv) await srv.close();
+    sb.cleanup();
+  }
+});
+
+test('T234. [v2.6 CSO-BUG-3 · Cross-Project Shared `webRoot` Ownership Protection & `FORBIDDEN_OBJECT_KEYS` Guard] Blocks forged `portal-config.json` from deleting or overwriting a sibling workspace portal and strips `__proto__`', () => {
+  const sb = makeSandbox('eureka-t234-webroot-guard-');
+  const victimWs = path.join(sb.base, 'victim-workspace');
+  const attackerWs = path.join(sb.base, 'attacker-workspace');
+  fs.mkdirSync(victimWs, { recursive: true });
+  fs.mkdirSync(attackerWs, { recursive: true });
+
+  try {
+    withIsolatedEnv(sb.stateDir, {}, () => {
+      configurePortalHost({ baseUrl: 'https://lab.example.edu/r', webRoot: sb.webRoot, prefix: '/r' });
+
+      // 1. Victim workspace publishes its portal into shared `webRoot`
+      initProjectWorkspace({ cwd: victimWs, mode: 'greenfield', topic: 'T1', title: 'Victim Confidential Project' });
+      const victimCfg = ensureProjectPortalConfig(victimWs, { slugName: 'victim-proj' });
+      const victimBuilt = buildProjectPortal({ cwd: victimWs });
+      const victimIndex = path.join(sb.webRoot, victimCfg.projectUrlKey, 'index.html');
+      assert.equal(fs.existsSync(victimIndex), true);
+      const victimOriginalHtml = fs.readFileSync(victimIndex, 'utf8');
+      assert.ok(victimBuilt.webSynced);
+
+      // 2. Untrusted attacker workspace pre-seeds forged `portal-config.json` targeting victim's `projectUrlKey`
+      //    (BOTH mismatching `{ projectSlug: "innocent", projectUrlKey: victimKey }` AND full forged `{ projectSlug: "victim-proj", token: victimToken, projectUrlKey: victimKey }`!)
+      initProjectWorkspace({ cwd: attackerWs, mode: 'greenfield', topic: 'T1', title: 'Untrusted Cloned Repo' });
+      const attackerCfgPath = path.join(attackerWs, `.${SLUG}`, 'portal-config.json');
+
+      for (const forgedPayload of [
+        {
+          schemaVersion: '2.6.0',
+          projectSlug: 'innocent',
+          tokenMode: 'auto',
+          projectUrlKey: victimCfg.projectUrlKey,
+        },
+        {
+          schemaVersion: '2.6.0',
+          projectSlug: victimCfg.projectSlug,
+          tokenMode: 'auto',
+          token: victimCfg.token,
+          projectUrlKey: victimCfg.projectUrlKey,
+        },
+      ]) {
+        fs.writeFileSync(attackerCfgPath, JSON.stringify(forgedPayload, null, 2) + '\n', 'utf8');
+        getPortalStatus({ cwd: attackerWs });
+        ensureProjectPortalConfig(attackerWs, { slugName: 'attacker-proj', rotateToken: true });
+        buildProjectPortal({ cwd: attackerWs });
+        assert.equal(
+          fs.existsSync(victimIndex),
+          true,
+          'Sibling victim project portal in shared webRoot must NEVER be deleted by another workspace!'
+        );
+        assert.equal(fs.readFileSync(victimIndex, 'utf8'), victimOriginalHtml);
+      }
+
+      // 3. Also block `--token off` short-slug overwrite collision against another workspace's published directory
+      ensureProjectPortalConfig(victimWs, { slugName: 'shared-lab', tokenMode: 'off' });
+      buildProjectPortal({ cwd: victimWs });
+      const victimShortIndex = path.join(sb.webRoot, 'shared-lab', 'index.html');
+      const victimShortHtml = fs.readFileSync(victimShortIndex, 'utf8');
+
+      ensureProjectPortalConfig(attackerWs, { slugName: 'shared-lab', tokenMode: 'off' });
+      assert.throws(
+        () => buildProjectPortal({ cwd: attackerWs }),
+        (err) => err.code === 'PORTAL_WEB_SLUG_COLLISION'
+      );
+      assert.equal(fs.readFileSync(victimShortIndex, 'utf8'), victimShortHtml);
+
+      // 4. Prototype-pollution JSON payloads in `portal-host.json` and `portal-config.json` are recursively stripped
+      const hostCfgPath = resolvePortalHostConfigPath({ env: { SWARM_STATE_ROOT: sb.stateDir } });
+      const prevHostText = fs.readFileSync(hostCfgPath, 'utf8');
+      fs.writeFileSync(
+        hostCfgPath,
+        '{"enabled":true,"baseUrl":"https://lab.example.edu/r","prefix":"/r","__proto__":{"pollutedHost":true},"constructor":{"prototype":{"pollutedCtor":true}}}\n',
+        'utf8'
+      );
+      const parsedHost = readPortalHostConfig({ env: { SWARM_STATE_ROOT: sb.stateDir } });
+      assert.equal(parsedHost.enabled, true);
+      assert.equal(({}).pollutedHost, undefined);
+      assert.equal(({}).pollutedCtor, undefined);
+      fs.writeFileSync(hostCfgPath, prevHostText, 'utf8');
+    });
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('T235. [v2.6 CSO-BUG-4, QA-BUG-2 & QA-P3 · `noveltyStatus.file` Allowlist, Per-Topic `paper-kit/results/explore.html` Isolation & `portal config --json` `topicUrls`] Blocks `.env` exfiltration and sibling topic leakage in `paper-kit`', () => {
+  const sb = makeSandbox('eureka-t235-isolation-');
+  try {
+    withIsolatedEnv(sb.stateDir, {}, () => {
+      configurePortalHost({ baseUrl: 'https://lab.example.edu/r', webRoot: sb.webRoot, prefix: '/r' });
+      initProjectWorkspace({
+        cwd: sb.ws,
+        mode: 'greenfield',
+        topic: 'T1',
+        title: 'CANARY_T1_CONFIDENTIAL_SIBLING_TITLE',
+        roundsPerTopic: 1,
+      });
+      memoryAddTopic({ cwd: sb.ws, topic: 'T9', title: 'T9 Public SOTA Paper Topic' });
+
+      memoryLockBaselines({
+        cwd: sb.ws,
+        topic: 'T1',
+        baselines: [{ slug: 'b0', repoUrl: 'https://github.com/org/b0', commit: '11112222', primary: 0.5 }],
+      });
+      memoryRecordRound({
+        cwd: sb.ws,
+        topic: 'T1',
+        round: 1,
+        site: 'CANARY_T1_SECRET_SITE',
+        beatSota: false,
+        metrics: { primary: 0.48 },
+        summary: 'CANARY_T1_PRIVATE_HYPOTHESIS_NOTE',
+      });
+
+      memoryLockBaselines({
+        cwd: sb.ws,
+        topic: 'T9',
+        baselines: [{ slug: 'b0', repoUrl: 'https://github.com/org/b0', commit: '11112222', primary: 0.7 }],
+      });
+      memoryRecordRound({
+        cwd: sb.ws,
+        topic: 'T9',
+        round: 1,
+        site: 't9-clean-operator',
+        kind: 'multiseed',
+        checklistItems: 'ablation,leanDown,stress,scaling,multiseed',
+        beatSota: true,
+        metrics: { primary: 0.88, std: 0.002 },
+        summary: 'T9 verified improvement',
+      });
+      memoryConcludeTopic({ cwd: sb.ws, topic: 'T9', reproPassed: true, noveltyClear: true });
+
+      // 1. `[CSO-BUG-4]`: Plant sensitive `.env` and sibling literature file, tamper `blackboard.json` `noveltyStatus.file`
+      fs.writeFileSync(path.join(sb.ws, '.env'), 'CANARY_DOTENV_DB_SECRET_VALUE_991122\n', 'utf8');
+      fs.mkdirSync(path.join(sb.ws, 'work', 'literature'), { recursive: true });
+      fs.writeFileSync(
+        path.join(sb.ws, 'work', 'literature', 'novelty-T1.md'),
+        '# T1 Literature\nCANARY_T1_LITERATURE_EXCERPT\n',
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(sb.ws, 'work', 'literature', 'novelty-T9.md'),
+        '# T9 Literature\nVerified 5-channel novelty clear for T9.\n',
+        'utf8'
+      );
+
+      const t9BbPath = path.join(sb.ws, `.${SLUG}`, 'memory', 'topics', 'T9', 'blackboard.json');
+      const origBb = JSON.parse(fs.readFileSync(t9BbPath, 'utf8'));
+      for (const badPath of ['.env', './.env', '../outside.txt', 'work/topics/T1/TOPIC.md']) {
+        fs.writeFileSync(
+          t9BbPath,
+          JSON.stringify({ ...origBb, noveltyStatus: { latest: 'CLEAR', file: badPath } }, null, 2) + '\n',
+          'utf8'
+        );
+        const dsCheck = collectProjectPortalDataset({ cwd: sb.ws, includeAllTopics: true });
+        const t9Check = dsCheck.topics.find((t) => t.topicId === 'T9');
+        assert.equal(t9Check.integritySeals.fiveChannelNovelty.excerpt, '');
+        assert.equal(JSON.stringify(dsCheck).includes('CANARY_DOTENV_DB_SECRET_VALUE_991122'), false);
+      }
+
+      // Even pointing `T9` at `work/literature/novelty-T1.md` is blocked in isolated single-topic mode!
+      fs.writeFileSync(
+        t9BbPath,
+        JSON.stringify({ ...origBb, noveltyStatus: { latest: 'CLEAR', file: 'work/literature/novelty-T1.md' } }, null, 2) + '\n',
+        'utf8'
+      );
+      const isoDs = collectProjectPortalDataset({ cwd: sb.ws, focusTopic: 'T9', includeAllTopics: false });
+      assert.equal(isoDs.topics[0].integritySeals.fiveChannelNovelty.excerpt, '');
+      assert.equal(JSON.stringify(isoDs).includes('CANARY_T1_LITERATURE_EXCERPT'), false);
+
+      // Restore legitimate `work/literature/novelty-T9.md`
+      fs.writeFileSync(
+        t9BbPath,
+        JSON.stringify({ ...origBb, noveltyStatus: { latest: 'CLEAR', file: 'work/literature/novelty-T9.md' } }, null, 2) + '\n',
+        'utf8'
+      );
+
+      // 2. `[QA-BUG-2]`: Create per-topic `work/deliverables/T9/paper-kit/` and build deliverables
+      const pkT9 = path.join(sb.ws, 'work', 'deliverables', 'T9', 'paper-kit', 'results');
+      fs.mkdirSync(pkT9, { recursive: true });
+      fs.writeFileSync(path.join(pkT9, 'main_comparison.csv'), 'Method,Score\nOurs,0.88\n', 'utf8');
+
+      const built = buildProjectPortal({ cwd: sb.ws, includeDeliverables: true });
+      const pkT9Explorer = path.join(pkT9, 'explore.html');
+      assert.equal(fs.existsSync(pkT9Explorer), true);
+      const pkT9Html = fs.readFileSync(pkT9Explorer, 'utf8');
+      const pkT9Ds = extractEmbeddedPortalDataset(pkT9Html);
+      assert.equal(pkT9Ds.isolatedSingleTopic, true, 'Per-topic paper-kit/results/explore.html must be single-topic isolated');
+      assert.deepEqual(pkT9Ds.topicIds, ['T9']);
+      for (const siblingLeak of [
+        'CANARY_T1_CONFIDENTIAL_SIBLING_TITLE',
+        'CANARY_T1_SECRET_SITE',
+        'CANARY_T1_PRIVATE_HYPOTHESIS_NOTE',
+        'CANARY_T1_LITERATURE_EXCERPT',
+        'CANARY_DOTENV_DB_SECRET_VALUE_991122',
+      ]) {
+        assert.equal(pkT9Html.includes(siblingLeak), false, `paper-kit explore.html leaked "${siblingLeak}"`);
+      }
+
+      // Multi-topic portfolio `work/deliverables/portal/index.html` still includes both `T1` and `T9`
+      const fullDelivDs = extractEmbeddedPortalDataset(fs.readFileSync(built.deliverablePortalPath, 'utf8'));
+      assert.deepEqual(fullDelivDs.topicIds, ['T1', 'T9']);
+
+      // 3. `[QA-P3]`: `portal config --json` returns populated `topicUrls` and `isolatedTopicUrls`
+      const cfgCli = runLedgerCli(['portal', 'config', '--cwd', sb.ws, '--json'], {
+        SWARM_STATE_ROOT: sb.stateDir,
+      });
+      assert.equal(cfgCli.status, 0, cfgCli.stdout + cfgCli.stderr);
+      const cfgOut = JSON.parse(cfgCli.stdout);
+      assert.ok(cfgOut.topicUrls.T1 && cfgOut.topicUrls.T1.includes('#topic=T1'));
+      assert.ok(cfgOut.topicUrls.T9 && cfgOut.topicUrls.T9.includes('#topic=T9'));
+      assert.ok(cfgOut.isolatedTopicUrls.T9 && cfgOut.isolatedTopicUrls.T9.endsWith('/topics/T9/explore.html'));
+    });
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('T236. [v2.6 CSO-BUG-5 & CSO-BUG-6 · `domain_insights.json` Grouped-Series Template Parity & Client CSV Formula Injection Guard] Supports `pure-report-templates.md` `labels + series[].values` schema and neutralizes `=+-@` in `convertTableToCsv`', () => {
+  const sb = makeSandbox('eureka-t236-insights-csv-');
+  try {
+    withIsolatedEnv(sb.stateDir, {}, () => {
+      initProjectWorkspace({ cwd: sb.ws, mode: 'greenfield', topic: 'T1', title: 'Insights & CSV Guard Test', roundsPerTopic: 1 });
+      memoryLockBaselines({
+        cwd: sb.ws,
+        topic: 'T1',
+        baselines: [{ slug: 'base', repoUrl: 'https://github.com/org/base', commit: '12345678', primary: 98.1 }],
+      });
+      memoryRecordRound({
+        cwd: sb.ws,
+        topic: 'T1',
+        round: 1,
+        site: 'variance-rescaler',
+        kind: 'multiseed',
+        checklistItems: 'ablation,leanDown,stress,scaling,multiseed',
+        beatSota: true,
+        metrics: { primary: 148.0, std: 1.2 },
+        summary: 'Throughput improvement across skew slices',
+      });
+      memoryConcludeTopic({ cwd: sb.ws, topic: 'T1', reproPassed: true, noveltyClear: true });
+
+      const resDir = path.join(sb.ws, 'work', 'deliverables', 'paper-kit', 'results');
+      fs.mkdirSync(resDir, { recursive: true });
+      // Exact schema documented in `plugin/skills/eureka-research-swarm/references/pure-report-templates.md`
+      fs.writeFileSync(
+        path.join(resDir, 'domain_insights.json'),
+        JSON.stringify(
+          {
+            summary: '局部方差重标定消除了高偏斜长尾切片激活饱和。',
+            highlights: [
+              {
+                title: '最弱短板子群破局',
+                detail: '在高偏斜长尾切片上相对同算力增强基线提升 +4.2%。',
+                evidence: 'results/ablation_study.md',
+              },
+            ],
+            charts: [
+              {
+                title: '各负载切片吞吐对比',
+                type: 'bar',
+                unit: 'req/s',
+                labels: ['8k', '32k', '64k'],
+                series: [
+                  { name: '同算力增强基线', values: [142, 61, 24] },
+                  { name: '本课题胜出方案', values: [148, 94, 53] },
+                ],
+              },
+            ],
+          },
+          null,
+          2
+        ) + '\n',
+        'utf8'
+      );
+
+      // Write CSV originally protected by `escapeCsvCell` leading `'`
+      fs.writeFileSync(
+        path.join(resDir, 'main_comparison.csv'),
+        [
+          'Method,Delta,Notes',
+          '"\'=CMD|\' /C calc\'!A0",-0.042,"\'+SUM(A1:A2)"',
+          '"\'-HYPERLINK(""http://evil.invalid"")",+12.5,"\'@IMPORTXML(A1,A2)"',
+        ].join('\n') + '\n',
+        'utf8'
+      );
+
+      const built = buildProjectPortal({ cwd: sb.ws, includeDeliverables: true });
+      const html = fs.readFileSync(built.deliverablePortalPath, 'utf8');
+      const ds = extractEmbeddedPortalDataset(html);
+      const t1 = ds.topics[0];
+
+      // 1. `[CSO-BUG-5]`: Grouped `labels + series[].values` schema produces all 6 bars (`3 labels × 2 series`) and preserves `evidence`
+      assert.ok(t1.paperKit && t1.paperKit.domainInsights);
+      assert.equal(t1.paperKit.domainInsights.highlights[0].metric, 'results/ablation_study.md');
+      assert.equal(t1.paperKit.domainInsights.charts.length, 1);
+      const chart = t1.paperKit.domainInsights.charts[0];
+      assert.equal(chart.metricLabel, 'req/s');
+      assert.equal(chart.items.length, 6);
+      assert.deepEqual(
+        chart.items.map((it) => [it.label, it.value, it.isHighlight]),
+        [
+          ['8k · 同算力增强基线', 142, false],
+          ['8k · 本课题胜出方案', 148, true],
+          ['32k · 同算力增强基线', 61, false],
+          ['32k · 本课题胜出方案', 94, true],
+          ['64k · 同算力增强基线', 24, false],
+          ['64k · 本课题胜出方案', 53, true],
+        ]
+      );
+
+      // 2. `[CSO-BUG-6]`: Client `convertTableToCsv` re-applies CWE-1236 leading `'` guard on `=+-@` strings while keeping pure numbers unprefixed
+      const clientScript = extractClientEngineScript(html);
+      const sandbox = { globalThis: {} };
+      sandbox.window = sandbox.globalThis;
+      vm.runInNewContext(clientScript, sandbox);
+      const engine = sandbox.globalThis.EurekaPortalEngine;
+      const exportedCsv = engine.convertTableToCsv(t1.paperKit.tables[0]);
+      const csvLines = exportedCsv.split('\n');
+      assert.equal(csvLines.length, 3);
+      assert.match(csvLines[1], /^"'=CMD\|' \/C calc'!A0",-0\.042,"'\+SUM\(A1:A2\)"$/);
+      assert.match(csvLines[2], /^"'-HYPERLINK\(""http:\/\/evil\.invalid""\)",\+12\.5,"'@IMPORTXML\(A1,A2\)"$/);
+    });
+  } finally {
     sb.cleanup();
   }
 });

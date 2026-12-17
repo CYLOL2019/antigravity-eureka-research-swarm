@@ -6904,9 +6904,15 @@ if (isMain) {
           tokenMode: res.tokenMode,
           token: res.token,
           projectUrlKey: res.projectUrlKey,
-          portalUrl: res.urls.portalUrl,
-          topicUrls: res.urls.topicUrls,
-          isolatedTopicUrls: res.urls.isolatedTopicUrls,
+          portalUrl: refreshed?.portalUrl ?? res.urls.portalUrl,
+          topicUrls:
+            refreshed?.topicUrls && Object.keys(refreshed.topicUrls).length > 0
+              ? refreshed.topicUrls
+              : res.urls.topicUrls,
+          isolatedTopicUrls:
+            refreshed?.isolatedTopicUrls && Object.keys(refreshed.isolatedTopicUrls).length > 0
+              ? refreshed.isolatedTopicUrls
+              : res.urls.isolatedTopicUrls,
           ...(refreshed?.controlPortalPath ? { controlPortalPath: refreshed.controlPortalPath } : {}),
           ...(refreshed?.webProjectDir ? { webProjectDir: refreshed.webProjectDir } : {}),
         };
