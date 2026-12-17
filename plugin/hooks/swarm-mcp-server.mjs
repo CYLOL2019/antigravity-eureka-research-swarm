@@ -7,7 +7,7 @@
  *   1. Dual-Framing Stdio MCP Server (`--mcp` | `mcp` | non-TTY default):
  *      Auto-detects and replies in either `Content-Length` (LSP-style) or NDJSON framing,
  *      exposing 100% compatible `swarm`, `post_message`, `read_board`, and `swarm_wait` tools.
- *   2. Equivalent CLI (`title | status | models | add | model | kill | merge | post | read | wait | watch`).
+ *   2. Equivalent CLI (`title | status | models | add | model | kill | merge | dispatch | talk | handover | post | read | wait | watch`).
  *   3. Smart Dual-Mode Auto-Switch & Cross-CLI Heterogeneous Mixing:
  *      - Mode A (`executionMode: "cli"`): On-demand `0MB`-idle CLI worker reactor supporting
  *        `claude`, `codex`, `gemini`, and `EUREKA_MOCK_RUNNERS_JSON`, session resume, stdin/task-file
@@ -17,6 +17,10 @@
  *   4. Real `git worktree` Isolation (`workspace: "share" | "branch"`):
  *      Lazy `git init` baseline in non-Git folders, plain JSON `worktree-link.json` (zero symlinks),
  *      and per-file `checkSwarmOwnership` filtering before merging back into main workspace.
+ *   5. v2.3 Dual-Loop Dialogue Reactor: outer loop `@user-liaison <-> @res-controller` (`dispatch` / `talk` /
+ *      `handover` + `swarm_wait({ milestone_only })`), inner loop `@res-controller <-> specialists` with
+ *      `[CONVERGENCE_NUDGE]` / `[CONVERGENCE_REQUIRED]` anti-chatter breaker, `board/meta.json` cluster lease,
+ *      fixed Codex `exec resume` / Claude `--add-dir` multi-turn invocations, and `[WORKER_TURN_ERROR]` surfacing.
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
@@ -63,13 +67,27 @@ import {
 import { evaluateStopContract } from './stop-gate.mjs';
 
 const SUPPORTED_CLI_RUNNERS = ['claude', 'codex', 'gemini'];
-const RESERVED_WORKER_NAMES = new Set(['all', 'coordinator', 'narrator', 'monitor']);
+const RESERVED_WORKER_NAMES = new Set(['all', 'coordinator', 'narrator', 'monitor', 'user-liaison']);
 const WORKER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 const MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,127}$/;
 const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const DEFAULT_TURN_TIMEOUT_MS = 600_000;
 const DEFAULT_MAX_STDIO_BYTES = 8 * 1024 * 1024;
 const activeChildProcesses = new Map();
+
+// v2.3 Dual-Loop Dialogue Reactor identities & anti-chatter thresholds
+export const CLUSTER_CONTROLLER_NAME = 'res-controller';
+export const USER_LIAISON_NAME = 'user-liaison';
+const DEFAULT_MAX_REACTOR_WAVES = 64;
+const CONVERGENCE_NUDGE_STREAK = 5;
+const CONVERGENCE_BREAKER_STREAK = 8;
+const CONVERGENCE_NUDGE_TEXT =
+  '[CONVERGENCE_NUDGE] Inner-loop discussion has reached 5 consecutive pure-dialogue waves without new empirical artifacts. Converge now: run a 10-minute crucial probe, require final [done] artifact delivery, or escalate the decision to @user-liaison.';
+const CONVERGENCE_REQUIRED_TEXT =
+  '@user-liaison [CONVERGENCE_REQUIRED] Inner-loop discussion exceeded 8 pure-dialogue waves without new empirical progress; pausing for liaison/user guidance.';
+const SWARM_CLUSTER_ACTIVE_DIRECTIVE =
+  'SWARM_CLUSTER_ACTIVE_DO_NOT_DO_WORK_YOURSELF: Background Swarm cluster is actively executing. Do NOT edit work/** or run experiments yourself; call swarm_wait again or give a 1-line progress update.';
+const TERMINAL_STATUS_RE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_STATUS\s*:|\b(?:REPRO_)?VERDICT\s*:|\bEVOLVE_DECISION\s*:/;
 
 export function killProcessTree(pid) {
   const n = Number(pid);
@@ -1099,6 +1117,7 @@ function roleToSkillFolderName(workerName, slug) {
   const base = baseShardRole(workerName);
   if (base.startsWith('ext-')) return null;
   const map = {
+    'res-controller': 'controller',
     'res-lead': 'lead',
     'res-librarian': 'librarian',
     'res-methodologist': 'methodologist',
@@ -1153,7 +1172,12 @@ function resolveWorkspaceWisdomDigest(mainRoot, slug, roleName, unreadText = '')
   }
 }
 
-function buildWorkerTurnPrompt({
+function buildWorkerTurnPrompt({ convergenceNudge = '', ...rest }) {
+  const body = buildWorkerTurnPromptBody(rest);
+  return convergenceNudge ? `${convergenceNudge}\n\n${body}` : body;
+}
+
+function buildWorkerTurnPromptBody({
   slug,
   mainRoot,
   member,
@@ -1214,7 +1238,25 @@ function sanitizeResumedSessionId(rawSessionId) {
   return SESSION_ID_RE.test(trimmed) ? trimmed : null;
 }
 
-function buildCliInvocationArgs(runner, model, workerCwd, sessionId, mockRunner, workerName, taskFilePath) {
+/**
+ * Builds the exact argv for a worker CLI turn.
+ *
+ * - `codex` Turn 1: `exec -C <cwd> --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --json -o <last> [-m] -`
+ * - `codex` Turn 2+: `exec resume --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --json -o <last> [-m] -- <session> -`
+ *   (real `codex exec resume` rejects `-s/--sandbox`, and `workspace-write` blocks network + plugin state locks).
+ * - `claude`: `-p --permission-mode bypassPermissions --output-format json --add-dir <mainRoot> --add-dir <stateRoot> [--resume] [--model]`
+ *   so share-worktree workers & `@res-controller` keep access to the main board and plugin state across `--resume` wakes.
+ */
+export function buildCliInvocationArgs(
+  runner,
+  model,
+  workerCwd,
+  sessionId,
+  mockRunner,
+  workerName,
+  taskFilePath,
+  { lastMessageFilePath = '', mainRoot = '', stateRootDir = '' } = {}
+) {
   if (model && !MODEL_ID_RE.test(model)) {
     throw makeError('INVALID_MODEL_ID', `Invalid CLI model identifier "${model}".`);
   }
@@ -1231,19 +1273,24 @@ function buildCliInvocationArgs(runner, model, workerCwd, sessionId, mockRunner,
 
   if (runner === 'claude') {
     const args = ['-p', '--permission-mode', 'bypassPermissions', '--output-format', 'json'];
+    const extraDirs = [];
+    for (const d of [mainRoot, stateRootDir]) {
+      if (typeof d === 'string' && d.trim() && !extraDirs.includes(path.resolve(d))) extraDirs.push(path.resolve(d));
+    }
+    for (const d of extraDirs) args.push('--add-dir', d);
     if (sessionId) args.push('--resume', sessionId);
     if (model) args.push('--model', model);
     return args;
   }
 
   if (runner === 'codex') {
+    const common = ['--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', '--json'];
+    const outFile = typeof lastMessageFilePath === 'string' && lastMessageFilePath.trim() ? ['-o', lastMessageFilePath] : [];
+    const modelArgs = model ? ['-m', model] : [];
     if (sessionId) {
-      return ['exec', 'resume', '-s', 'workspace-write', '--json', '--', sessionId, '-'];
+      return ['exec', 'resume', ...common, ...outFile, ...modelArgs, '--', sessionId, '-'];
     }
-    const args = ['exec', '-C', workerCwd, '-s', 'workspace-write', '--json'];
-    if (model) args.push('-m', model);
-    args.push('-');
-    return args;
+    return ['exec', '-C', workerCwd, ...common, ...outFile, ...modelArgs, '-'];
   }
 
   // `gemini`
@@ -1256,34 +1303,64 @@ function buildCliInvocationArgs(runner, model, workerCwd, sessionId, mockRunner,
   return args;
 }
 
-function parseRunnerStdout(runner, rawStdout) {
+/**
+ * Parses runner stdout into `{ sessionId, assistantText }`. For `codex --json` JSONL streams, only the FINAL
+ * `agent_message` (or `result`) is surfaced — intermediate reasoning / command / tool events are never concatenated.
+ */
+export function parseRunnerStdout(runner, rawStdout) {
   const trimmed = String(rawStdout || '').trim();
   if (!trimmed) return { sessionId: null, assistantText: '' };
 
   if (runner === 'codex') {
     let threadId = null;
-    const textParts = [];
+    let lastAgentMessage = null;
+    let lastResult = null;
+    let lastGenericText = null;
+    const plainLines = [];
     for (const line of trimmed.split(/\r?\n/)) {
       const l = line.trim();
       if (!l) continue;
-      if (l.startsWith('{')) {
-        try {
-          const ev = JSON.parse(l);
-          const candThread = sanitizeResumedSessionId(ev.thread_id);
-          const candSess = sanitizeResumedSessionId(ev.session_id);
-          if (candThread) threadId = candThread;
-          if (candSess) threadId = candSess;
-          if (typeof ev.result === 'string') textParts.push(ev.result);
-          else if (typeof ev.text === 'string') textParts.push(ev.text);
-          else if (typeof ev.item?.text === 'string') textParts.push(ev.item.text);
-        } catch {
-          textParts.push(l);
-        }
-      } else {
-        textParts.push(l);
+      if (!l.startsWith('{')) {
+        plainLines.push(l);
+        continue;
+      }
+      let ev;
+      try {
+        ev = JSON.parse(l);
+      } catch {
+        plainLines.push(l);
+        continue;
+      }
+      if (!isPlainObject(ev)) continue;
+      const candThread = sanitizeResumedSessionId(ev.thread_id);
+      const candSess = sanitizeResumedSessionId(ev.session_id);
+      if (candThread) threadId = candThread;
+      if (candSess) threadId = candSess;
+      const item = isPlainObject(ev.item) ? ev.item : null;
+      const msg = isPlainObject(ev.msg) ? ev.msg : null;
+      if (item && typeof item.text === 'string') {
+        const itemType = String(item.type || item.item_type || '').toLowerCase();
+        if (itemType === 'agent_message' || itemType === 'assistant_message') lastAgentMessage = item.text;
+        else if (!itemType) lastGenericText = item.text;
+        // Typed intermediate items (reasoning, command_execution, file_change, tool calls, ...) are never surfaced
+        continue;
+      }
+      if (msg && String(msg.type || '').toLowerCase() === 'agent_message' && typeof msg.message === 'string') {
+        lastAgentMessage = msg.message;
+        continue;
+      }
+      if (typeof ev.result === 'string') {
+        lastResult = ev.result;
+        continue;
+      }
+      const evType = String(ev.type || '').toLowerCase();
+      if (typeof ev.text === 'string' && (!evType || evType === 'agent_message' || evType === 'message')) {
+        if (evType === 'agent_message') lastAgentMessage = ev.text;
+        else lastGenericText = ev.text;
       }
     }
-    return { sessionId: threadId, assistantText: textParts.join('\n').trim() };
+    const finalText = lastAgentMessage ?? lastResult ?? lastGenericText ?? (plainLines.length > 0 ? plainLines.join('\n') : '');
+    return { sessionId: threadId, assistantText: String(finalText).trim() };
   }
 
   try {
@@ -1307,6 +1384,25 @@ function parseRunnerStdout(runner, rawStdout) {
   return { sessionId: null, assistantText: trimmed };
 }
 
+function readAndRemoveLastMessageFile(lastMessageFilePath) {
+  if (!lastMessageFilePath) return '';
+  let text = '';
+  try {
+    const st = fs.lstatSync(lastMessageFilePath);
+    if (st.isFile() && !st.isSymbolicLink() && st.size > 0 && st.size <= DEFAULT_MAX_STDIO_BYTES) {
+      text = fs.readFileSync(lastMessageFilePath, 'utf8').trim();
+    }
+  } catch {
+    text = '';
+  }
+  try {
+    fs.rmSync(lastMessageFilePath, { force: true });
+  } catch {
+    /* ignore */
+  }
+  return text;
+}
+
 function spawnCliAttempt({
   mainRoot,
   boardDir,
@@ -1316,8 +1412,26 @@ function spawnCliAttempt({
   promptText,
   taskFilePath,
   sessionId,
+  lastMessageFilePath = '',
 }) {
   return new Promise((resolve) => {
+    const isMocked = Boolean(runnerSpec.mocked);
+    const effectiveLastMessageFile = !isMocked && member.runner === 'codex' ? lastMessageFilePath : '';
+    const stateRootDir = stateRoot();
+    if (!isMocked && member.runner === 'claude') {
+      try {
+        fs.mkdirSync(stateRootDir, { recursive: true });
+      } catch {
+        /* non-fatal */
+      }
+    }
+    if (effectiveLastMessageFile) {
+      try {
+        fs.rmSync(effectiveLastMessageFile, { force: true });
+      } catch {
+        /* ignore */
+      }
+    }
     let cliArgs;
     try {
       cliArgs = buildCliInvocationArgs(
@@ -1325,9 +1439,10 @@ function spawnCliAttempt({
         member.model,
         member.cwd,
         sessionId,
-        Boolean(runnerSpec.mocked),
+        isMocked,
         member.name,
-        taskFilePath
+        taskFilePath,
+        { lastMessageFilePath: effectiveLastMessageFile, mainRoot, stateRootDir }
       );
     } catch (err) {
       resolve({
@@ -1440,12 +1555,13 @@ function spawnCliAttempt({
         /* ignore */
       }
       const parsed = parseRunnerStdout(member.runner, stdout);
+      const lastMessageText = readAndRemoveLastMessageFile(effectiveLastMessageFile);
       resolve({
         exitCode: code ?? 1,
         stdout,
         stderr,
         sessionId: parsed.sessionId,
-        assistantText: parsed.assistantText,
+        assistantText: lastMessageText || parsed.assistantText,
         ...extra,
       });
     };
@@ -1643,6 +1759,9 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
 
     const unreadSlice = allMsgs.filter((m) => Number(m.seq || 0) > sinceSeq && m.agent !== workerName);
     const headAtClaim = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || meta.headSeq) : meta.headSeq;
+    const convergenceNudge =
+      typeof member.pendingConvergenceNudge === 'string' ? member.pendingConvergenceNudge : '';
+    delete member.pendingConvergenceNudge;
 
     member.state = 'working';
     member.turnStartSeq = headAtClaim;
@@ -1655,6 +1774,7 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
       member: { ...member },
       unreadSlice,
       headAtClaim,
+      convergenceNudge,
     };
   });
 
@@ -1676,6 +1796,7 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
 
   let activeSessionId = claimed.member.cliSessionId || null;
   let retryFeedback = '';
+  let lastRunRes = null;
   const tasksDir = path.join(boardDir, 'tasks');
   fs.mkdirSync(tasksDir, { recursive: true });
 
@@ -1703,9 +1824,11 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
         unreadMessages: claimed.unreadSlice,
         isResume: Boolean(activeSessionId),
         retryFeedback,
+        convergenceNudge: claimed.convergenceNudge,
       });
       const taskFilePath = path.join(tasksDir, `${workerName}-w${claimed.member.wakeCount}-a${attempt}.md`);
       fs.writeFileSync(taskFilePath, promptText, 'utf8');
+      const lastMessageFilePath = path.join(tasksDir, `${workerName}-w${claimed.member.wakeCount}-a${attempt}-last.txt`);
 
       const runRes = await spawnCliAttempt({
         mainRoot,
@@ -1716,7 +1839,9 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
         promptText,
         taskFilePath,
         sessionId: activeSessionId,
+        lastMessageFilePath,
       });
+      lastRunRes = runRes;
 
       if (runRes.sessionId) {
         activeSessionId = runRes.sessionId;
@@ -1798,6 +1923,11 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
         retryFeedback = parts.join('\n');
       }
     }
+
+    // Explicit Subprocess Error Surfacing: a non-zero CLI exit with no board post is never silently swallowed
+    if (lastRunRes && lastRunRes.exitCode !== 0 && !lastRunRes.aborted) {
+      surfaceWorkerTurnError({ boardDir, workerName, headAtClaim: claimed.headAtClaim, runRes: lastRunRes });
+    }
   } finally {
     withBoardLock(boardDir, () => {
       const roster = readBoardRoster(boardDir);
@@ -1816,11 +1946,191 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
   return true;
 }
 
+/**
+ * Sanitizes a CLI stderr tail for public board display: strips control chars, neutralizes `@mentions`
+ * (no accidental wakeups), redacts likely secrets, collapses whitespace, and keeps the last 200 chars.
+ */
+export function sanitizeStderrTail(rawStderr, maxLen = 200) {
+  let s = String(rawStderr || '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ' ')
+    .replace(/\b(?:sk|pk|rk|ghp|gho|ghs|xox[abpr])[-_][A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
+    .replace(/\b(api[_-]?key|token|secret|password|authorization|bearer)\b\s*[:=]?\s*\S+/gi, '$1=[REDACTED]')
+    .replace(/\b[0-9a-f]{32,}\b/gi, '[REDACTED]')
+    .replace(/@/g, '(at)')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (s.length > maxLen) s = s.slice(s.length - maxLen);
+  return s;
+}
+
+function surfaceWorkerTurnError({ boardDir, workerName, headAtClaim, runRes }) {
+  try {
+    withBoardLock(boardDir, () => {
+      const msgs = readAllMessages(boardDir);
+      const postedThisTurn = msgs.some((m) => m.agent === workerName && Number(m.seq || 0) > headAtClaim);
+      if (postedThisTurn) return;
+      const roster = readBoardRoster(boardDir);
+      const ctrl = roster.members[CLUSTER_CONTROLLER_NAME];
+      const target =
+        workerName !== CLUSTER_CONTROLLER_NAME && ctrl && ctrl.state !== 'killed' ? CLUSTER_CONTROLLER_NAME : 'coordinator';
+      const tail = sanitizeStderrTail(runRes.stderr) || '(empty stderr)';
+      const reasonTag = runRes.timedOut ? ' (turn timeout)' : '';
+      const meta = readBoardMeta(boardDir);
+      appendBoardMessageUnlocked(boardDir, meta, {
+        agent: workerName,
+        text: `@${target} [WORKER_TURN_ERROR] Worker "${workerName}" CLI turn exited with code ${runRes.exitCode}${reasonTag} without posting to the board. stderr tail: ${tail}`,
+        kind: 'post',
+      });
+    });
+  } catch {
+    /* non-fatal: never let error surfacing crash the reactor */
+  }
+}
+
 const activeReactorState = new Map();
+
+// ============================================================================
+// v2.3 Anti-Chatter Circuit Breaker (pure-dialogue wave streak tracking)
+// ============================================================================
+
+/**
+ * Cheap empirical-progress fingerprint: file count / total size / summed mtimes under every distinct
+ * roster workspace's `work/` tree, plus `.<slug>/ledger.jsonl` size. Symlinks are never followed.
+ */
+function computeEmpiricalProgressSignature(mainRoot, slug, boardDir) {
+  const workDirs = new Set([path.resolve(mainRoot, 'work')]);
+  try {
+    const roster = readBoardRoster(boardDir);
+    for (const m of Object.values(roster.members)) {
+      if (m && typeof m.cwd === 'string' && m.cwd && m.state !== 'killed') workDirs.add(path.resolve(m.cwd, 'work'));
+    }
+  } catch {
+    /* ignore */
+  }
+  let count = 0;
+  let totalSize = 0;
+  let mtimeSum = 0;
+  let visited = 0;
+  const MAX_VISITS = 20_000;
+  for (const root of workDirs) {
+    const stack = [root];
+    while (stack.length > 0 && visited < MAX_VISITS) {
+      const dir = stack.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const ent of entries) {
+        if (++visited > MAX_VISITS) break;
+        if (ent.isSymbolicLink()) continue;
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          stack.push(full);
+        } else if (ent.isFile()) {
+          try {
+            const st = fs.statSync(full);
+            count++;
+            totalSize += st.size;
+            mtimeSum = (mtimeSum + Math.floor(st.mtimeMs)) % Number.MAX_SAFE_INTEGER;
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }
+  }
+  let ledgerSize = 0;
+  try {
+    ledgerSize = fs.statSync(path.join(mainRoot, `.${slug}`, 'ledger.jsonl')).size;
+  } catch {
+    ledgerSize = 0;
+  }
+  return `${count}:${totalSize}:${mtimeSum}:${ledgerSize}`;
+}
+
+/**
+ * Classifies one completed reactor wave as `'idle'` (nothing posted), `'progress'`, or `'chatter'`
+ * (posts without `[done]`, terminal `*_STATUS:`, governance locks, liaison input, or new empirical artifacts).
+ */
+function classifyReactorWave({ boardDir, mainRoot, slug, headBefore, progressChanged }) {
+  const posted = readAllMessages(boardDir).filter((m) => Number(m.seq || 0) > headBefore);
+  if (posted.length === 0) return 'idle';
+  if (progressChanged) return 'progress';
+  for (const m of posted) {
+    const text = String(m.text || '');
+    const agent = String(m.agent || '').toLowerCase();
+    if (agent === USER_LIAISON_NAME || agent === 'coordinator' || agent === 'orchestrator') return 'progress';
+    if (m.done === true || /\[done\]/i.test(text) || TERMINAL_STATUS_RE.test(text)) return 'progress';
+    if (/KICKOFF_READY|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED/i.test(text)) return 'progress';
+  }
+  try {
+    const projState = readProjectConfig(mainRoot, slug);
+    if (
+      projState.exists &&
+      !projState.corrupt &&
+      (isUserDecisionPending(projState.project) || isRetroApprovalPending(projState.project))
+    ) {
+      return 'progress';
+    }
+  } catch {
+    /* ignore */
+  }
+  return 'chatter';
+}
+
+function queueControllerConvergenceNudge(boardDir) {
+  withBoardLock(boardDir, () => {
+    const roster = readBoardRoster(boardDir);
+    const ctrl = roster.members[CLUSTER_CONTROLLER_NAME];
+    if (ctrl && ctrl.state !== 'killed') {
+      ctrl.pendingConvergenceNudge = CONVERGENCE_NUDGE_TEXT;
+      ctrl.updatedAt = new Date().toISOString();
+      writeBoardRoster(boardDir, roster);
+    }
+  });
+}
+
+function tripConvergenceBreaker(boardDir) {
+  withBoardLock(boardDir, () => {
+    const meta = readBoardMeta(boardDir);
+    const now = new Date().toISOString();
+    meta.reactorPaused = true;
+    meta.reactorPausedAt = now;
+    meta.reactorPausedReason = 'CONVERGENCE_REQUIRED';
+    const ccCoordinator = meta.clusterLeaseActive === true ? '' : ' (cc @coordinator)';
+    appendBoardMessageUnlocked(boardDir, meta, {
+      agent: 'swarm-reactor',
+      text: `${CONVERGENCE_REQUIRED_TEXT}${ccCoordinator}`,
+      kind: 'post',
+    });
+  });
+}
+
+function clearReactorPauseUnlocked(meta) {
+  if (!meta || meta.reactorPaused !== true) return false;
+  delete meta.reactorPaused;
+  delete meta.reactorPausedAt;
+  delete meta.reactorPausedReason;
+  return true;
+}
+
+function resolveMaxReactorWaves() {
+  const n = Math.floor(Number(process.env.EUREKA_SWARM_MAX_WAVES || DEFAULT_MAX_REACTOR_WAVES));
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_MAX_REACTOR_WAVES;
+}
 
 /**
  * Drains all pending Mode A CLI worker `@mention` turns concurrently across the roster.
  * Safe to await in tests or trigger fire-and-forget from MCP / daemon.
+ *
+ * v2.3: waves are capped at `EUREKA_SWARM_MAX_WAVES` (default 64); after 5 consecutive pure-dialogue waves
+ * `@res-controller` receives a `[CONVERGENCE_NUDGE]`, and at 8 the reactor posts `[CONVERGENCE_REQUIRED]`
+ * to `@user-liaison` and pauses (`meta.reactorPaused`) until liaison/coordinator input arrives.
  */
 export async function drainReactorPendingTurns({ cwd = process.cwd() } = {}) {
   const slug = pluginSlug();
@@ -1836,11 +2146,17 @@ export async function drainReactorPendingTurns({ cwd = process.cwd() } = {}) {
   const stateObj = { nudged: false, promise: null };
   stateObj.promise = (async () => {
     const boardDir = boardDirPath(mainRoot, slug);
+    const maxWaves = resolveMaxReactorWaves();
+    let pureChatterStreak = 0;
+    let progressSig = null;
+    let breakerTripped = false;
     do {
       stateObj.nudged = false;
-      for (let wave = 0; wave < 32; wave++) {
+      for (let wave = 0; wave < maxWaves; wave++) {
         if (!fs.existsSync(path.join(boardDir, 'roster.json'))) break;
-        const candidateNames = withBoardLock(boardDir, () => {
+        const scan = withBoardLock(boardDir, () => {
+          const meta = readBoardMeta(boardDir);
+          if (meta.reactorPaused === true) return null;
           const roster = readBoardRoster(boardDir);
           const allMsgs = readAllMessages(boardDir);
           const names = [];
@@ -1853,14 +2169,37 @@ export async function drainReactorPendingTurns({ cwd = process.cwd() } = {}) {
             );
             if (hasWake) names.push(wName);
           }
-          return names;
+          const headBefore = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || 0) : Number(meta.headSeq || 0);
+          return { names, headBefore };
         });
 
-        if (candidateNames.length === 0) break;
-        const ran = await Promise.all(candidateNames.map((wName) => executeSingleWorkerTurnIfPending(mainRoot, wName)));
+        if (!scan || scan.names.length === 0) break;
+        if (progressSig === null) progressSig = computeEmpiricalProgressSignature(mainRoot, slug, boardDir);
+        const ran = await Promise.all(scan.names.map((wName) => executeSingleWorkerTurnIfPending(mainRoot, wName)));
         if (!ran.some(Boolean)) break;
+
+        const nextSig = computeEmpiricalProgressSignature(mainRoot, slug, boardDir);
+        const verdict = classifyReactorWave({
+          boardDir,
+          mainRoot,
+          slug,
+          headBefore: scan.headBefore,
+          progressChanged: nextSig !== progressSig,
+        });
+        progressSig = nextSig;
+        if (verdict === 'chatter') pureChatterStreak++;
+        else if (verdict === 'progress') pureChatterStreak = 0;
+
+        if (pureChatterStreak === CONVERGENCE_NUDGE_STREAK) {
+          queueControllerConvergenceNudge(boardDir);
+        }
+        if (pureChatterStreak >= CONVERGENCE_BREAKER_STREAK) {
+          tripConvergenceBreaker(boardDir);
+          breakerTripped = true;
+          break;
+        }
       }
-    } while (stateObj.nudged);
+    } while (stateObj.nudged && !breakerTripped);
   })().finally(() => {
     activeReactorState.delete(key);
   });
@@ -1984,6 +2323,202 @@ function validateWorkerBaseName(rawName) {
   return clean;
 }
 
+// ============================================================================
+// v2.3 Outer-Loop Liaison <-> Controller Primitives (`dispatch`, `talk`, `handover`)
+// ============================================================================
+
+function buildControllerBootstrapBrief(slug) {
+  const skillPath = path.join(pluginRoot(), 'skills', `${slug}-controller`, 'SKILL.md');
+  return [
+    `[swarm:${slug}] You are ${CLUSTER_CONTROLLER_NAME}, the persistent internal Swarm cluster controller (multi-turn --resume session).`,
+    `Load "${skillPath}" first and follow it.`,
+    'Coordinate the 14 specialists (res-lead, res-librarian, res-methodologist, res-specialist-1..k, res-reviewer, res-evolver, res-scheduler, res-synthesizer, res-curator, fw-architect, fw-developer, fw-integrator, fw-reproducer, role-foundry) via multi-turn board dialogue ([ask]/[discuss]/[clarify]/[revise]/[challenge]); spawn them with the swarm "add" action as needed.',
+    `Report only milestones, clarification questions, KICKOFF_READY, AWAITING_USER_DECISION, escalations and final completion back to ${USER_LIAISON_NAME} (prefixing with the at-sign when addressing them).`,
+    'You may write only work/PORTFOLIO.md, work/plan/**, work/topics/*/TOPIC.md and control-plane state, and you can NEVER approve kickoff, decisions or retro proposals yourself (FORBIDDEN_WORKER_GOVERNANCE_APPROVAL).',
+  ].join('\n');
+}
+
+function assertLiaisonActionAuthority(act, effectiveCaller) {
+  if (String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') {
+    throw makeError(
+      'FORBIDDEN_SWARM_ACTION',
+      `Background CLI swarm workers cannot call swarm "${act}" (outer-loop liaison primitive; caller "@${effectiveCaller}").`
+    );
+  }
+  if (!['coordinator', 'orchestrator', USER_LIAISON_NAME].includes(effectiveCaller)) {
+    throw makeError(
+      'FORBIDDEN_SWARM_ACTION',
+      `Only the foreground @${USER_LIAISON_NAME} / coordinator may call swarm "${act}" (caller "@${effectiveCaller}").`
+    );
+  }
+}
+
+/**
+ * Must be called inside `withBoardLock`. Ensures `@res-controller` is an active roster member (re-activating a
+ * killed one), posting its bootstrap brief as `@user-liaison`. Returns `{ member, spawned, briefSeq, subagentDispatch }`.
+ */
+function ensureClusterControllerUnlocked({ mainRoot, boardDir, slug, meta, roster, runner, model, executionMode }) {
+  const existing = roster.members[CLUSTER_CONTROLLER_NAME];
+  if (existing && existing.state !== 'killed') {
+    return { member: existing, spawned: false, briefSeq: null, subagentDispatch: null };
+  }
+  const resolved = resolveWorkerRunnerAndMode({
+    roleName: CLUSTER_CONTROLLER_NAME,
+    runner,
+    model,
+    executionMode,
+    cwd: mainRoot,
+  });
+  const preBriefSeq = meta.headSeq || 0;
+  const briefText = `@${CLUSTER_CONTROLLER_NAME} ${buildControllerBootstrapBrief(slug)}`;
+  const msg = appendBoardMessageUnlocked(boardDir, meta, { agent: USER_LIAISON_NAME, text: briefText, kind: 'brief' });
+  const activeSnapshotId =
+    resolved.executionMode === 'subagent'
+      ? capturePreTurnSnapshot({
+          cwd: mainRoot,
+          role: CLUSTER_CONTROLLER_NAME,
+          sessionId: `${meta.swarmId}:${CLUSTER_CONTROLLER_NAME}`,
+        }).snapshotId
+      : null;
+  const member = {
+    name: CLUSTER_CONTROLLER_NAME,
+    groupPrefix: null,
+    runner: resolved.runner,
+    model: resolved.model,
+    executionMode: resolved.executionMode,
+    state: 'waiting',
+    workspace: 'inherit',
+    cwd: mainRoot,
+    worktreePath: null,
+    worktreeBranch: null,
+    baseCommit: null,
+    fork: null,
+    addedBy: USER_LIAISON_NAME,
+    cliSessionId: null,
+    pid: null,
+    lastReadSeq: preBriefSeq,
+    turnStartSeq: preBriefSeq,
+    wakeCount: 0,
+    activeSnapshotId,
+    createdAt: msg.time,
+    updatedAt: msg.time,
+  };
+  roster.members[CLUSTER_CONTROLLER_NAME] = member;
+  const skillFolder = roleToSkillFolderName(CLUSTER_CONTROLLER_NAME, slug);
+  const subagentDispatch =
+    resolved.executionMode === 'subagent'
+      ? [
+          {
+            worker: CLUSTER_CONTROLLER_NAME,
+            cwd: mainRoot,
+            seq: msg.seq,
+            skillPath: skillFolder ? path.join(pluginRoot(), 'skills', skillFolder, 'SKILL.md') : null,
+            brief: briefText,
+            instruction: `Dispatch your host's built-in subagent for @${CLUSTER_CONTROLLER_NAME} in cwd="${mainRoot}". When done, call post_message({ as: "${CLUSTER_CONTROLLER_NAME}", text: "@${USER_LIAISON_NAME} ..." }) on ${slug}-board.`,
+          },
+        ]
+      : null;
+  return { member, spawned: true, briefSeq: msg.seq, subagentDispatch };
+}
+
+function activateClusterLeaseUnlocked(meta, title = '') {
+  meta.clusterLeaseActive = true;
+  meta.clusterController = CLUSTER_CONTROLLER_NAME;
+  meta.leaseUpdatedAt = new Date().toISOString();
+  clearReactorPauseUnlocked(meta);
+  const cleanTitle = String(title || '').trim();
+  if (cleanTitle) meta.title = cleanTitle;
+}
+
+function triggerReactorForMainRoot(mainRoot, spawnReactorInProcess) {
+  if (String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') return;
+  if (spawnReactorInProcess || process.env.EUREKA_DISABLE_DETACHED_REACTOR === '1') {
+    void drainReactorPendingTurns({ cwd: mainRoot });
+  } else {
+    ensureDetachedReactorDaemon(mainRoot);
+  }
+}
+
+/**
+ * Posts a liaison message (`[liaison-dispatch]` / `[liaison-talk]`) to `@res-controller`, activating the
+ * cluster lease and auto-spawning the controller when needed.
+ */
+function postLiaisonMessageToController({ mainRoot, boardDir, slug, tag, message, title, runner, model, executionMode }) {
+  const text = String(message || '').trim();
+  if (!text) {
+    throw makeError('MISSING_MESSAGE', `swarm "${tag}" requires a non-empty "message" (or "brief").`);
+  }
+  return withBoardLock(boardDir, () => {
+    const meta = readBoardMeta(boardDir);
+    const roster = readBoardRoster(boardDir);
+    activateClusterLeaseUnlocked(meta, title);
+    const ctrl = ensureClusterControllerUnlocked({ mainRoot, boardDir, slug, meta, roster, runner, model, executionMode });
+    writeBoardRoster(boardDir, roster);
+    const msg = appendBoardMessageUnlocked(boardDir, meta, {
+      agent: USER_LIAISON_NAME,
+      text: `@${CLUSTER_CONTROLLER_NAME} [liaison-${tag}] ${text}`,
+      kind: 'post',
+    });
+    if (ctrl.member.executionMode === 'subagent' && !ctrl.member.activeSnapshotId) {
+      ctrl.member.activeSnapshotId = capturePreTurnSnapshot({
+        cwd: ctrl.member.cwd || mainRoot,
+        role: CLUSTER_CONTROLLER_NAME,
+        sessionId: `${meta.swarmId}:${CLUSTER_CONTROLLER_NAME}`,
+      }).snapshotId;
+    }
+    if (ctrl.member.executionMode === 'subagent') {
+      ctrl.member.turnStartSeq = msg.seq;
+      writeBoardRoster(boardDir, roster);
+    }
+    return {
+      seq: msg.seq,
+      head: meta.headSeq,
+      executionMode: ctrl.member.executionMode,
+      controllerSpawned: ctrl.spawned,
+      subagentDispatch: ctrl.subagentDispatch,
+    };
+  });
+}
+
+async function handleSwarmTalk({ mainRoot, boardDir, slug, message, title, runner, model, executionMode, wait, timeout_sec, spawnReactorInProcess }) {
+  const posted = postLiaisonMessageToController({
+    mainRoot,
+    boardDir,
+    slug,
+    tag: 'talk',
+    message,
+    title,
+    runner,
+    model,
+    executionMode,
+  });
+  const base = {
+    ok: true,
+    action: 'talk',
+    clusterLeaseActive: true,
+    controller: CLUSTER_CONTROLLER_NAME,
+    sentSeq: posted.seq,
+    seq: posted.seq,
+    executionMode: posted.executionMode,
+    controllerSpawned: posted.controllerSpawned,
+    ...(posted.subagentDispatch ? { subagentDispatch: posted.subagentDispatch } : {}),
+  };
+  const shouldWait = !(wait === false || /^(?:false|0|no)$/i.test(String(wait ?? 'true')));
+  if (!shouldWait || posted.executionMode !== 'cli') {
+    if (posted.executionMode === 'cli') triggerReactorForMainRoot(mainRoot, spawnReactorInProcess);
+    return { ...base, head: posted.head, waited: false };
+  }
+  const waitRes = await handleSwarmWait({
+    cwd: mainRoot,
+    since: posted.seq,
+    as: USER_LIAISON_NAME,
+    milestone_only: true,
+    timeout_sec,
+    spawnReactorInProcess: true,
+  });
+  return { ...waitRes, ...base, head: waitRes.head ?? posted.head, waited: true };
+}
+
 export function handleSwarmAction({
   cwd = process.cwd(),
   action,
@@ -2002,6 +2537,11 @@ export function handleSwarmAction({
   executionMode = '',
   callerRole = '',
   spawnReactorInProcess = false,
+  message = '',
+  wait = true,
+  timeout_sec = undefined,
+  active = false,
+  note = '',
 } = {}) {
   const slug = pluginSlug();
   const mainRoot = resolveCanonicalProjectRoot(cwd, slug);
@@ -2014,6 +2554,81 @@ export function handleSwarmAction({
       .replace(/^@+/, '')
       .toLowerCase() || 'coordinator';
   const isCoordinatorCaller = effectiveCaller === 'coordinator' || effectiveCaller === 'orchestrator';
+
+  if (act === 'dispatch') {
+    assertLiaisonActionAuthority(act, effectiveCaller);
+    const posted = postLiaisonMessageToController({
+      mainRoot,
+      boardDir,
+      slug,
+      tag: 'dispatch',
+      message: String(message || '').trim() || String(brief || '').trim(),
+      title,
+      runner,
+      model,
+      executionMode,
+    });
+    if (posted.executionMode === 'cli') triggerReactorForMainRoot(mainRoot, spawnReactorInProcess);
+    return {
+      ok: true,
+      action: 'dispatch',
+      clusterLeaseActive: true,
+      controller: CLUSTER_CONTROLLER_NAME,
+      seq: posted.seq,
+      head: posted.head,
+      executionMode: posted.executionMode,
+      controllerSpawned: posted.controllerSpawned,
+      open_board: `[Eureka Swarm Board] .${slug}/board/messages.jsonl`,
+      ...(posted.subagentDispatch
+        ? {
+            subagentDispatch: posted.subagentDispatch,
+            dispatchHint:
+              'No external CLI runner active (Mode B subagent mode): invoke your host native Subagent/Task tool for @res-controller.',
+          }
+        : {}),
+    };
+  }
+
+  if (act === 'talk') {
+    assertLiaisonActionAuthority(act, effectiveCaller);
+    return handleSwarmTalk({
+      mainRoot,
+      boardDir,
+      slug,
+      message: String(message || '').trim() || String(brief || '').trim(),
+      title,
+      runner,
+      model,
+      executionMode,
+      wait,
+      timeout_sec,
+      spawnReactorInProcess,
+    });
+  }
+
+  if (act === 'handover') {
+    assertLiaisonActionAuthority(act, effectiveCaller);
+    const reactivate = active === true || /^(?:true|1|yes)$/i.test(String(active ?? ''));
+    const cleanNote = String(note || '').trim().slice(0, 500);
+    return withBoardLock(boardDir, () => {
+      const meta = readBoardMeta(boardDir);
+      meta.clusterLeaseActive = reactivate;
+      meta.clusterController = CLUSTER_CONTROLLER_NAME;
+      meta.leaseUpdatedAt = new Date().toISOString();
+      if (cleanNote) meta.handoverNote = cleanNote;
+      else delete meta.handoverNote;
+      meta.updatedAt = meta.leaseUpdatedAt;
+      atomicWriteJson(path.join(boardDir, 'meta.json'), meta);
+      return {
+        ok: true,
+        action: 'handover',
+        clusterLeaseActive: reactivate,
+        controller: CLUSTER_CONTROLLER_NAME,
+        note: cleanNote,
+        directEditAllowed: !reactivate,
+      };
+    });
+  }
 
   if (act === 'title') {
     if (!isCoordinatorCaller) {
@@ -2098,6 +2713,9 @@ export function handleSwarmAction({
         pendingUserDecision,
         retroApprovalRequired: Boolean(pendingRetroApproval),
         pendingRetroApproval,
+        clusterLeaseActive: meta.clusterLeaseActive === true,
+        clusterController: meta.clusterController || null,
+        reactorPaused: meta.reactorPaused === true,
         open_board: `[Eureka Swarm Board] .${slug}/board/messages.jsonl`,
         members,
       };
@@ -2301,6 +2919,7 @@ export function handleSwarmAction({
       const meta = readBoardMeta(boardDir);
       const roster = readBoardRoster(boardDir);
       const availableRunners = detectAvailableRunners();
+      if (isCoordinatorCaller || effectiveCaller === USER_LIAISON_NAME) clearReactorPauseUnlocked(meta);
 
       const added = [];
       const subagentDispatch = [];
@@ -2433,7 +3052,10 @@ export function handleSwarmAction({
     });
 
     if (addResult.executionMode === 'cli') {
-      if (spawnReactorInProcess) {
+      // Inside a background CLI worker turn, the parent reactor picks up new members on its next wave
+      if (String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') {
+        /* no nested reactor */
+      } else if (spawnReactorInProcess) {
         void drainReactorPendingTurns({ cwd: mainRoot });
       } else {
         ensureDetachedReactorDaemon(mainRoot);
@@ -2442,7 +3064,10 @@ export function handleSwarmAction({
     return addResult;
   }
 
-  throw makeError('UNKNOWN_SWARM_ACTION', `Unknown swarm action "${action}" (expected title, status, models, add, model, kill, or merge).`);
+  throw makeError(
+    'UNKNOWN_SWARM_ACTION',
+    `Unknown swarm action "${action}" (expected title, status, models, add, model, kill, merge, dispatch, talk, or handover).`
+  );
 }
 
 export function handlePostMessage({
@@ -2528,6 +3153,9 @@ export function handlePostMessage({
       }
     }
 
+    if (sender === 'coordinator' || sender === 'orchestrator' || sender === USER_LIAISON_NAME) {
+      clearReactorPauseUnlocked(meta);
+    }
     const msg = appendBoardMessageUnlocked(boardDir, meta, {
       agent: sender,
       text: msgText,
@@ -2578,7 +3206,10 @@ export function handlePostMessage({
 
   const { _hasCliTarget, ...publicRes } = postRes;
   if (_hasCliTarget) {
-    if (spawnReactorInProcess) {
+    // Inside a background CLI worker turn the parent reactor wakes the target on its next wave
+    if (String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') {
+      /* no nested reactor */
+    } else if (spawnReactorInProcess) {
       void drainReactorPendingTurns({ cwd: mainRoot });
     } else {
       ensureDetachedReactorDaemon(mainRoot);
@@ -2641,10 +3272,30 @@ export function handleReadBoard({
   return { messages: allMsgs.slice(-maxLimit), head };
 }
 
+/**
+ * v2.3 Outer-Loop milestone filter for the foreground `@user-liaison`: wakes only on messages addressing
+ * `@user-liaison` / `@all`, `@coordinator` reports or `[done]` from `@res-controller`, and `[escalate]`,
+ * `[WORKER_TURN_ERROR]`, `[CONVERGENCE_REQUIRED]` interrupts — never on internal worker-to-worker chatter.
+ */
+export function isLiaisonMilestoneMessage(msg) {
+  if (!isPlainObject(msg)) return false;
+  const agent = String(msg.agent || '').toLowerCase();
+  if (agent === USER_LIAISON_NAME) return false;
+  const text = String(msg.text || '');
+  const mentions = Array.isArray(msg.mentions) ? msg.mentions.map((x) => String(x).toLowerCase()) : extractMentions(text);
+  if (mentions.includes(USER_LIAISON_NAME) || mentions.includes('all')) return true;
+  if (msg.escalate === true || /\[(?:escalate|WORKER_TURN_ERROR|CONVERGENCE_REQUIRED)\]/i.test(text)) return true;
+  if (agent === CLUSTER_CONTROLLER_NAME && (mentions.includes('coordinator') || msg.done === true || /\[done\]/i.test(text))) {
+    return true;
+  }
+  return false;
+}
+
 export async function handleSwarmWait({
   cwd = process.cwd(),
   since,
   mentions_only = true,
+  milestone_only = false,
   timeout_sec,
   timeoutMs,
   as = '',
@@ -2669,9 +3320,47 @@ export async function handleSwarmWait({
     .trim()
     .replace(/^@+/, '')
     .toLowerCase();
+  const milestoneMode =
+    milestone_only === true || /^(?:true|1|yes)$/i.test(String(milestone_only ?? '')) || caller === USER_LIAISON_NAME;
+  const visibleMessages = (msgs) => (milestoneMode ? msgs.filter(isLiaisonMilestoneMessage) : msgs);
+  const milestoneExtras = (msgs) =>
+    milestoneMode ? { milestoneOnly: true, internalMessageCount: msgs.length - visibleMessages(msgs).length } : {};
+
+  const checkKickoffReady = () => {
+    if (!milestoneMode) return null;
+    const projState = readProjectConfig(mainRoot, slug);
+    if (!projState.exists || projState.corrupt || !isKickoffApprovalPending(projState.project)) return null;
+    const portfolioAbs = path.join(mainRoot, 'work', 'PORTFOLIO.md');
+    let portfolio = null;
+    try {
+      const st = fs.lstatSync(portfolioAbs);
+      if (st.isSymbolicLink() || !st.isFile() || st.size === 0) return null;
+      portfolio = fs.readFileSync(portfolioAbs, 'utf8');
+    } catch {
+      return null;
+    }
+    const allMsgs = readAllMessages(boardDir);
+    const head = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || 0) : 0;
+    const after = allMsgs.filter((m) => Number(m.seq || 0) > sinceNum);
+    const signal = after.some((m) => {
+      if (String(m.agent || '').toLowerCase() === USER_LIAISON_NAME) return false;
+      const mentions = Array.isArray(m.mentions) ? m.mentions.map((x) => String(x).toLowerCase()) : extractMentions(m.text);
+      return /KICKOFF_READY/.test(String(m.text || '')) || mentions.includes(USER_LIAISON_NAME);
+    });
+    if (!signal) return null;
+    return {
+      woke: true,
+      kickoffReady: true,
+      portfolioPath: 'work/PORTFOLIO.md',
+      portfolio,
+      messages: visibleMessages(after),
+      head,
+      ...milestoneExtras(after),
+    };
+  };
 
   const checkDecisionInterrupt = () => {
-    if (caller !== 'coordinator' && caller !== 'orchestrator') return null;
+    if (caller !== 'coordinator' && caller !== 'orchestrator' && !milestoneMode) return null;
     const projState = readProjectConfig(mainRoot, slug);
     if (!projState.exists || projState.corrupt) {
       return null;
@@ -2696,8 +3385,9 @@ export async function handleSwarmWait({
         interactionMode: projState.project.interactionMode || 'interactive',
         pendingUserDecision: pending,
         decisionBrief,
-        messages: after,
+        messages: visibleMessages(after),
         head,
+        ...milestoneExtras(after),
       };
     }
     if (isRetroApprovalPending(projState.project)) {
@@ -2720,23 +3410,28 @@ export async function handleSwarmWait({
         retroMode: resolveEffectiveRetroMode(projState.project),
         pendingRetroApproval: pending,
         retroReport,
-        messages: after,
+        messages: visibleMessages(after),
         head,
+        ...milestoneExtras(after),
       };
     }
-    return null;
+    return checkKickoffReady();
   };
 
   const checkHit = () => {
     const allMsgs = readAllMessages(boardDir);
     const head = allMsgs.length > 0 ? Number(allMsgs[allMsgs.length - 1].seq || 0) : 0;
     const after = allMsgs.filter((m) => Number(m.seq || 0) > sinceNum);
-    if (after.length === 0) return { hit: false, messages: [], head };
+    if (after.length === 0) return { hit: false, messages: [], head, extras: milestoneExtras(after) };
 
+    if (milestoneMode) {
+      const visible = visibleMessages(after);
+      return { hit: visible.length > 0, messages: visible, head, extras: milestoneExtras(after) };
+    }
     const roster = readBoardRoster(boardDir);
     const groupPrefix = roster.members[caller]?.groupPrefix || null;
     const woke = after.some((m) => messageWakesTarget(m, caller, groupPrefix, mentionsOnly));
-    return { hit: woke, messages: after, head };
+    return { hit: woke, messages: after, head, extras: {} };
   };
 
   // Step 1: 0ms synchronous fast-check BEFORE registering watchers (prevents sleeping through arrived messages or active decision gates!)
@@ -2757,6 +3452,7 @@ export async function handleSwarmWait({
       head: initial.head,
       woke: true,
       elapsedMs: 0,
+      ...initial.extras,
     };
   }
 
@@ -2833,6 +3529,7 @@ export async function handleSwarmWait({
           head: cur.head,
           woke: true,
           elapsedMs: Date.now() - startedAt,
+          ...cur.extras,
         });
       }
     };
@@ -2880,6 +3577,7 @@ export async function handleSwarmWait({
           head: cur.head,
           woke: true,
           elapsedMs: Date.now() - startedAt,
+          ...cur.extras,
         });
         return;
       }
@@ -2887,6 +3585,7 @@ export async function handleSwarmWait({
       const activeWorkers = Object.values(roster.members)
         .filter((m) => m.state === 'working')
         .map((m) => ({ name: m.name, runner: m.runner, pid: m.pid || null }));
+      const leaseActive = readBoardMeta(boardDir).clusterLeaseActive === true;
       finish({
         messages: cur.messages,
         head: cur.head,
@@ -2894,9 +3593,13 @@ export async function handleSwarmWait({
         heartbeat: true,
         status: activeWorkers.length > 0 ? 'still_running' : 'idle_heartbeat',
         active_workers: activeWorkers,
+        ...cur.extras,
+        ...(leaseActive ? { clusterLeaseActive: true, directive: SWARM_CLUSTER_ACTIVE_DIRECTIVE } : {}),
         next_call: {
           tool: 'swarm_wait',
-          arguments: { since: cur.head, mentions_only: mentionsOnly },
+          arguments: milestoneMode
+            ? { since: cur.head, milestone_only: true, as: USER_LIAISON_NAME }
+            : { since: cur.head, mentions_only: mentionsOnly },
         },
       });
     }, effectiveTimeoutMs);
@@ -2911,14 +3614,14 @@ const MCP_TOOLS_MANIFEST = [
   {
     name: 'swarm',
     description:
-      'Manage the Eureka Research Swarm roster, shared/isolated git worktrees, and cross-CLI runners (actions: status, models, add, model, kill, title, merge).',
+      'Manage the Eureka Research Swarm roster, shared/isolated git worktrees, and cross-CLI runners (actions: status, models, add, model, kill, title, merge), plus v2.3 outer-loop liaison primitives: dispatch (lease work/** to @res-controller), talk (multi-turn @user-liaison <-> @res-controller dialogue, waits for milestones), handover (release/re-acquire the cluster lease).',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'models', 'add', 'model', 'kill', 'title', 'merge'],
-          description: 'What to do: status, models, add, model, kill, title, or merge.',
+          enum: ['status', 'models', 'add', 'model', 'kill', 'title', 'merge', 'dispatch', 'talk', 'handover'],
+          description: 'What to do: status, models, add, model, kill, title, merge, dispatch, talk, or handover.',
         },
         name: { type: 'string', description: 'Worker roster name (e.g. res-lead, res-specialist, res-reviewer).' },
         brief: { type: 'string', description: 'Worker assignment brief posted publicly on the board.' },
@@ -2946,6 +3649,14 @@ const MCP_TOOLS_MANIFEST = [
         all: { type: 'boolean', description: 'For models: include all fallback entries.' },
         title: { type: 'string', description: 'Short title for the swarm.' },
         cleanup: { type: 'boolean', description: 'For merge: remove worktree after clean merge.' },
+        message: { type: 'string', description: 'For dispatch/talk: the liaison message sent to @res-controller.' },
+        wait: { type: 'boolean', description: 'For talk: wait for the next @res-controller milestone reply (default true).' },
+        timeout_sec: { type: 'number', description: 'For talk: maximum wait window before returning a heartbeat.' },
+        active: {
+          type: 'boolean',
+          description: 'For handover: false (default) releases the work/** lease to the foreground liaison; true re-activates it.',
+        },
+        note: { type: 'string', description: 'For handover: optional short reason recorded in board meta.' },
       },
       required: ['action'],
     },
@@ -2983,6 +3694,11 @@ const MCP_TOOLS_MANIFEST = [
       properties: {
         since: { type: 'integer', description: 'Highest sequence number already read.' },
         mentions_only: { type: 'boolean', description: 'Wake only on @your-name, @group-prefix, or @all (default true).' },
+        milestone_only: {
+          type: 'boolean',
+          description:
+            'Outer-loop liaison filter: wake only on @user-liaison milestones, @res-controller reports, [escalate]/[WORKER_TURN_ERROR]/[CONVERGENCE_REQUIRED], or governance gates (kickoffReady, userDecisionRequired, retroApprovalRequired); implied when as="user-liaison".',
+        },
         timeout_sec: { type: 'number', description: 'Optional maximum wait window before returning a heartbeat.' },
         as: { type: 'string', description: 'Optional caller role identity.' },
       },
@@ -3083,7 +3799,7 @@ export function startMcpStdioServer({ cwd = process.cwd(), executionMode = '' } 
       try {
         let out;
         if (toolName === 'swarm') {
-          out = handleSwarmAction({
+          out = await handleSwarmAction({
             ...args,
             cwd: effectiveCwd,
             executionMode: args.executionMode || executionMode,
@@ -3295,6 +4011,9 @@ const KNOWN_SWARM_SUBCOMMANDS = new Set([
   'model',
   'kill',
   'merge',
+  'dispatch',
+  'talk',
+  'handover',
   'post',
   'read',
   'wait',
@@ -3302,7 +4021,19 @@ const KNOWN_SWARM_SUBCOMMANDS = new Set([
   'daemon',
 ]);
 
-const CLI_BOOLEAN_FLAGS = new Set(['mcp', 'json', 'all', 'status', 'cleanup', 'harvest', 'once', 'help']);
+const CLI_BOOLEAN_FLAGS = new Set([
+  'mcp',
+  'json',
+  'all',
+  'status',
+  'cleanup',
+  'harvest',
+  'once',
+  'help',
+  'milestone-only',
+  'active',
+  'wait',
+]);
 
 function parseSwarmCliArgs(argv) {
   const positionals = [];
@@ -3344,7 +4075,7 @@ if (isMain) {
 
   if (flags.help) {
     console.log(
-      'Usage: swarm-mcp-server.mjs [--mcp | mcp | title | status | models | add | model | kill | merge | post | read | wait | watch] [--cwd <dir>] [--execution-mode <auto|cli|subagent>] [--json]'
+      'Usage: swarm-mcp-server.mjs [--mcp | mcp | title | status | models | add | model | kill | merge | dispatch | talk | handover | post | read | wait | watch] [--cwd <dir>] [--execution-mode <auto|cli|subagent>] [--json]'
     );
     process.exit(0);
   }
@@ -3384,6 +4115,25 @@ if (isMain) {
             harvest: Boolean(flags.harvest || flags.merge),
             executionMode,
           });
+        } else if (sub === 'dispatch' || sub === 'talk' || sub === 'handover') {
+          const messageText =
+            typeof flags['message-file'] === 'string' && fs.existsSync(flags['message-file'])
+              ? fs.readFileSync(flags['message-file'], 'utf8')
+              : flags.message ?? flags.text ?? flags.brief ?? positionals.slice(1).join(' ');
+          out = await handleSwarmAction({
+            cwd,
+            action: sub,
+            message: String(messageText ?? ''),
+            title: flags.title || '',
+            model: flags.model || '',
+            runner: flags.runner || '',
+            executionMode,
+            wait: flags.wait === undefined ? true : !/^(?:false|0|no)$/i.test(String(flags.wait)),
+            timeout_sec: flags.timeout ?? flags['timeout-sec'],
+            active: flags.active === true || /^(?:true|1|yes)$/i.test(String(flags.active ?? '')),
+            note: flags.note || '',
+            spawnReactorInProcess: sub === 'talk',
+          });
         } else if (sub === 'post') {
           out = handlePostMessage({
             cwd,
@@ -3403,6 +4153,7 @@ if (isMain) {
             cwd,
             since: flags.since ?? 0,
             mentions_only: flags['mentions-only'],
+            milestone_only: flags['milestone-only'],
             timeout_sec: flags.timeout ?? flags['timeout-sec'],
             timeoutMs: flags['timeout-ms'],
             as: flags.as || '',
@@ -3423,7 +4174,7 @@ if (isMain) {
           return;
         } else {
           console.log(
-            'Commands: mcp | title | status | models | add | model | kill | merge | post | read | wait | watch'
+            'Commands: mcp | title | status | models | add | model | kill | merge | dispatch | talk | handover | post | read | wait | watch'
           );
           process.exit(sub ? 2 : 0);
         }

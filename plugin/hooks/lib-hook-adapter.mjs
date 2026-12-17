@@ -515,7 +515,58 @@ export function extractPreWriteTargets(payload = {}, host = 'antigravity') {
   return [...byPath.values()];
 }
 
+const SHELL_COMMAND_ARG_KEYS = ['command', 'cmd', 'CommandLine', 'commandLine', 'command_line', 'script'];
+
+function coerceShellCommandValue(raw) {
+  if (typeof raw === 'string') return raw.trim();
+  if (Array.isArray(raw) && raw.length > 0 && raw.every((x) => typeof x === 'string' || typeof x === 'number')) {
+    return raw.map(String).join(' ').trim();
+  }
+  return '';
+}
+
+function pickShellCommandFrom(obj) {
+  if (!isPlainObject(obj)) return '';
+  for (const key of SHELL_COMMAND_ARG_KEYS) {
+    if (!Object.hasOwn(obj, key)) continue;
+    const val = coerceShellCommandValue(obj[key]);
+    if (val) return val;
+  }
+  return '';
+}
+
+/**
+ * Extracts the shell command string from a Bash / shell / run_command Pre-Tool hook payload across all
+ * 8 host dialects (`tool_input.command`, Antigravity `toolCall.args.CommandLine`, Cursor `command`,
+ * Windsurf `tool_info.command_line`, OpenCode `args.command`). Returns `''` for non-shell tools —
+ * notably write/patch tools such as Codex `apply_patch`, whose `tool_input.command` is a patch body.
+ */
+export function extractPreBashCommand(payload = {}, host = 'antigravity') {
+  if (!isPlainObject(payload)) return '';
+  const toolNames = [payload.tool_name, payload.tool, payload.toolCall?.name]
+    .filter((x) => typeof x === 'string' && x.trim())
+    .map((x) => x.trim().toLowerCase());
+  if (toolNames.some((t) => EXPLICIT_WRITE_TOOL_SET.has(t))) return '';
+
+  if (isPlainObject(payload.toolCall)) {
+    const fromToolCall = pickShellCommandFrom(payload.toolCall.args) || pickShellCommandFrom(payload.toolCall.arguments);
+    if (fromToolCall) return fromToolCall;
+  }
+  const ti = payload.tool_input;
+  if (typeof ti === 'string' && ti.trim() && toolNames.length > 0) return ti.trim();
+  const fromToolInput = pickShellCommandFrom(ti);
+  if (fromToolInput) return fromToolInput;
+  const fromToolInfo = pickShellCommandFrom(payload.tool_info);
+  if (fromToolInfo) return fromToolInfo;
+  const fromArgs = pickShellCommandFrom(payload.args);
+  if (fromArgs) return fromArgs;
+  void host;
+  return pickShellCommandFrom(payload);
+}
+
 const SUFFIX_TO_CANONICAL_ROLE = new Map([
+  ['controller', 'res-controller'],
+  ['res-controller', 'res-controller'],
   ['lead', 'res-lead'],
   ['res-lead', 'res-lead'],
   ['librarian', 'res-librarian'],
@@ -554,6 +605,7 @@ const SUFFIX_TO_CANONICAL_ROLE = new Map([
 ]);
 
 const DIRECT_EUREKA_ROSTER_ROLES = new Set([
+  'res-controller',
   'res-lead',
   'res-librarian',
   'res-methodologist',

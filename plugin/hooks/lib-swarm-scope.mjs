@@ -123,6 +123,16 @@ export function isCuratorRole(role, baseRole) {
   );
 }
 
+/**
+ * `@res-controller` is the internal Swarm cluster controller (v2.3 dual-loop dialogue reactor).
+ * It is NOT the human-facing coordinator: governance approvals stay with the foreground liaison/user.
+ */
+export function isControllerRole(role, baseRole = '') {
+  const r = String(role || '').toLowerCase();
+  const b = String(baseRole || '').toLowerCase() || r.replace(/-\d+$/, '');
+  return r === 'res-controller' || b === 'res-controller';
+}
+
 function isPlannerOrLeadRole(role, baseRole) {
   return (
     role === 'res-lead' ||
@@ -194,6 +204,23 @@ export const BUILT_IN_INVARIANTS = [
     ],
     message: (role, filePath) =>
       `Zero-Trust Planner/Lead Guard: "@${role}" cannot directly edit raw experiments, framework code, or final deliverables ("${filePath}").`,
+  },
+  {
+    name: 'controller-portfolio-plan-and-control-plane-only',
+    matchRole: isControllerRole,
+    allowOnlyGlobs: ['work/PORTFOLIO.md', 'work/plan/**', 'work/topics/*/TOPIC.md', '.eureka-research-swarm/**'],
+    denyGlobs: [
+      'work/topics/*/methods/**',
+      'work/experiments/**',
+      'work/baselines/**',
+      'work/framework/**',
+      'work/deliverables/**',
+      'work/drafts/**',
+      'work/reviews/**',
+      'work/repro-reports/**',
+    ],
+    message: (role, filePath) =>
+      `Zero-Trust Controller Guard: "@${role}" is the internal Swarm cluster controller and may only edit work/PORTFOLIO.md, work/plan/**, work/topics/*/TOPIC.md, and control-plane state (blocked "${filePath}"). Delegate methods, experiments, framework code, reviews, and deliverables to the owning specialist on the swarm board.`,
   },
   {
     name: 'curator-plan-and-memory-only',
@@ -655,6 +682,69 @@ export function readWorktreeLink(cwd = process.cwd(), slug = pluginSlug()) {
 
 export function resolveCanonicalProjectRoot(cwd = process.cwd(), slug = pluginSlug()) {
   return readWorktreeLink(cwd, slug).mainRoot;
+}
+
+// ============================================================================
+// v2.3 Dynamic Swarm-Lease Guard (`board/meta.json` -> `clusterLeaseActive`)
+// ============================================================================
+
+export const SWARM_CLUSTER_ACTIVE_WRITE_CODE = 'SWARM_CLUSTER_ACTIVE_DELEGATE_VIA_CONTROLLER';
+
+/**
+ * Safely reads `<canonicalRoot>/.<slug>/board/meta.json` (non-symlink regular file only).
+ * Returns `null` when absent, unreadable, symlinked, or not a plain JSON object.
+ */
+export function readSwarmBoardMetaSafe(baseDir = process.cwd(), slug = pluginSlug()) {
+  let canonicalBaseDir;
+  try {
+    canonicalBaseDir = readWorktreeLink(baseDir, slug).mainRoot;
+  } catch {
+    return null;
+  }
+  const ctrlDir = path.join(canonicalBaseDir, `.${slug}`);
+  const boardDir = path.join(ctrlDir, 'board');
+  const metaPath = path.join(boardDir, 'meta.json');
+  try {
+    for (const p of [ctrlDir, boardDir]) {
+      const st = fs.lstatSync(p);
+      if (st.isSymbolicLink() || !st.isDirectory()) return null;
+    }
+    const st = fs.lstatSync(metaPath);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `true` iff the canonical project's swarm board currently leases `work/**` to the background
+ * Swarm cluster (`meta.clusterLeaseActive === true`, set by `swarm dispatch|talk`, cleared by `swarm handover`).
+ */
+export function isSwarmClusterLeaseActive(baseDir = process.cwd(), slug = pluginSlug()) {
+  const meta = readSwarmBoardMetaSafe(baseDir, slug);
+  return Boolean(meta && meta.clusterLeaseActive === true);
+}
+
+/**
+ * Foreground (role-less) liaison write guard: while the cluster lease is active, `work/**` inside the
+ * canonical project root is delegated to `@res-controller`. Returns a deny verdict or `null`.
+ */
+function enforceForegroundSwarmLease(normFile, filePath, canonicalBaseDir, slug) {
+  let leaseRoot = isSwarmClusterLeaseActive(canonicalBaseDir, slug) ? canonicalBaseDir : null;
+  if (!leaseRoot) {
+    const ancestorWs = discoverTargetWorkspaceRoot(path.join(canonicalBaseDir, '__probe__'), slug);
+    if (ancestorWs && isSwarmClusterLeaseActive(ancestorWs, slug)) leaseRoot = ancestorWs;
+  }
+  if (!leaseRoot) return null;
+  const normWork = normalizePosix(path.join(leaseRoot, 'work'), leaseRoot).replace(/\/+$/g, '');
+  if (normFile !== normWork && !normFile.startsWith(normWork + '/')) return null;
+  return {
+    allowed: false,
+    code: SWARM_CLUSTER_ACTIVE_WRITE_CODE,
+    reason: `[${slug}-lock] ${SWARM_CLUSTER_ACTIVE_WRITE_CODE}: Research work/** is currently leased to the active Swarm cluster (@res-controller). Do NOT write work/** directly from the foreground liaison session ("${filePath}") — communicate via swarm({ action: "talk" | "dispatch" }), or call swarm({ action: "handover" }) only when the user explicitly asks you to edit directly.`,
+  };
 }
 
 export function ownershipFilePath(cwd) {
@@ -1726,7 +1816,8 @@ function enforceHardKernelInvariants({
       baseRole === 'lead-planner' ||
       baseRole.endsWith('-planner') ||
       role === 'res-lead' ||
-      role === 'lead-planner';
+      role === 'lead-planner' ||
+      isControllerRole(role, baseRole);
     const isFoundry = baseRole === 'role-foundry' || baseRole.endsWith('-foundry') || role === 'role-foundry';
     const isEvolver = baseRole === 'res-evolver' || baseRole.endsWith('-evolver') || role === 'res-evolver';
     const isScheduler = baseRole === 'res-scheduler' || baseRole.endsWith('-scheduler') || role === 'res-scheduler';
@@ -1809,6 +1900,7 @@ function enforceHardKernelInvariants({
 }
 
 const EXPLICIT_ROLE_SUFFIX_MAP = new Map([
+  ['controller', 'res-controller'],
   ['lead', 'res-lead'],
   ['librarian', 'res-librarian'],
   ['methodologist', 'res-methodologist'],
@@ -1832,6 +1924,7 @@ const EXPLICIT_ROLE_SUFFIX_MAP = new Map([
 ]);
 
 const BUILTIN_ROSTER_BASE_SET = new Set([
+  'res-controller',
   'res-lead',
   'res-librarian',
   'res-methodologist',
@@ -2111,6 +2204,11 @@ export function checkSwarmOwnership({
   const inThisTranscript = !inPortableSwarm ? transcriptMatchesThisPlugin(head, slug) : false;
 
   if (!hasOwnershipFile && !projState.exists && !inThisTranscript && !inPortableSwarm) {
+    // v2.3 Dynamic Swarm-Lease Guard still applies to the foreground liaison before project-init
+    if (explicitRole === undefined) {
+      const leaseBlock = enforceForegroundSwarmLease(normFile, filePath, canonicalBaseDir, slug);
+      if (leaseBlock) return leaseBlock;
+    }
     // Fast-path exit: unrelated chat or a different Swarm plugin is running
     return { allowed: true, skipped: true };
   }
@@ -2167,7 +2265,15 @@ export function checkSwarmOwnership({
     if (dynViolation) return dynViolation;
   }
 
-  if (!role) return { allowed: true };
+  if (!role) {
+    // v2.3 Dynamic Swarm-Lease Guard: top-level foreground liaison session (not an authenticated worker or
+    // worktree). Internal TCB/merge evaluations pass `explicitRole` and are never subject to the lease.
+    if (explicitRole === undefined && !worktreeInfo.isWorktree) {
+      const leaseBlock = enforceForegroundSwarmLease(normFile, filePath, canonicalBaseDir, slug);
+      if (leaseBlock) return leaseBlock;
+    }
+    return { allowed: true };
+  }
 
   // Hard Host & CI Config Lock (`C5`): active workers can NEVER create, modify, or delete `.claude`, `.codex`,
   // `.gemini`, `.cursor`, `.agents`, `.vscode`, `.windsurf`, `.opencode`, `.roo`, `.github`, `.mcp.json`, `opencode.json`, `.roomodes`

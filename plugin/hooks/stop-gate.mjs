@@ -233,6 +233,25 @@ export function buildExtRoleContract(extRoleName) {
  * Covers all 13 Eureka CS research roles + 3 legacy template aliases (`planner`, `producer`, `verifier`).
  */
 export const ROLE_CONTRACTS = {
+  // --- v2.3 Internal Swarm Cluster Controller (`@res-controller`) ---
+  controller: {
+    check: (text) => {
+      if (
+        /CONTROLLER_STATUS\s*:|KICKOFF_READY|AWAITING_USER_DECISION|\[done\]/i.test(text) ||
+        /(?:^|[^a-zA-Z0-9._-])@(?:user-liaison|res-[a-z0-9_-]+|fw-[a-z0-9_-]+|role-foundry|ext-[a-z0-9_-]+)\b/i.test(text)
+      ) {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        detail:
+          'missing "CONTROLLER_STATUS: <state>" or an explicit @user-liaison / @res-* / @fw-* / @role-foundry / @ext-* board handoff (or KICKOFF_READY / AWAITING_USER_DECISION / [done])',
+      };
+    },
+    missingReason: (skillName, detail) =>
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, address the next specialist (@res-*/@fw-*) or report to @user-liaison with "CONTROLLER_STATUS: <state>".'}`,
+  },
+
   // --- 13 Built-in CS Research Roles ---
   lead: {
     check: (text, ctx) => {
@@ -831,10 +850,30 @@ function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const INTERIM_DIALOGUE_TAG_RE = /\[(?:ask|discuss|clarify|revise|challenge)\]/i;
+const INTERIM_DIALOGUE_PEER_RE =
+  /(?:^|[^a-zA-Z0-9._-])@(?:res-[a-z0-9_-]+|fw-[a-z0-9_-]+|ext-[a-z0-9_-]+|role-foundry|coordinator|user-liaison)\b/i;
+const TERMINAL_ROLE_STATUS_RE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_STATUS\s*:|\b(?:REPRO_)?VERDICT\s*:|\bEVOLVE_DECISION\s*:/;
+
+/**
+ * v2.3 Inner-Loop Multi-Turn Dialogue Exemption: a worker turn whose output addresses a peer
+ * (`@res-controller`, `@coordinator`, `@user-liaison`, `@res-*`, `@fw-*`, `@ext-*`) with an explicit interim
+ * dialogue tag (`[ask]`, `[discuss]`, `[clarify]`, `[revise]`, `[challenge]`) — and does NOT claim `[done]`
+ * or a terminal `*_STATUS:` / `VERDICT:` — is an interim discussion turn and need not deliver final artifacts yet.
+ */
+export function isInterimDialogueTurn(texts) {
+  const list = (Array.isArray(texts) ? texts : [texts]).filter((t) => typeof t === 'string' && t.trim());
+  if (list.length === 0) return false;
+  const joined = list.join('\n');
+  if (/\[done\]/i.test(joined) || TERMINAL_ROLE_STATUS_RE.test(joined)) return false;
+  return list.some((t) => INTERIM_DIALOGUE_TAG_RE.test(t) && INTERIM_DIALOGUE_PEER_RE.test(t));
+}
+
 function expectedSuffixesForWorkerRole(workerRole) {
   const role = String(workerRole || '').toLowerCase();
   const base = baseShardRole(role);
   if (!role) return [];
+  if (base === 'res-controller') return ['controller'];
   if (isVerifierRole(role, base)) return ['reviewer', 'verifier'];
   if (isReproducerRole(role, base)) return ['reproducer'];
   if (isCuratorRole(role, base)) return ['curator'];
@@ -1174,6 +1213,10 @@ function evaluatePortableStopContract(payload, options, slug) {
   const combined = combinedParts.join('\n');
   const trimmedAssistant = (assistantText || boardCtx.turnTexts[boardCtx.turnTexts.length - 1] || '').trim();
 
+  if (isInterimDialogueTurn(combinedParts)) {
+    return {};
+  }
+
   if (
     trimmedAssistant.endsWith('?') ||
     trimmedAssistant.endsWith('？') ||
@@ -1506,6 +1549,9 @@ export function evaluateStopContract(payload, options = {}) {
 
   const combined = allTexts.join('\n');
   const trimmedLast = (lastPlannerText || lastBoardText).trim();
+  if (isInterimDialogueTurn(allTexts)) {
+    return {};
+  }
   if (
     !trimmedLast ||
     lastPlannerText.trim().endsWith('?') ||

@@ -19,6 +19,7 @@ import {
 } from './lib-hook-adapter.mjs';
 import {
   checkSwarmOwnership,
+  isSwarmClusterLeaseActive,
   ownershipFilePath,
   pluginSlug,
   projectFilePath,
@@ -79,6 +80,7 @@ function safeHasActiveWorkspaceGuard(cwd, sessionId) {
     if (fs.existsSync(path.join(cwd, `.${slug}`, 'worktree-link.json'))) return true;
     if (fs.existsSync(ownershipFilePath(cwd))) return true;
     if (fs.existsSync(projectFilePath(cwd))) return true;
+    if (isSwarmClusterLeaseActive(cwd, slug)) return true;
   } catch {
     return true;
   }
