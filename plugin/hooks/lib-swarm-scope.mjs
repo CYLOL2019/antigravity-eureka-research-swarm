@@ -691,40 +691,68 @@ export function resolveCanonicalProjectRoot(cwd = process.cwd(), slug = pluginSl
 export const SWARM_CLUSTER_ACTIVE_WRITE_CODE = 'SWARM_CLUSTER_ACTIVE_DELEGATE_VIA_CONTROLLER';
 
 /**
- * Safely reads `<canonicalRoot>/.<slug>/board/meta.json` (non-symlink regular file only).
- * Returns `null` when absent, unreadable, symlinked, or not a plain JSON object.
+ * Inspects `<canonicalRoot>/.<slug>/board/meta.json` with fail-closed semantics:
+ *   - Missing (`ENOENT`) `.eureka-research-swarm`, `board`, or `meta.json` -> `{ active: false, corrupt: false, meta: null }`
+ *   - Symlink, non-directory/non-file, corrupt JSON, non-object JSON, or corrupt `worktree-link.json`
+ *     -> `{ active: true, corrupt: true, meta: null }` (fail closed!).
  */
-export function readSwarmBoardMetaSafe(baseDir = process.cwd(), slug = pluginSlug()) {
+export function inspectSwarmBoardLeaseState(baseDir = process.cwd(), slug = pluginSlug()) {
   let canonicalBaseDir;
   try {
     canonicalBaseDir = readWorktreeLink(baseDir, slug).mainRoot;
   } catch {
-    return null;
+    return { active: true, corrupt: true, meta: null };
   }
   const ctrlDir = path.join(canonicalBaseDir, `.${slug}`);
   const boardDir = path.join(ctrlDir, 'board');
   const metaPath = path.join(boardDir, 'meta.json');
-  try {
-    for (const p of [ctrlDir, boardDir]) {
-      const st = fs.lstatSync(p);
-      if (st.isSymbolicLink() || !st.isDirectory()) return null;
+  for (const dirPath of [ctrlDir, boardDir]) {
+    let st;
+    try {
+      st = fs.lstatSync(dirPath);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return { active: false, corrupt: false, meta: null };
+      return { active: true, corrupt: true, meta: null };
     }
-    const st = fs.lstatSync(metaPath);
-    if (st.isSymbolicLink() || !st.isFile()) return null;
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      return { active: true, corrupt: true, meta: null };
+    }
+  }
+  let metaStat;
+  try {
+    metaStat = fs.lstatSync(metaPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { active: false, corrupt: false, meta: null };
+    return { active: true, corrupt: true, meta: null };
+  }
+  if (metaStat.isSymbolicLink() || !metaStat.isFile()) {
+    return { active: true, corrupt: true, meta: null };
+  }
+  try {
     const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-    return isPlainObject(parsed) ? parsed : null;
+    if (!isPlainObject(parsed)) {
+      return { active: true, corrupt: true, meta: null };
+    }
+    return { active: parsed.clusterLeaseActive === true, corrupt: false, meta: parsed };
   } catch {
-    return null;
+    return { active: true, corrupt: true, meta: null };
   }
 }
 
 /**
+ * Safely reads `<canonicalRoot>/.<slug>/board/meta.json` (non-symlink regular file only).
+ * Returns `null` when absent, unreadable, symlinked, or not a plain JSON object.
+ */
+export function readSwarmBoardMetaSafe(baseDir = process.cwd(), slug = pluginSlug()) {
+  return inspectSwarmBoardLeaseState(baseDir, slug).meta;
+}
+
+/**
  * `true` iff the canonical project's swarm board currently leases `work/**` to the background
- * Swarm cluster (`meta.clusterLeaseActive === true`, set by `swarm dispatch|talk`, cleared by `swarm handover`).
+ * Swarm cluster (`meta.clusterLeaseActive === true`) OR `board/meta.json` is corrupt/symlinked (fail closed).
  */
 export function isSwarmClusterLeaseActive(baseDir = process.cwd(), slug = pluginSlug()) {
-  const meta = readSwarmBoardMetaSafe(baseDir, slug);
-  return Boolean(meta && meta.clusterLeaseActive === true);
+  return inspectSwarmBoardLeaseState(baseDir, slug).active;
 }
 
 /**
@@ -1961,12 +1989,15 @@ function parsePortableRoleIdentity(rawValue, slug, requirePluginPrefixForAliases
   if (
     tok === 'coordinator' ||
     tok === 'orchestrator' ||
+    tok === 'user-liaison' ||
     tok === normSlug ||
     tok === `${normSlug}-swarm` ||
     tok === `${normSlug}-coordinator` ||
-    tok === 'ers-coordinator'
+    tok === `${normSlug}-user-liaison` ||
+    tok === 'ers-coordinator' ||
+    tok === 'ers-user-liaison'
   ) {
-    // Never grant coordinator immunity from untrusted stdin `agent_type` (`requirePluginPrefixForAliases === true`)
+    // Never grant coordinator/liaison immunity from untrusted stdin `agent_type` (`requirePluginPrefixForAliases === true`)
     if (!requirePluginPrefixForAliases) {
       return { role: null, isCoordinator: true, matched: true };
     }

@@ -792,7 +792,12 @@ export function verifyAndRollbackPostTurn({
   const effectiveRole = role !== undefined && role !== null && String(role).trim() !== '' ? String(role).trim() : snap.role;
   const normRoleLower = String(effectiveRole || '').trim().replace(/^@+/, '').toLowerCase();
   const baseWorkerRole = baseShardRole(normRoleLower);
-  const isWorkerRole = Boolean(normRoleLower && normRoleLower !== 'coordinator' && normRoleLower !== 'orchestrator');
+  const isWorkerRole = Boolean(
+    normRoleLower &&
+      normRoleLower !== 'coordinator' &&
+      normRoleLower !== 'orchestrator' &&
+      normRoleLower !== 'user-liaison'
+  );
   const isCuratorWorker = isCuratorRole(normRoleLower, baseWorkerRole);
   let canonicalRoot = resolvedCwd;
   try {

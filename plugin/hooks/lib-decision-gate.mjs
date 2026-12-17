@@ -809,7 +809,7 @@ export function assertCoordinatorGovernanceAuthority(cwd = process.cwd(), slug =
     .trim()
     .replace(/^@+/, '')
     .toLowerCase();
-  if (rawRole && rawRole !== 'coordinator' && rawRole !== 'orchestrator') {
+  if (rawRole && rawRole !== 'coordinator' && rawRole !== 'orchestrator' && rawRole !== 'user-liaison') {
     throw makeError(
       'FORBIDDEN_WORKER_GOVERNANCE_APPROVAL',
       `Worker role "@${rawRole}" is forbidden from approving user decisions, approving kickoff, or changing interaction policy.`
@@ -1796,7 +1796,7 @@ export function markDecisionTurnYielded(cwd = process.cwd(), slug = pluginSlug()
     .trim()
     .replace(/^@+/, '')
     .toLowerCase();
-  if (rawRole && rawRole !== 'coordinator' && rawRole !== 'orchestrator') {
+  if (rawRole && rawRole !== 'coordinator' && rawRole !== 'orchestrator' && rawRole !== 'user-liaison') {
     return { flipped: false, reason: 'worker-role-env' };
   }
 

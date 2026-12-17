@@ -11,9 +11,18 @@ import {
 } from '../plugin/hooks/lib-hook-adapter.mjs';
 import {
   checkSwarmOwnership,
+  inspectSwarmBoardLeaseState,
   isControllerRole,
   isSwarmClusterLeaseActive,
 } from '../plugin/hooks/lib-swarm-scope.mjs';
+import {
+  assertCoordinatorGovernanceAuthority,
+  markDecisionTurnYielded,
+  registerActiveCliWorkerLease,
+  unregisterActiveCliWorkerLease,
+} from '../plugin/hooks/lib-decision-gate.mjs';
+import { markRetroTurnYielded } from '../plugin/hooks/lib-retro-curator.mjs';
+import { capturePreTurnSnapshot, verifyAndRollbackPostTurn } from '../plugin/hooks/lib-worktree-guard.mjs';
 import { initProjectWorkspace } from '../plugin/hooks/research-ledger-cli.mjs';
 import {
   classifyForegroundBashCommand,
@@ -315,7 +324,7 @@ test('T181. Black-box fake `codex` binary: Turn 1 `exec` (no -s, --skip-git-repo
         }
         assert.equal(a1.at(-1), '-');
         const lastFile1 = a1[a1.indexOf('-o') + 1];
-        assert.match(path.basename(lastFile1), /^res-librarian-w1-a0-last\.txt$/);
+        assert.match(path.basename(lastFile1), /^res-librarian-w1-a0-\d+-\d+-last\.txt$/);
         assert.equal(fs.existsSync(lastFile1), false, '-o last-message file must be cleaned up after reading');
 
         let msgs = readBoardMessages(ws);
@@ -1176,6 +1185,457 @@ test('T192. Stop-gate interim dialogue exemption: [ask]/[discuss]/[clarify]/[rev
         /DELIVERY_CONTRACT_UNMET/
       );
     });
+  } finally {
+    rmrf(tmp);
+  }
+});
+
+// ============================================================================
+// 5. v2.3 Hardening Regressions (CSO F1..F6 & QA-BUG-1..3 -> T193..T198)
+// ============================================================================
+
+test('T193. [F1 / QA-BUG-2] Zero-Trust Outer-Loop Authority: blocks mid-turn env-stripped CLI worker handover/post, strips untrusted MCP callerRole, and rejects Mode A/B post_message as user-liaison/coordinator', async () => {
+  const tmp = makeTmpDir('eureka-t193-');
+  const ws = path.join(tmp, 'ws');
+  const stateDir = path.join(tmp, 'state');
+  fs.mkdirSync(ws, { recursive: true });
+  try {
+    await withEnv({ SWARM_STATE_ROOT: stateDir, EUREKA_MOCK_RUNNERS_JSON: '{}' }, async () => {
+      handleSwarmAction({ cwd: ws, action: 'dispatch', message: 'Start research lease', title: 'T193' });
+      assert.equal(isSwarmClusterLeaseActive(ws), true);
+      const shareAdd = handleSwarmAction({
+        cwd: ws,
+        action: 'add',
+        name: 'res-specialist',
+        workspace: 'share',
+        brief: '[swarm:eureka-research-swarm] Run experiment b1',
+      });
+      const wtDir = shareAdd.added[0].cwd;
+
+      // Trip reactorPaused to verify spoofed post_message cannot clear it
+      const metaPath = path.join(ws, `.${SLUG}`, 'board', 'meta.json');
+      const metaBefore = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      metaBefore.reactorPaused = true;
+      metaBefore.reactorPausedReason = 'CONVERGENCE_REQUIRED';
+      fs.writeFileSync(metaPath, JSON.stringify(metaBefore, null, 2), 'utf8');
+
+      // (a) Repro A: Active CLI worker PID lease + env-strip from both share worktree cwd AND mainRoot
+      registerActiveCliWorkerLease({
+        pid: process.pid,
+        name: 'res-specialist',
+        mainRoot: ws,
+        cwd: wtDir,
+        slug: SLUG,
+      });
+      try {
+        const strippedEnv = cleanHookEnv(stateDir, { EUREKA_MOCK_RUNNERS_JSON: '{}' });
+        for (const runOpts of [
+          { args: ['handover', '--json'], cwd: wtDir },
+          { args: ['handover', '--cwd', ws, '--json'], cwd: tmp },
+          { args: ['dispatch', '--cwd', ws, '--message', 'hijack', '--json'], cwd: tmp },
+          { args: ['talk', '--cwd', ws, '--message', 'hijack', '--wait=false', '--json'], cwd: tmp },
+          { args: ['post', '--cwd', ws, '--as', 'user-liaison', '--text', 'spoof resume', '--json'], cwd: tmp },
+          { args: ['post', '--cwd', ws, '--text', 'implicit coordinator spoof', '--json'], cwd: tmp },
+          { args: ['kill', '--cwd', ws, '--name', 'res-controller', '--json'], cwd: tmp },
+          { args: ['title', '--cwd', ws, '--title', 'pwned', '--json'], cwd: tmp },
+        ]) {
+          const r = runNode(SWARM_MCP, runOpts.args, { env: strippedEnv, cwd: runOpts.cwd });
+          assert.equal(r.status, 2, `env-stripped active worker must fail: ${runOpts.args.join(' ')}`);
+          assert.equal(JSON.parse(r.stdout).code, 'FORBIDDEN_SWARM_ACTION');
+        }
+      } finally {
+        unregisterActiveCliWorkerLease(process.pid);
+      }
+      assert.equal(isSwarmClusterLeaseActive(ws), true);
+      assert.equal(JSON.parse(fs.readFileSync(metaPath, 'utf8')).reactorPaused, true);
+
+      // (b) Repro B & C: MCP JSON-RPC strips `callerRole` & blocks `post_message({ as: "user-liaison" | "coordinator" })`
+      const workerMcpEnv = cleanHookEnv(stateDir, {
+        EUREKA_MOCK_RUNNERS_JSON: '{}',
+        EUREKA_SWARM_ROLE: 'res-specialist',
+      });
+      const rpc = [
+        { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'swarm', arguments: { action: 'handover', callerRole: 'user-liaison', cwd: ws } },
+        },
+        {
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'swarm', arguments: { action: 'kill', name: 'res-controller', callerRole: 'coordinator', cwd: ws } },
+        },
+        {
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: { name: 'post_message', arguments: { as: 'user-liaison', text: 'spoof liaison', cwd: ws } },
+        },
+        {
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: { name: 'post_message', arguments: { as: 'coordinator', text: 'spoof coord', cwd: ws } },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n');
+      const mcp = runNode(SWARM_MCP, ['--mcp', '--cwd', ws], { input: `${rpc}\n`, env: workerMcpEnv });
+      const replies = new Map(
+        mcp.stdout
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((l) => JSON.parse(l))
+          .map((o) => [o.id, o])
+      );
+      for (const id of [2, 3, 4, 5]) {
+        const res = replies.get(id).result;
+        assert.equal(res.isError, true, `RPC #${id} must return isError: true`);
+        assert.equal(res.structuredContent.code, 'FORBIDDEN_SWARM_ACTION');
+      }
+      assert.equal(isSwarmClusterLeaseActive(ws), true);
+      assert.equal(JSON.parse(fs.readFileSync(metaPath, 'utf8')).reactorPaused, true);
+      assert.equal(
+        readBoardMessages(ws).some((m) => /spoof liaison|spoof coord|spoof resume/.test(m.text)),
+        false
+      );
+
+      // Direct JS call with worktree cwd cannot escalate via `callerRole` or `as`
+      assert.throws(
+        () => handleSwarmAction({ cwd: wtDir, action: 'handover', callerRole: 'user-liaison' }),
+        /FORBIDDEN_SWARM_ACTION/
+      );
+      assert.throws(
+        () => handlePostMessage({ cwd: wtDir, as: 'user-liaison', text: 'worktree spoof' }),
+        /FORBIDDEN_SWARM_ACTION/
+      );
+    });
+  } finally {
+    rmrf(tmp);
+  }
+});
+
+test('T194. [F2 / QA-BUG-1] Foreground pre-tool-bash.mjs blocks direct ./work/run.sh & work\\run.bat executables, inline code (-c/-e/eval), shell wrappers (bash -c / pwsh -Command / EncodedCommand / cmd /c), subshells, git -C, and trailing \\" quotes', async () => {
+  const tmp = makeTmpDir('eureka-t194-');
+  const stateDir = path.join(tmp, 'state');
+  try {
+    await withEnv({ SWARM_STATE_ROOT: stateDir, EUREKA_MOCK_RUNNERS_JSON: '{}' }, async () => {
+      initProjectWorkspace({ cwd: tmp, mode: 'greenfield', autoApproveKickoff: true });
+      handleSwarmAction({ cwd: tmp, action: 'dispatch', message: 'Activate lease for T194' });
+      const hookEnv = cleanHookEnv(stateDir);
+
+      const bypassPayloads = [
+        './work/run.sh',
+        'work\\run.bat',
+        `${path.join(tmp, 'work', 'run.sh')}`,
+        'cd work && run.bat',
+        `node -e "require('fs').writeFileSync('work/pwn.txt', '1')"`,
+        `node -e "require('fs').writeFileSync(process.argv[1],'x')" work/PORTFOLIO.md`,
+        `bun -e "await Bun.write('work/pwn.txt','1')"`,
+        `deno eval "Deno.writeTextFileSync('work/pwn.txt','1')"`,
+        `python -c "open('work/pwn.txt','w').write('1')"`,
+        `python3.12 -c "open('work/pwn.txt','w').write('1')"`,
+        `perl -e "open(F,'>work/pwn.txt')"`,
+        `bash -c "echo 1 > work/pwn.txt"`,
+        `bash -lc "python work/experiments/train.py"`,
+        `sh -c 'rm -rf "$1"' _ work/plan`,
+        `pwsh -Command "Set-Content work\\plan\\pwn.md hack"`,
+        `powershell -NoProfile -EncodedCommand ZWNobw==`,
+        `cmd /c "rmdir /s /q work"`,
+        '(rm -rf work)',
+        '{ rm -rf work; }',
+        'echo $(python work/experiments/train.py)',
+        'echo `python work/experiments/train.py`',
+        'git -C . checkout -- work/',
+        'git --no-pager clean -fd work/',
+        'git -C work reset --hard',
+        'rmdir /s /q "work\\"',
+      ];
+
+      for (const cmd of bypassPayloads) {
+        const payload = {
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Bash',
+          tool_input: { command: cmd },
+          cwd: tmp,
+        };
+        const unit = evaluatePreBashGuard(payload, { env: hookEnv });
+        assert.equal(unit.allowed, false, `evaluatePreBashGuard must block: ${cmd}`);
+        assert.equal(unit.code, 'SWARM_CLUSTER_ACTIVE_BASH_DELEGATE_REQUIRED');
+      }
+
+      // Live CLI subprocess verification across all 6 QA-BUG-1 exact repro vectors
+      for (const cliCmd of [
+        './work/run.sh',
+        'work\\run.bat',
+        `node -e "require('fs').writeFileSync('work/pwn.txt', '1')"`,
+        `python -c "open('work/pwn.txt','w').write('1')"`,
+        `bash -c "echo 1 > work/pwn.txt"`,
+        `pwsh -Command "Set-Content work\\plan\\pwn.md hack"`,
+      ]) {
+        const cli = runNode(PRE_BASH_HOOK, ['--host', 'claude'], {
+          input: JSON.stringify({
+            hook_event_name: 'PreToolUse',
+            tool_name: 'Bash',
+            tool_input: { command: cliCmd },
+            cwd: tmp,
+          }),
+          env: hookEnv,
+        });
+        assert.equal(cli.status, 0);
+        assert.match(cli.stdout, /"permissionDecision":"deny"/, `CLI pre-tool-bash must deny: ${cliCmd}`);
+      }
+
+      // Safe governance & non-work inline checks remain allowed
+      for (const safeCmd of [
+        `node -e "console.log(1 + 1)"`,
+        `node "${SWARM_MCP}" talk --cwd . --message "work/PORTFOLIO.md"`,
+        'git -C . diff -- work/',
+      ]) {
+        const res = evaluatePreBashGuard(
+          { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: safeCmd }, cwd: tmp },
+          { env: hookEnv }
+        );
+        assert.equal(res.allowed, true, `must still allow safe command: ${safeCmd}`);
+      }
+    });
+  } finally {
+    rmrf(tmp);
+  }
+});
+
+test('T195. [F3] Fail-closed lease enforcement on empty/malformed Pre-Bash payloads and corrupt/non-object board/meta.json', async () => {
+  const tmp = makeTmpDir('eureka-t195-');
+  const unleased = makeTmpDir('eureka-t195-free-');
+  const stateDir = path.join(tmp, 'state');
+  try {
+    await withEnv({ SWARM_STATE_ROOT: stateDir, EUREKA_MOCK_RUNNERS_JSON: '{}' }, async () => {
+      handleSwarmAction({ cwd: tmp, action: 'dispatch', message: 'Lease active' });
+      const hookEnv = cleanHookEnv(stateDir);
+
+      // (a) Empty stdin, malformed JSON with `"cwd"`, non-object JSON, and missing-command Bash payload fail closed
+      const emptyStdin = runNode(PRE_BASH_HOOK, ['--host', 'claude'], { input: '', env: hookEnv, cwd: tmp });
+      assert.match(emptyStdin.stdout, /"permissionDecision":"deny"/);
+
+      const brokenJson = runNode(PRE_BASH_HOOK, ['--host', 'claude'], {
+        input: `{"cwd":${JSON.stringify(tmp)},"tool_input":BROKEN`,
+        env: hookEnv,
+        cwd: unleased,
+      });
+      assert.match(brokenJson.stdout, /"permissionDecision":"deny"/);
+
+      const arrayStdin = runNode(PRE_BASH_HOOK, ['--host', 'claude'], { input: '[]', env: hookEnv, cwd: tmp });
+      assert.match(arrayStdin.stdout, /"permissionDecision":"deny"/);
+
+      const missingCmd = runNode(PRE_BASH_HOOK, ['--host', 'claude'], {
+        input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {}, cwd: tmp }),
+        env: hookEnv,
+      });
+      assert.match(missingCmd.stdout, /"permissionDecision":"deny"/);
+
+      // Unleased workspace stays non-disruptive
+      const freeEmpty = runNode(PRE_BASH_HOOK, ['--host', 'claude'], { input: '', env: hookEnv, cwd: unleased });
+      assert.equal(freeEmpty.stdout.trim(), '');
+
+      // (b) Corrupt or non-object `board/meta.json` fails closed across `isSwarmClusterLeaseActive`, write guard & bash guard
+      const metaPath = path.join(tmp, `.${SLUG}`, 'board', 'meta.json');
+      for (const badContent of ['{corrupt_json', '[]', '"not-an-object"']) {
+        fs.writeFileSync(metaPath, badContent, 'utf8');
+        const st = inspectSwarmBoardLeaseState(tmp, SLUG);
+        assert.equal(st.corrupt, true);
+        assert.equal(st.active, true);
+        assert.equal(isSwarmClusterLeaseActive(tmp), true);
+        assert.equal(
+          checkSwarmOwnership({ filePath: 'work/PORTFOLIO.md', cwd: tmp, toolName: 'write_file' }).code,
+          'SWARM_CLUSTER_ACTIVE_DELEGATE_VIA_CONTROLLER'
+        );
+        assert.equal(
+          evaluatePreBashGuard(
+            { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'python work/x.py' }, cwd: tmp },
+            { env: hookEnv }
+          ).allowed,
+          false
+        );
+      }
+    });
+  } finally {
+    rmrf(tmp);
+    rmrf(unleased);
+  }
+});
+
+test('T196. [F4 / QA-BUG-3] stop-gate.mjs enforces @res-controller physical disk & doc-purity checks and blocks non-controller [discuss] KICKOFF_READY milestone spoofing', async () => {
+  const tmp = makeTmpDir('eureka-t196-');
+  const stateDir = path.join(tmp, 'state');
+  const stopGateScript = path.join(PLUGIN_DIR, 'hooks', 'stop-gate.mjs');
+  try {
+    await withEnv({ SWARM_STATE_ROOT: stateDir, EUREKA_MOCK_RUNNERS_JSON: '{}' }, async () => {
+      const ctrlCli = (msg) =>
+        runNode(stopGateScript, ['--host', 'claude'], {
+          input: JSON.stringify({
+            hook_event_name: 'Stop',
+            cwd: tmp,
+            session_id: `s-${Math.random()}`,
+            last_assistant_message: msg,
+          }),
+          env: cleanHookEnv(stateDir, { EUREKA_SWARM_ROLE: 'res-controller' }),
+        });
+
+      // (a) Empty workspace: hallucinated COMPLETED / KICKOFF_READY / DECISION / RETRO / invalid status are all blocked
+      for (const badMsg of [
+        '@user-liaison [done] CONTROLLER_STATUS: COMPLETED paper-kit is ready!',
+        '@user-liaison CONTROLLER_STATUS: AWAITING_USER KICKOFF_READY work/PORTFOLIO.md ready!',
+        '@user-liaison CONTROLLER_STATUS: AWAITING_USER USER_DECISION_REQUIRED please choose A or B',
+        '@user-liaison CONTROLLER_STATUS: AWAITING_USER RETRO_APPROVAL_REQUIRED please review',
+        '@user-liaison CONTROLLER_STATUS: BOGUS',
+        '@user-liaison KICKOFF_READY without status line',
+        '@user-liaison [done] CONTROLLER_STATUS: DISPATCHED',
+      ]) {
+        const res = ctrlCli(badMsg);
+        assert.match(res.stdout, /"decision":"block"/, `stop-gate must block controller msg: ${badMsg}`);
+      }
+
+      // (b) Jargon-polluted PORTFOLIO.md fails checkHumanDocs under KICKOFF_READY; clean Chinese PORTFOLIO.md passes
+      fs.mkdirSync(path.join(tmp, 'work'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmp, 'work', 'PORTFOLIO.md'),
+        '# 开题简报\n包含机器黑话 passedGuardrails 与 configFingerprint\n',
+        'utf8'
+      );
+      assert.match(
+        ctrlCli('@user-liaison CONTROLLER_STATUS: AWAITING_USER KICKOFF_READY work/PORTFOLIO.md ready!').stdout,
+        /"decision":"block"/
+      );
+
+      fs.writeFileSync(
+        path.join(tmp, 'work', 'PORTFOLIO.md'),
+        '# 开题调研简报（PORTFOLIO）\n## 1. 候选方向\n- 方向一：面向长上下文推理的显存压缩方法。\n',
+        'utf8'
+      );
+      assert.equal(
+        ctrlCli('@user-liaison CONTROLLER_STATUS: AWAITING_USER KICKOFF_READY work/PORTFOLIO.md ready!').stdout.trim(),
+        ''
+      );
+
+      // (c) COMPLETED passes once non-empty deliverable exists on disk
+      fs.mkdirSync(path.join(tmp, 'work', 'deliverables', 'paper-kit'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'work', 'deliverables', 'paper-kit', 'REPORT.md'), '# 研究总结\n通过验证。\n', 'utf8');
+      assert.equal(
+        ctrlCli('@user-liaison [done] CONTROLLER_STATUS: COMPLETED paper-kit is ready!').stdout.trim(),
+        ''
+      );
+
+      // (d) Non-controller worker cannot abuse `[discuss] KICKOFF_READY` or `@user-liaison [discuss]` to bypass ROLE_CONTRACTS.lead
+      assert.equal(isInterimDialogueTurn('@user-liaison [discuss] KICKOFF_READY'), false);
+      assert.equal(isInterimDialogueTurn('@user-liaison [discuss] hello', { role: 'res-lead' }), false);
+      fs.writeFileSync(
+        path.join(tmp, 'work', 'PORTFOLIO.md'),
+        '# 违规简报\npassedGuardrails 机器黑话泄漏\n',
+        'utf8'
+      );
+      const leadSpoof = evaluateStopContract(
+        { cwd: tmp },
+        {
+          explicitRole: 'res-lead',
+          cwd: tmp,
+          assistantText: '@user-liaison [discuss] KICKOFF_READY',
+          stateless: true,
+        }
+      );
+      assert.equal(leadSpoof.decision, 'continue');
+    });
+  } finally {
+    rmrf(tmp);
+  }
+});
+
+test('T197. [F5] Consistent user-liaison role normalization across governance, hook-adapter, swarm-scope, worktree-guard, and stop-gate modules', async () => {
+  const tmp = makeTmpDir('eureka-t197-');
+  const stateDir = path.join(tmp, 'state');
+  try {
+    await withEnv({ SWARM_STATE_ROOT: stateDir, EUREKA_MOCK_RUNNERS_JSON: '{}' }, async () => {
+      // Untrusted `agent_type` must NEVER grant coordinator/liaison immunity
+      for (const untrusted of ['user-liaison', `${SLUG}:user-liaison`, `${SLUG}-user-liaison`, 'ers-user-liaison', 'ers:user-liaison']) {
+        const parsed = normalizeAgentTypeToRole(untrusted, SLUG);
+        assert.deepEqual(parsed, { role: null, isCoordinator: false, matchedPlugin: false });
+      }
+      // Trusted `EUREKA_SWARM_ROLE=user-liaison` normalizes to outer liaison/coordinator (`role: null, isCoordinator: true`)
+      assert.deepEqual(normalizeExplicitRoleEnv('user-liaison', SLUG), { role: null, isCoordinator: true, active: true });
+      assert.deepEqual(normalizeExplicitRoleEnv(`${SLUG}:user-liaison`, SLUG), {
+        role: null,
+        isCoordinator: true,
+        active: true,
+      });
+
+      initProjectWorkspace({ cwd: tmp, mode: 'greenfield', requireKickoff: true });
+      fs.mkdirSync(path.join(tmp, 'work'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'work', 'PORTFOLIO.md'), '# 开题简报\n- 方向一：缓存压缩。\n', 'utf8');
+
+      await withEnv(
+        { SWARM_STATE_ROOT: stateDir, EUREKA_MOCK_RUNNERS_JSON: '{}', EUREKA_SWARM_ROLE: 'user-liaison' },
+        async () => {
+          // Governance authority & yield markers treat `EUREKA_SWARM_ROLE=user-liaison` as foreground liaison
+          assert.doesNotThrow(() => assertCoordinatorGovernanceAuthority(tmp, SLUG));
+          assert.notEqual(markDecisionTurnYielded(tmp, SLUG).reason, 'worker-role-env');
+          assert.notEqual(markRetroTurnYielded(tmp, SLUG).reason, 'worker-role-env');
+
+          // Foreground lease guard STILL blocks `work/**` writes when `EUREKA_SWARM_ROLE=user-liaison`
+          handleSwarmAction({ cwd: tmp, action: 'dispatch', message: 'Lease work/**' });
+          const writeRes = checkSwarmOwnership({ filePath: 'work/PORTFOLIO.md', cwd: tmp, toolName: 'write_file' });
+          assert.equal(writeRes.allowed, false);
+          assert.equal(writeRes.code, 'SWARM_CLUSTER_ACTIVE_DELEGATE_VIA_CONTROLLER');
+
+          // Worktree guard treats `user-liaison` as non-worker
+          const snap = capturePreTurnSnapshot({ cwd: tmp, role: 'user-liaison', sessionId: 'liaison-s1' });
+          fs.writeFileSync(path.join(tmp, 'README.md'), '# Liaison edit\n', 'utf8');
+          const guardRes = verifyAndRollbackPostTurn({
+            snapshotId: snap.snapshotId,
+            snapshot: snap.snapshot,
+            cwd: tmp,
+            role: 'user-liaison',
+            cleanupSnapshot: true,
+          });
+          assert.deepEqual(guardRes.rolledBackFiles, []);
+        }
+      );
+    });
+  } finally {
+    rmrf(tmp);
+  }
+});
+
+test('T198. [F6] install.mjs --doctor verifies pre-tool-bash.mjs in central runtime hub and codex -o rejects unremovable path collisions', async () => {
+  const tmp = makeTmpDir('eureka-t198-');
+  const tmpHome = path.join(tmp, 'home');
+  const installCli = path.join(REPO_ROOT, 'install.mjs');
+  fs.mkdirSync(tmpHome, { recursive: true });
+  try {
+    const inst = runNode(installCli, ['--home', tmpHome, '--target', 'claude', '--skip-tests'], {
+      env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome },
+    });
+    assert.equal(inst.status, 0, inst.stderr);
+
+    const docOk = JSON.parse(
+      runNode(installCli, ['--home', tmpHome, '--doctor', '--json'], {
+        env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome },
+      }).stdout
+    );
+    assert.equal(docOk.ok, true);
+    assert.equal(docOk.checks.find((c) => c.check === 'central-runtime-hub').ok, true);
+
+    // Removing `runtime/hooks/pre-tool-bash.mjs` must turn `central-runtime-hub` red
+    const runtimeBashHook = path.join(tmpHome, `.${SLUG}`, 'runtime', 'hooks', 'pre-tool-bash.mjs');
+    fs.unlinkSync(runtimeBashHook);
+    const docMissing = runNode(installCli, ['--home', tmpHome, '--doctor', '--json'], {
+      env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome },
+    });
+    const parsedMissing = JSON.parse(docMissing.stdout);
+    assert.equal(parsedMissing.ok, false);
+    assert.equal(parsedMissing.checks.find((c) => c.check === 'central-runtime-hub').ok, false);
   } finally {
     rmrf(tmp);
   }

@@ -46,9 +46,11 @@ import {
 } from './lib-swarm-scope.mjs';
 import {
   DECISION_BRIEF_REL_PATH,
+  findActiveWorkingCliWorker,
   isKickoffApprovalPending,
   isUserDecisionPending,
   registerActiveCliWorkerLease,
+  resolveAuthenticatedCliWorkerLease,
   unregisterActiveCliWorkerLease,
 } from './lib-decision-gate.mjs';
 import {
@@ -812,6 +814,122 @@ function assertSafeNonSymlinkAncestors(rootDir, relPosix, slug) {
  * Harvests changes from a worker's `share` / `branch` git worktree into `<mainRoot>`,
  * validating EVERY changed file through `checkSwarmOwnership` and rejecting out-of-scope edits.
  */
+function isOuterIdentityName(roleStr) {
+  return roleStr === 'coordinator' || roleStr === 'orchestrator' || roleStr === USER_LIAISON_NAME;
+}
+
+function readWorktreeIdentitySafe(targetCwd, slug) {
+  try {
+    return readWorktreeLink(path.resolve(targetCwd), slug);
+  } catch {
+    return { isWorktree: true, worker: 'corrupt-worktree', mainRoot: path.resolve(targetCwd) };
+  }
+}
+
+/**
+ * Resolves caller identity with Zero-Trust binding priority:
+ *   1. Authenticated `EUREKA_SWARM_TURN_TOKEN` PID lease
+ *   2. Isolated worker `worktree-link.json` (`cwd` or `process.cwd()`)
+ *   3. Non-outer `EUREKA_SWARM_ROLE` env var
+ *   4. Fallback `requestedCaller` / outer identity
+ * Also reports whether ANY background worker signal or active CLI worker PID lease is present so
+ * workers can NEVER escalate to `coordinator` / `orchestrator` / `user-liaison`.
+ */
+function resolveSwarmCallerContext({ cwd, mainRoot, slug, requestedCaller = '' }) {
+  const req = String(requestedCaller || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+  const envRole = String(process.env.EUREKA_SWARM_ROLE || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+  const workerModeCli = String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli';
+  const swarmActiveFlag = String(process.env.EUREKA_SWARM_ACTIVE || '').trim() === '1';
+  const rawTurnToken = String(process.env.EUREKA_SWARM_TURN_TOKEN || '').trim();
+  const tokenLease = rawTurnToken ? resolveAuthenticatedCliWorkerLease(mainRoot, rawTurnToken, slug) : null;
+  const wtCwd = readWorktreeIdentitySafe(cwd, slug);
+  const wtProc = readWorktreeIdentitySafe(process.cwd(), slug);
+  const activeCliWorker = findActiveWorkingCliWorker(mainRoot, slug);
+
+  const boundWorker =
+    (tokenLease && tokenLease.name ? String(tokenLease.name).trim().toLowerCase() : '') ||
+    (wtCwd.isWorktree && wtCwd.worker ? String(wtCwd.worker).trim().toLowerCase() : '') ||
+    (wtProc.isWorktree && wtProc.worker ? String(wtProc.worker).trim().toLowerCase() : '') ||
+    (envRole && !isOuterIdentityName(envRole) ? envRole : '');
+
+  const hasWorkerBoundarySignal =
+    Boolean(boundWorker) ||
+    workerModeCli ||
+    swarmActiveFlag ||
+    Boolean(rawTurnToken) ||
+    wtCwd.isWorktree ||
+    wtProc.isWorktree ||
+    Boolean(activeCliWorker);
+
+  const effectiveCaller =
+    boundWorker ||
+    req ||
+    envRole ||
+    (activeCliWorker ? String(activeCliWorker.name).trim().toLowerCase() : workerModeCli ? 'cli-worker' : 'coordinator');
+
+  const isCoordinatorCaller =
+    !hasWorkerBoundarySignal && (effectiveCaller === 'coordinator' || effectiveCaller === 'orchestrator');
+
+  return {
+    effectiveCaller,
+    isCoordinatorCaller,
+    boundWorker,
+    workerModeCli,
+    swarmActiveFlag,
+    hasTurnToken: Boolean(rawTurnToken),
+    wtCwd,
+    wtProc,
+    activeCliWorker,
+    hasWorkerBoundarySignal,
+  };
+}
+
+function assertOuterAuthorityOrThrow(actionLabel, callerCtx) {
+  if (callerCtx.workerModeCli) {
+    throw makeError(
+      'FORBIDDEN_SWARM_ACTION',
+      `Background CLI swarm workers cannot execute "${actionLabel}" (caller "@${callerCtx.effectiveCaller}").`
+    );
+  }
+  if (callerCtx.boundWorker) {
+    throw makeError(
+      'FORBIDDEN_SWARM_ACTION',
+      `Worker "@${callerCtx.boundWorker}" is forbidden from executing outer-loop/liaison action "${actionLabel}".`
+    );
+  }
+  if (callerCtx.wtCwd.isWorktree || callerCtx.wtProc.isWorktree) {
+    const wtOwner = callerCtx.wtCwd.worker || callerCtx.wtProc.worker || 'worktree-worker';
+    throw makeError(
+      'FORBIDDEN_SWARM_ACTION',
+      `Isolated worker worktree ("@${wtOwner}") cannot execute outer-loop/liaison action "${actionLabel}".`
+    );
+  }
+  if (callerCtx.swarmActiveFlag || callerCtx.hasTurnToken) {
+    throw makeError(
+      'FORBIDDEN_SWARM_ACTION',
+      `Active background worker environment cannot execute outer-loop/liaison action "${actionLabel}".`
+    );
+  }
+  if (callerCtx.activeCliWorker) {
+    throw makeError(
+      'FORBIDDEN_SWARM_ACTION',
+      `Outer-loop/liaison action "${actionLabel}" rejected while background CLI worker "@${callerCtx.activeCliWorker.name}" (pid=${callerCtx.activeCliWorker.pid}) is actively executing a turn.`
+    );
+  }
+  if (!isOuterIdentityName(callerCtx.effectiveCaller)) {
+    throw makeError(
+      'FORBIDDEN_SWARM_ACTION',
+      `Only the foreground @${USER_LIAISON_NAME} / coordinator may execute "${actionLabel}" (caller "@${callerCtx.effectiveCaller}").`
+    );
+  }
+}
+
 export function mergeWorktreeToMain({
   cwd = process.cwd(),
   name,
@@ -825,12 +943,8 @@ export function mergeWorktreeToMain({
   if (!workerName) {
     throw makeError('MISSING_WORKER_NAME', 'Worker "name" is required for merge.');
   }
-  const effectiveCaller =
-    String(callerRole || process.env.EUREKA_SWARM_ROLE || 'coordinator')
-      .trim()
-      .replace(/^@+/, '')
-      .toLowerCase() || 'coordinator';
-  const isCoordinatorCaller = effectiveCaller === 'coordinator' || effectiveCaller === 'orchestrator';
+  const callerCtx = resolveSwarmCallerContext({ cwd, mainRoot, slug, requestedCaller: callerRole });
+  const { effectiveCaller, isCoordinatorCaller } = callerCtx;
 
   return withBoardLock(boardDir, () => {
     const meta = readBoardMeta(boardDir);
@@ -1425,15 +1539,15 @@ function spawnCliAttempt({
         /* non-fatal */
       }
     }
-    if (effectiveLastMessageFile) {
-      try {
-        fs.rmSync(effectiveLastMessageFile, { force: true });
-      } catch {
-        /* ignore */
-      }
-    }
     let cliArgs;
     try {
+      if (effectiveLastMessageFile) {
+        try {
+          fs.unlinkSync(effectiveLastMessageFile);
+        } catch (rmErr) {
+          if (rmErr && rmErr.code !== 'ENOENT') throw rmErr;
+        }
+      }
       cliArgs = buildCliInvocationArgs(
         member.runner,
         member.model,
@@ -1828,7 +1942,10 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
       });
       const taskFilePath = path.join(tasksDir, `${workerName}-w${claimed.member.wakeCount}-a${attempt}.md`);
       fs.writeFileSync(taskFilePath, promptText, 'utf8');
-      const lastMessageFilePath = path.join(tasksDir, `${workerName}-w${claimed.member.wakeCount}-a${attempt}-last.txt`);
+      const lastMessageFilePath = path.join(
+        tasksDir,
+        `${workerName}-w${claimed.member.wakeCount}-a${attempt}-${process.pid}-${Date.now()}-last.txt`
+      );
 
       const runRes = await spawnCliAttempt({
         mainRoot,
@@ -2068,17 +2185,13 @@ function classifyReactorWave({ boardDir, mainRoot, slug, headBefore, progressCha
     if (m.done === true || /\[done\]/i.test(text) || TERMINAL_STATUS_RE.test(text)) return 'progress';
     if (/KICKOFF_READY|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED/i.test(text)) return 'progress';
   }
-  try {
-    const projState = readProjectConfig(mainRoot, slug);
-    if (
-      projState.exists &&
-      !projState.corrupt &&
-      (isUserDecisionPending(projState.project) || isRetroApprovalPending(projState.project))
-    ) {
-      return 'progress';
-    }
-  } catch {
-    /* ignore */
+  const projState = readProjectConfig(mainRoot, slug);
+  if (
+    projState.exists &&
+    !projState.corrupt &&
+    (isUserDecisionPending(projState.project) || isRetroApprovalPending(projState.project))
+  ) {
+    return 'progress';
   }
   return 'chatter';
 }
@@ -2338,19 +2451,8 @@ function buildControllerBootstrapBrief(slug) {
   ].join('\n');
 }
 
-function assertLiaisonActionAuthority(act, effectiveCaller) {
-  if (String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') {
-    throw makeError(
-      'FORBIDDEN_SWARM_ACTION',
-      `Background CLI swarm workers cannot call swarm "${act}" (outer-loop liaison primitive; caller "@${effectiveCaller}").`
-    );
-  }
-  if (!['coordinator', 'orchestrator', USER_LIAISON_NAME].includes(effectiveCaller)) {
-    throw makeError(
-      'FORBIDDEN_SWARM_ACTION',
-      `Only the foreground @${USER_LIAISON_NAME} / coordinator may call swarm "${act}" (caller "@${effectiveCaller}").`
-    );
-  }
+function assertLiaisonActionAuthority(act, callerCtx) {
+  assertOuterAuthorityOrThrow(`swarm "${act}"`, callerCtx);
 }
 
 /**
@@ -2548,15 +2650,11 @@ export function handleSwarmAction({
   const boardDir = boardDirPath(mainRoot, slug);
   const act = String(action || '').trim().toLowerCase();
 
-  const effectiveCaller =
-    String(callerRole || process.env.EUREKA_SWARM_ROLE || 'coordinator')
-      .trim()
-      .replace(/^@+/, '')
-      .toLowerCase() || 'coordinator';
-  const isCoordinatorCaller = effectiveCaller === 'coordinator' || effectiveCaller === 'orchestrator';
+  const callerCtx = resolveSwarmCallerContext({ cwd, mainRoot, slug, requestedCaller: callerRole });
+  const { effectiveCaller, isCoordinatorCaller } = callerCtx;
 
   if (act === 'dispatch') {
-    assertLiaisonActionAuthority(act, effectiveCaller);
+    assertLiaisonActionAuthority(act, callerCtx);
     const posted = postLiaisonMessageToController({
       mainRoot,
       boardDir,
@@ -2590,7 +2688,7 @@ export function handleSwarmAction({
   }
 
   if (act === 'talk') {
-    assertLiaisonActionAuthority(act, effectiveCaller);
+    assertLiaisonActionAuthority(act, callerCtx);
     return handleSwarmTalk({
       mainRoot,
       boardDir,
@@ -2607,7 +2705,7 @@ export function handleSwarmAction({
   }
 
   if (act === 'handover') {
-    assertLiaisonActionAuthority(act, effectiveCaller);
+    assertLiaisonActionAuthority(act, callerCtx);
     const reactivate = active === true || /^(?:true|1|yes)$/i.test(String(active ?? ''));
     const cleanNote = String(note || '').trim().slice(0, 500);
     return withBoardLock(boardDir, () => {
@@ -2919,7 +3017,9 @@ export function handleSwarmAction({
       const meta = readBoardMeta(boardDir);
       const roster = readBoardRoster(boardDir);
       const availableRunners = detectAvailableRunners();
-      if (isCoordinatorCaller || effectiveCaller === USER_LIAISON_NAME) clearReactorPauseUnlocked(meta);
+      if (isCoordinatorCaller || (!callerCtx.hasWorkerBoundarySignal && effectiveCaller === USER_LIAISON_NAME)) {
+        clearReactorPauseUnlocked(meta);
+      }
 
       const added = [];
       const subagentDispatch = [];
@@ -3084,14 +3184,27 @@ export function handlePostMessage({
     throw makeError('EMPTY_BOARD_MESSAGE', 'post_message requires non-empty "text".');
   }
 
-  // Mode A CLI workers have deterministic `EUREKA_SWARM_ROLE` identity that cannot be spoofed via `as`
-  const sender =
-    process.env.EUREKA_SWARM_WORKER_MODE === 'cli' && process.env.EUREKA_SWARM_ROLE
-      ? process.env.EUREKA_SWARM_ROLE.trim().toLowerCase()
-      : String(as || process.env.EUREKA_SWARM_ROLE || 'coordinator')
-          .trim()
-          .replace(/^@+/, '')
-          .toLowerCase();
+  const requestedAs = String(as || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+  const rawEnvRole = String(process.env.EUREKA_SWARM_ROLE || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase();
+  const callerCtx = resolveSwarmCallerContext({ cwd, mainRoot, slug, requestedCaller: requestedAs });
+  if (requestedAs && isOuterIdentityName(requestedAs)) {
+    assertOuterAuthorityOrThrow(`post_message (as @${requestedAs})`, callerCtx);
+  }
+  const sender = callerCtx.boundWorker || requestedAs || rawEnvRole || 'coordinator';
+  if (isOuterIdentityName(sender)) {
+    assertOuterAuthorityOrThrow(`post_message (as @${sender})`, { ...callerCtx, effectiveCaller: sender });
+  } else if (!callerCtx.boundWorker && callerCtx.hasWorkerBoundarySignal) {
+    throw makeError(
+      'FORBIDDEN_SWARM_ACTION',
+      `Unauthenticated subprocess inside an active worker boundary cannot impersonate "@${sender}" in post_message.`
+    );
+  }
 
   const postRes = withBoardLock(boardDir, () => {
     const meta = readBoardMeta(boardDir);
@@ -3793,7 +3906,12 @@ export function startMcpStdioServer({ cwd = process.cwd(), executionMode = '' } 
 
     if (method === 'tools/call') {
       const toolName = String(params.name || '');
-      const args = isPlainObject(params.arguments) ? params.arguments : {};
+      const rawArgs = isPlainObject(params.arguments) ? params.arguments : {};
+      const {
+        callerRole: _untrustedCallerRole,
+        spawnReactorInProcess: _untrustedSpawnInProcess,
+        ...args
+      } = rawArgs;
       const effectiveCwd = typeof args.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd) : baseCwd;
 
       try {

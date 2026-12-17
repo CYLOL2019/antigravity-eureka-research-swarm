@@ -647,11 +647,22 @@ export function normalizeAgentTypeToRole(rawAgentType, slug = pluginSlug()) {
     token = rest;
   }
 
-  if (token === normSlug || token === `${normSlug}-swarm` || token === `${normSlug}-coordinator` || token === 'ers-coordinator') {
-    // Untrusted stdin `agent_type` must NEVER grant coordinator immunity (`C7`)
+  if (
+    token === normSlug ||
+    token === `${normSlug}-swarm` ||
+    token === `${normSlug}-coordinator` ||
+    token === `${normSlug}-user-liaison` ||
+    token === 'ers-coordinator' ||
+    token === 'ers-user-liaison' ||
+    token === 'user-liaison'
+  ) {
+    // Untrusted stdin `agent_type` must NEVER grant coordinator/liaison immunity (`C7`)
     return { role: null, isCoordinator: false, matchedPlugin: false };
   }
-  if (hasExplicitNamespace && (token === 'swarm' || token === 'coordinator' || token === 'orchestrator')) {
+  if (
+    hasExplicitNamespace &&
+    (token === 'swarm' || token === 'coordinator' || token === 'orchestrator' || token === 'user-liaison')
+  ) {
     return { role: null, isCoordinator: false, matchedPlugin: false };
   }
 
@@ -703,7 +714,16 @@ export function normalizeExplicitRoleEnv(rawRole, slug = pluginSlug()) {
     return { role: null, isCoordinator: false, active: false };
   }
   const clean = rawRole.trim().replace(/^@+/, '').toLowerCase();
-  if (clean === 'coordinator' || clean === 'orchestrator') {
+  const normSlug = String(slug || '').trim().toLowerCase();
+  if (
+    clean === 'coordinator' ||
+    clean === 'orchestrator' ||
+    clean === 'user-liaison' ||
+    clean === `${normSlug}:user-liaison` ||
+    clean === `${normSlug}-user-liaison` ||
+    clean === 'ers:user-liaison' ||
+    clean === 'ers-user-liaison'
+  ) {
     return { role: null, isCoordinator: true, active: true };
   }
   const fromAgent = normalizeAgentTypeToRole(clean, slug);

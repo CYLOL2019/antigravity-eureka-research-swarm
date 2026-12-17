@@ -235,21 +235,175 @@ export function buildExtRoleContract(extRoleName) {
 export const ROLE_CONTRACTS = {
   // --- v2.3 Internal Swarm Cluster Controller (`@res-controller`) ---
   controller: {
-    check: (text) => {
+    check: (text, ctx) => {
+      const mentionsUserLiaison = /(?:^|[^a-zA-Z0-9._-])@user-liaison\b/i.test(text);
+      const mentionsInnerPeer =
+        /(?:^|[^a-zA-Z0-9._-])@(?:res-[a-z0-9_-]+|fw-[a-z0-9_-]+|role-foundry|ext-[a-z0-9_-]+)\b/i.test(text);
+      const claimsDone = /\[done\]/i.test(text);
+      const claimsKickoff = /\bKICKOFF_READY\b/i.test(text);
+      const claimsDecision = /\b(?:AWAITING_USER_DECISION|USER_DECISION_REQUIRED)\b/i.test(text);
+      const claimsRetro = /\bRETRO_APPROVAL_REQUIRED\b/i.test(text);
+      const hasAnyControllerStatus = /\bCONTROLLER_STATUS\s*:/i.test(text);
+
+      // Inner-loop specialist dispatch/handoff without an outer-loop milestone or completion claim
       if (
-        /CONTROLLER_STATUS\s*:|KICKOFF_READY|AWAITING_USER_DECISION|\[done\]/i.test(text) ||
-        /(?:^|[^a-zA-Z0-9._-])@(?:user-liaison|res-[a-z0-9_-]+|fw-[a-z0-9_-]+|role-foundry|ext-[a-z0-9_-]+)\b/i.test(text)
+        mentionsInnerPeer &&
+        !mentionsUserLiaison &&
+        !claimsDone &&
+        !claimsKickoff &&
+        !claimsDecision &&
+        !claimsRetro &&
+        !hasAnyControllerStatus
       ) {
         return { ok: true };
       }
-      return {
-        ok: false,
-        detail:
-          'missing "CONTROLLER_STATUS: <state>" or an explicit @user-liaison / @res-* / @fw-* / @role-foundry / @ext-* board handoff (or KICKOFF_READY / AWAITING_USER_DECISION / [done])',
-      };
+
+      const m = /\bCONTROLLER_STATUS:\s*(DISPATCHED|AWAITING_USER|COMPLETED|ESCALATED)\b/i.exec(text);
+      if (!m) {
+        return {
+          ok: false,
+          detail:
+            'missing valid "CONTROLLER_STATUS: DISPATCHED|AWAITING_USER|COMPLETED|ESCALATED" (or an inner-loop @res-* / @fw-* / @role-foundry / @ext-* handoff)',
+        };
+      }
+      const status = m[1].toUpperCase();
+      if (claimsDone && status !== 'COMPLETED' && status !== 'ESCALATED') {
+        return {
+          ok: false,
+          detail: `claimed [done] with CONTROLLER_STATUS: ${status} — final [done] requires "CONTROLLER_STATUS: COMPLETED" (or ESCALATED)`,
+        };
+      }
+
+      if (ctx && ctx.hasExplicitCwd) {
+        const ctrlRoot = safeControlRoot(ctx.cwd, ctx.slug);
+
+        if (claimsKickoff) {
+          const localPortfolio = path.join(ctx.cwd, 'work', 'PORTFOLIO.md');
+          const mainPortfolio = path.join(ctrlRoot, 'work', 'PORTFOLIO.md');
+          const briefPath = hasNonEmptyFile(localPortfolio) ? localPortfolio : mainPortfolio;
+          if (!hasNonEmptyFile(briefPath) || fs.readFileSync(briefPath, 'utf8').trim().length === 0) {
+            return {
+              ok: false,
+              detail:
+                'claimed KICKOFF_READY, but non-empty "work/PORTFOLIO.md" was not found on disk — write the <=80-line kickoff brief before reporting to @user-liaison',
+            };
+          }
+          const projState = readProjectConfig(ctrlRoot, ctx.slug);
+          if (projState.exists && projState.corrupt) {
+            return { ok: false, detail: projState.reason };
+          }
+          const docRes = checkHumanDocs({ cwd: path.dirname(path.dirname(briefPath)), requireTopicDoc: false, checkDeliverables: false });
+          if (!docRes.ok) {
+            const first = docRes.violations[0];
+            return {
+              ok: false,
+              detail: `human report purity check failed (${first.rule}): ${first.detail}`,
+            };
+          }
+        }
+
+        if (claimsDecision) {
+          const localBriefAbs = path.join(ctx.cwd, 'work', 'plan', 'DECISION_BRIEF.md');
+          const mainBriefAbs = path.join(ctrlRoot, 'work', 'plan', 'DECISION_BRIEF.md');
+          const briefAbs = hasNonEmptyFile(localBriefAbs) ? localBriefAbs : mainBriefAbs;
+          if (!hasNonEmptyFile(briefAbs) || fs.readFileSync(briefAbs, 'utf8').trim().length === 0) {
+            return {
+              ok: false,
+              detail:
+                'claimed AWAITING_USER_DECISION / USER_DECISION_REQUIRED, but non-empty "work/plan/DECISION_BRIEF.md" was not found on disk',
+            };
+          }
+          const briefViolations = inspectSingleHumanMarkdown(
+            briefAbs,
+            DECISION_BRIEF_REL_PATH,
+            DECISION_BRIEF_MAX_LINES,
+            DECISION_BRIEF_MAX_CODE_LINES
+          );
+          if (briefViolations.length > 0) {
+            const first = briefViolations[0];
+            return {
+              ok: false,
+              detail: `decision brief purity check failed (${first.rule}): ${first.detail}`,
+            };
+          }
+        }
+
+        if (claimsRetro) {
+          const localReport = path.join(ctx.cwd, 'work', 'plan', 'RETRO_REPORT.md');
+          const mainReport = path.join(ctrlRoot, 'work', 'plan', 'RETRO_REPORT.md');
+          const reportAbs = hasNonEmptyFile(localReport) ? localReport : mainReport;
+          if (!hasNonEmptyFile(reportAbs) || fs.readFileSync(reportAbs, 'utf8').trim().length === 0) {
+            return {
+              ok: false,
+              detail:
+                'claimed RETRO_APPROVAL_REQUIRED, but non-empty "work/plan/RETRO_REPORT.md" was not found on disk',
+            };
+          }
+          const retroViolations = inspectSingleHumanMarkdown(
+            reportAbs,
+            RETRO_REPORT_REL_PATH,
+            RETRO_REPORT_MAX_LINES,
+            RETRO_REPORT_MAX_CODE_LINES
+          );
+          if (retroViolations.length > 0) {
+            const first = retroViolations[0];
+            return {
+              ok: false,
+              detail: `retro report purity check failed (${first.rule}): ${first.detail}`,
+            };
+          }
+          const lines = fs.readFileSync(reportAbs, 'utf8').replace(/\r\n/g, '\n').split('\n');
+          for (let i = 0; i < lines.length; i++) {
+            for (const re of RETRO_EXTRA_JARGON_PATTERNS) {
+              const jm = re.exec(lines[i]);
+              if (jm) {
+                return {
+                  ok: false,
+                  detail: `retro report purity check failed (MACHINE_JARGON_FORBIDDEN): "${RETRO_REPORT_REL_PATH}:${i + 1}" contains forbidden internal retro jargon "${jm[0]}".`,
+                };
+              }
+            }
+          }
+        }
+
+        if (status === 'AWAITING_USER' && !claimsKickoff && !claimsDecision && !claimsRetro && !/\[clarify\]/i.test(text)) {
+          const hasAnyGateDoc =
+            hasNonEmptyFile(path.join(ctx.cwd, 'work', 'PORTFOLIO.md')) ||
+            hasNonEmptyFile(path.join(ctrlRoot, 'work', 'PORTFOLIO.md')) ||
+            hasNonEmptyFile(path.join(ctx.cwd, 'work', 'plan', 'DECISION_BRIEF.md')) ||
+            hasNonEmptyFile(path.join(ctrlRoot, 'work', 'plan', 'DECISION_BRIEF.md')) ||
+            hasNonEmptyFile(path.join(ctx.cwd, 'work', 'plan', 'RETRO_REPORT.md')) ||
+            hasNonEmptyFile(path.join(ctrlRoot, 'work', 'plan', 'RETRO_REPORT.md'));
+          if (!hasAnyGateDoc) {
+            return {
+              ok: false,
+              detail:
+                'claimed CONTROLLER_STATUS: AWAITING_USER without [clarify], but none of "work/PORTFOLIO.md", "work/plan/DECISION_BRIEF.md", or "work/plan/RETRO_REPORT.md" exists on disk',
+            };
+          }
+        }
+
+        if (status === 'COMPLETED' || (claimsDone && status !== 'ESCALATED')) {
+          const artifactDirs = ['deliverables', 'drafts', 'literature', 'repro-reports'];
+          const hasDeliveredArtifact = artifactDirs.some(
+            (sub) =>
+              hasNonEmptyFileIn(path.join(ctx.cwd, 'work', sub)) ||
+              hasNonEmptyFileIn(path.join(ctrlRoot, 'work', sub))
+          );
+          if (!hasDeliveredArtifact) {
+            return {
+              ok: false,
+              detail:
+                'claimed CONTROLLER_STATUS: COMPLETED / [done], but no non-empty research artifact exists under "work/{deliverables,drafts,literature,repro-reports}/" on disk',
+            };
+          }
+        }
+      }
+
+      return { ok: true };
     },
     missingReason: (skillName, detail) =>
-      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, address the next specialist (@res-*/@fw-*) or report to @user-liaison with "CONTROLLER_STATUS: <state>".'}`,
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, address the next specialist (@res-*/@fw-*) or report to @user-liaison with valid "CONTROLLER_STATUS: DISPATCHED|AWAITING_USER|COMPLETED|ESCALATED" and verified on-disk artifacts.'}`,
   },
 
   // --- 13 Built-in CS Research Roles ---
@@ -851,22 +1005,36 @@ function escapeRegExp(str) {
 }
 
 const INTERIM_DIALOGUE_TAG_RE = /\[(?:ask|discuss|clarify|revise|challenge)\]/i;
-const INTERIM_DIALOGUE_PEER_RE =
-  /(?:^|[^a-zA-Z0-9._-])@(?:res-[a-z0-9_-]+|fw-[a-z0-9_-]+|ext-[a-z0-9_-]+|role-foundry|coordinator|user-liaison)\b/i;
-const TERMINAL_ROLE_STATUS_RE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_STATUS\s*:|\b(?:REPRO_)?VERDICT\s*:|\bEVOLVE_DECISION\s*:/;
+const INTERIM_INNER_PEER_RE =
+  /(?:^|[^a-zA-Z0-9._-])@(?:res-[a-z0-9_-]+|fw-[a-z0-9_-]+|ext-[a-z0-9_-]+|role-foundry|coordinator)\b/i;
+const INTERIM_USER_LIAISON_RE = /(?:^|[^a-zA-Z0-9._-])@user-liaison\b/i;
+const TERMINAL_ROLE_STATUS_RE =
+  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_STATUS\s*:|\b(?:REPRO_)?VERDICT\s*:|\bEVOLVE_DECISION\s*:|\b(?:KICKOFF_READY|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED)\b/;
 
 /**
- * v2.3 Inner-Loop Multi-Turn Dialogue Exemption: a worker turn whose output addresses a peer
- * (`@res-controller`, `@coordinator`, `@user-liaison`, `@res-*`, `@fw-*`, `@ext-*`) with an explicit interim
- * dialogue tag (`[ask]`, `[discuss]`, `[clarify]`, `[revise]`, `[challenge]`) — and does NOT claim `[done]`
- * or a terminal `*_STATUS:` / `VERDICT:` — is an interim discussion turn and need not deliver final artifacts yet.
+ * v2.3 Inner-Loop Multi-Turn Dialogue Exemption: a worker turn whose output addresses an inner-loop peer
+ * (`@res-controller`, `@coordinator`, `@res-*`, `@fw-*`, `@ext-*`; or `@user-liaison` strictly when the caller
+ * is `@res-controller`) with an explicit interim dialogue tag (`[ask]`, `[discuss]`, `[clarify]`, `[revise]`,
+ * `[challenge]`) — and does NOT claim `[done]`, a terminal `*_STATUS:` / `VERDICT:`, or an outer-loop
+ * governance milestone (`KICKOFF_READY` / `AWAITING_USER_DECISION` / `USER_DECISION_REQUIRED` /
+ * `RETRO_APPROVAL_REQUIRED`) — is an interim discussion turn and need not deliver final artifacts yet.
  */
-export function isInterimDialogueTurn(texts) {
+export function isInterimDialogueTurn(texts, { role = '' } = {}) {
   const list = (Array.isArray(texts) ? texts : [texts]).filter((t) => typeof t === 'string' && t.trim());
   if (list.length === 0) return false;
   const joined = list.join('\n');
   if (/\[done\]/i.test(joined) || TERMINAL_ROLE_STATUS_RE.test(joined)) return false;
-  return list.some((t) => INTERIM_DIALOGUE_TAG_RE.test(t) && INTERIM_DIALOGUE_PEER_RE.test(t));
+  const normRole = String(role || '').trim().replace(/^@+/, '').toLowerCase();
+  const baseRole = baseShardRole(normRole);
+  const canAddressLiaisonInterim = !normRole || baseRole === 'res-controller' || baseRole === 'controller';
+  if (!canAddressLiaisonInterim && INTERIM_USER_LIAISON_RE.test(joined)) {
+    return false;
+  }
+  return list.some(
+    (t) =>
+      INTERIM_DIALOGUE_TAG_RE.test(t) &&
+      (INTERIM_INNER_PEER_RE.test(t) || (canAddressLiaisonInterim && INTERIM_USER_LIAISON_RE.test(t)))
+  );
 }
 
 function expectedSuffixesForWorkerRole(workerRole) {
@@ -1056,7 +1224,7 @@ function tryCertifyTopLevelCoordinatorYield(
     .trim()
     .replace(/^@+/, '')
     .toLowerCase();
-  if (rawEnvRole && rawEnvRole !== 'coordinator' && rawEnvRole !== 'orchestrator') return;
+  if (rawEnvRole && rawEnvRole !== 'coordinator' && rawEnvRole !== 'orchestrator' && rawEnvRole !== 'user-liaison') return;
   if (payload?.subagent_type || payload?.parent_session_id || payload?.parent_tool_use_id) return;
   if (payload?.agent_type || payload?.agent) {
     const ai = normalizeAgentTypeToRole(String(payload?.agent_type || payload?.agent), slug);
@@ -1213,7 +1381,7 @@ function evaluatePortableStopContract(payload, options, slug) {
   const combined = combinedParts.join('\n');
   const trimmedAssistant = (assistantText || boardCtx.turnTexts[boardCtx.turnTexts.length - 1] || '').trim();
 
-  if (isInterimDialogueTurn(combinedParts)) {
+  if (isInterimDialogueTurn(combinedParts, { role: workerRole })) {
     return {};
   }
 
@@ -1222,6 +1390,7 @@ function evaluatePortableStopContract(payload, options, slug) {
     trimmedAssistant.endsWith('？') ||
     /NEEDS_INPUT|STATUS:\s*BLOCKED|\[escalate\]/i.test(combined) ||
     (loadedRoleSuffix !== 'lead' &&
+      loadedRoleSuffix !== 'controller' &&
       /USER_DECISION_REQUIRED|AWAITING_USER_DECISION/i.test(combined) &&
       hasNonEmptyFile(path.join(safeControlRoot(resolvedCwd, slug), 'work', 'plan', 'DECISION_BRIEF.md')))
   ) {

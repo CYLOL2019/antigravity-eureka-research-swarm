@@ -1083,6 +1083,7 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
   const runtimeInstalled =
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-tool-write.mjs')) &&
+    fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-tool-bash.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'stop-gate.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'skills', meta.slug, 'SKILL.md'));
   const portableBoardMcpReady = fs.existsSync(path.join(runtimeDir, 'hooks', 'swarm-mcp-server.mjs'));

@@ -30,6 +30,7 @@ import {
 import {
   homeDir,
   isDirectExecution,
+  isPlainObject,
   isSwarmClusterLeaseActive,
   pluginSlug,
   readWorktreeLink,
@@ -82,13 +83,21 @@ const INTERPRETERS = new Set([
   'python3',
   'py',
   'node',
+  'nodejs',
   'deno',
   'bun',
+  'perl',
+  'ruby',
+  'php',
+  'lua',
   'bash',
   'sh',
   'zsh',
+  'dash',
+  'ksh',
   'pwsh',
   'powershell',
+  'cmd',
   'pytest',
   'cargo',
   'rscript',
@@ -100,13 +109,90 @@ const INTERPRETERS = new Set([
   'poetry',
 ]);
 
-const COMMAND_PREFIX_WRAPPERS = new Set(['sudo', 'time', 'nohup', 'env', 'exec', 'nice', 'command', 'call', '&']);
+const SHELL_WRAPPERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'pwsh', 'powershell', 'cmd']);
+const CODE_INTERPRETERS = new Set([
+  'python',
+  'python3',
+  'py',
+  'node',
+  'nodejs',
+  'deno',
+  'bun',
+  'perl',
+  'ruby',
+  'rscript',
+  'julia',
+  'php',
+  'lua',
+]);
+const ALLOWLISTED_GOVERNANCE_CLIS = new Set([
+  'research-ledger-cli.mjs',
+  'swarm-mcp-server.mjs',
+  'resource-steward-cli.mjs',
+  'forge-agent-cli.mjs',
+]);
+const NON_SHELL_WRITE_TOOLS = new Set([
+  'write',
+  'edit',
+  'multiedit',
+  'notebookedit',
+  'apply_patch',
+  'patch',
+  'write_file',
+  'edit_file',
+  'replace',
+  'strreplace',
+  'create_file',
+  'replace_string_in_file',
+  'multi_replace_string_in_file',
+  'editnotebook',
+  'pre_write_code',
+  'beforefileedit',
+]);
+const EXPLICIT_SHELL_TOOLS = new Set([
+  'bash',
+  'sh',
+  'zsh',
+  'shell',
+  'cmd',
+  'pwsh',
+  'powershell',
+  'terminal',
+  'run_command',
+  'run_shell_command',
+  'execute_command',
+  'execute_bash',
+  'pre_run_command',
+  'beforeshellexecution',
+]);
+const GIT_FLAGS_WITH_VALUE = new Set([
+  '-c',
+  '-C',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--super-prefix',
+  '--config-env',
+  '--exec-path',
+]);
+const GIT_MUTATION_SUBCOMMANDS = new Set(['rm', 'mv', 'clean', 'checkout', 'restore', 'reset', 'apply', 'stash']);
+
+const COMMAND_PREFIX_WRAPPERS = new Set(['sudo', 'time', 'nohup', 'env', 'exec', 'nice', 'command', 'call', '&', '{', '}']);
 const INTERPRETER_SUBVERBS = new Set(['run', 'exec', 'launch', 'test']);
 const CHANGE_DIR_VERBS = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl']);
 
+function isInterpreterVerb(verb) {
+  return INTERPRETERS.has(verb) || /^python(?:\d+(?:\.\d+)*)?$/.test(verb);
+}
+
+function isCodeInterpreterVerb(verb) {
+  return CODE_INTERPRETERS.has(verb) || /^python(?:\d+(?:\.\d+)*)?$/.test(verb);
+}
+
 /**
- * Splits a shell command line into top-level segments on unquoted `;`, `&&`, `||`, `|`, `&`, and newlines
- * (redirections such as `2>&1` / `&>` are preserved inside their segment).
+ * Splits a shell command line into top-level segments on unquoted `;`, `&&`, `||`, `|`, `&`,
+ * subshell/command-substitution `(`, `)`, `` ` ``, and newlines (redirections such as `2>&1` / `&>`
+ * are preserved inside their segment).
  */
 export function splitShellSegments(command) {
   const s = String(command || '');
@@ -130,7 +216,16 @@ export function splitShellSegments(command) {
       continue;
     }
     const isAmpSeparator = ch === '&' && s[i - 1] !== '>' && s[i + 1] !== '>';
-    if (ch === ';' || ch === '\n' || ch === '\r' || ch === '|' || isAmpSeparator) {
+    if (
+      ch === ';' ||
+      ch === '\n' ||
+      ch === '\r' ||
+      ch === '|' ||
+      isAmpSeparator ||
+      ch === '(' ||
+      ch === ')' ||
+      ch === '`'
+    ) {
       if (cur.trim()) segments.push(cur.trim());
       cur = '';
       if ((ch === '|' || ch === '&') && s[i + 1] === ch) i++;
@@ -241,20 +336,132 @@ function matchesWorkerOnlyCli(tokens) {
   return false;
 }
 
+function parseGitInvocation(args, effectiveCwd) {
+  let gitCwd = effectiveCwd;
+  let i = 0;
+  while (i < args.length) {
+    const a = args[i];
+    if (a === '--') {
+      i++;
+      break;
+    }
+    if (!a.startsWith('-')) break;
+    if ((a === '-C' || a === '--work-tree') && i + 1 < args.length) {
+      gitCwd = path.resolve(gitCwd, args[++i].replace(/\\/g, '/'));
+      i++;
+      continue;
+    }
+    if (a.startsWith('-C') && a.length > 2) {
+      gitCwd = path.resolve(gitCwd, a.slice(2).replace(/\\/g, '/'));
+      i++;
+      continue;
+    }
+    if (a.startsWith('--work-tree=')) {
+      gitCwd = path.resolve(gitCwd, a.slice('--work-tree='.length).replace(/\\/g, '/'));
+      i++;
+      continue;
+    }
+    if (GIT_FLAGS_WITH_VALUE.has(a) && i + 1 < args.length) {
+      i += 2;
+      continue;
+    }
+    i++;
+  }
+  const subcommand = i < args.length ? String(args[i] || '').toLowerCase() : '';
+  const restArgs = i < args.length ? args.slice(i + 1) : [];
+  return { gitCwd, subcommand, restArgs };
+}
+
+function referencesWorkLiteral(codeStr) {
+  return /(?:^|[^A-Za-z0-9_-])work(?:$|[^A-Za-z0-9_-])/i.test(String(codeStr || ''));
+}
+
+function extractInlineInterpreterCode(verb, args, segment) {
+  const codes = [];
+  let hasInline = false;
+  if (/<</.test(segment)) {
+    hasInline = true;
+    codes.push(segment);
+  }
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const lower = a.toLowerCase();
+    if (a === '--') break;
+    if (a === '-') {
+      hasInline = true;
+      codes.push(segment);
+      continue;
+    }
+    if (/^python(?:\d+(?:\.\d+)*)?$/.test(verb) || verb === 'py') {
+      if (/^-[A-Za-z]*c$/.test(a)) {
+        hasInline = true;
+        if (i + 1 < args.length) codes.push(args[i + 1]);
+      } else if (a.startsWith('-c') && a.length > 2) {
+        hasInline = true;
+        codes.push(a.slice(2));
+      }
+      continue;
+    }
+    if (verb === 'node' || verb === 'nodejs' || verb === 'bun') {
+      if (lower === '-e' || lower === '--eval' || lower === '-p' || lower === '--print') {
+        hasInline = true;
+        if (i + 1 < args.length) codes.push(args[i + 1]);
+      } else if (lower.startsWith('--eval=')) {
+        hasInline = true;
+        codes.push(a.slice('--eval='.length));
+      } else if (lower.startsWith('--print=')) {
+        hasInline = true;
+        codes.push(a.slice('--print='.length));
+      }
+      continue;
+    }
+    if (verb === 'deno' && lower === 'eval' && i === 0) {
+      hasInline = true;
+      codes.push(...args.slice(1).filter((x) => !isFlagToken(x)));
+      break;
+    }
+    if (
+      (verb === 'perl' || verb === 'ruby' || verb === 'rscript' || verb === 'julia' || verb === 'lua') &&
+      (a === '-e' || a === '-E')
+    ) {
+      hasInline = true;
+      if (i + 1 < args.length) codes.push(args[i + 1]);
+      continue;
+    }
+    if (verb === 'php' && lower === '-r') {
+      hasInline = true;
+      if (i + 1 < args.length) codes.push(args[i + 1]);
+    }
+  }
+  return { hasInline, codes };
+}
+
 /**
  * Classifies a shell command against the foreground lease rules.
  * `cwd` is the command's working directory and `workRoot` the canonical project's `work/` directory.
  * Returns `null` when allowed, else `{ rule, segment, target? }`.
  */
-export function classifyForegroundBashCommand(command, { cwd = process.cwd(), workRoot = path.join(cwd, 'work') } = {}) {
+export function classifyForegroundBashCommand(
+  command,
+  { cwd = process.cwd(), workRoot = path.join(cwd, 'work') } = {},
+  _depth = 0
+) {
+  if (_depth > 4) {
+    return { rule: 'work-script-execution', segment: String(command || '').slice(0, 160) };
+  }
   const workAbs = path.resolve(workRoot);
   let effectiveCwd = path.resolve(cwd);
-  const insideWork = (rawTok) => {
-    const tok = stripAssignmentPrefix(String(rawTok || '').trim());
-    if (!tok || tok.startsWith('$') || tok.startsWith('%') || /^[a-z][a-z0-9+.-]*:\/\//i.test(tok)) return false;
-    const expanded = tok === '~' || tok.startsWith('~/') ? path.join(homeDir(), tok.slice(1)) : tok;
-    return isInsideDir(workAbs, path.resolve(effectiveCwd, expanded));
+  const insideWorkFrom = (baseDir, rawTok) => {
+    let tok = stripAssignmentPrefix(String(rawTok || '').trim());
+    tok = tok.replace(/^["']+|["']+$/g, '').trim();
+    if (!tok || tok === '--' || tok.startsWith('$') || tok.startsWith('%') || /^[a-z][a-z0-9+.-]*:\/\//i.test(tok)) {
+      return false;
+    }
+    const normSep = tok.replace(/\\/g, '/');
+    const expanded = normSep === '~' || normSep.startsWith('~/') ? path.join(homeDir(), normSep.slice(1)) : normSep;
+    return isInsideDir(workAbs, path.resolve(baseDir, expanded));
   };
+  const insideWork = (rawTok) => insideWorkFrom(effectiveCwd, rawTok);
 
   for (const segment of splitShellSegments(command)) {
     const tokens = tokenizeShellSegment(segment);
@@ -274,7 +481,7 @@ export function classifyForegroundBashCommand(command, { cwd = process.cwd(), wo
       }
     }
 
-    // Locate the command word (skipping env assignments and wrappers like sudo/env/time)
+    // Locate the command word (skipping env assignments and wrappers like sudo/env/time/{/})
     let k = 0;
     while (
       k < tokens.length &&
@@ -283,14 +490,35 @@ export function classifyForegroundBashCommand(command, { cwd = process.cwd(), wo
       k++;
     }
     if (k >= tokens.length) continue;
-    const verb = commandBaseName(tokens[k]);
+    const rawCmdTok = tokens[k];
+    // Direct executable / script path inside work/** (e.g. `./work/run.sh`, `work\run.bat`, `/abs/.../work/run.sh`)
+    if (
+      (/[\\/]/.test(rawCmdTok) || /\.(?:sh|bat|cmd|ps1|py|mjs|cjs|js|ts|pl|rb|exe|out)$/i.test(rawCmdTok)) &&
+      insideWork(rawCmdTok)
+    ) {
+      return { rule: 'work-script-execution', segment, target: rawCmdTok };
+    }
+
+    const verb = commandBaseName(rawCmdTok);
     const args = tokens.slice(k + 1).filter((t) => t !== '>' && t !== '>>');
 
-    // (b2) Mutation verbs (also `git rm|mv`, `sed -i`) touching work/**
-    const gitMutation = verb === 'git' && ['rm', 'mv', 'clean', 'checkout', 'restore'].includes(String(args[0] || '').toLowerCase());
+    // (b2) Mutation verbs (also `git [-C <dir>] [--flags] rm|mv|clean|checkout|restore|reset|apply|stash`, `sed -i`) touching work/**
+    if (verb === 'git') {
+      const gitParsed = parseGitInvocation(args, effectiveCwd);
+      if (GIT_MUTATION_SUBCOMMANDS.has(gitParsed.subcommand)) {
+        if (isInsideDir(workAbs, gitParsed.gitCwd)) {
+          return { rule: 'work-write-or-delete', segment, target: gitParsed.gitCwd };
+        }
+        const targets = gitParsed.restArgs.filter((a) => a !== '--' && !isFlagToken(a));
+        const hit = targets.find((a) => insideWorkFrom(gitParsed.gitCwd, a));
+        if (hit) return { rule: 'work-write-or-delete', segment, target: hit };
+      }
+      continue;
+    }
+
     const sedInPlace = verb === 'sed' && args.some((a) => /^-i/.test(a) || a === '--in-place');
-    if (MUTATION_VERBS.has(verb) || gitMutation || sedInPlace) {
-      const targets = args.filter((a) => !isFlagToken(a));
+    if (MUTATION_VERBS.has(verb) || sedInPlace) {
+      const targets = args.filter((a) => a !== '--' && !isFlagToken(a));
       const hit = targets.find((a) => insideWork(a));
       if (hit) return { rule: 'work-write-or-delete', segment, target: hit };
       continue;
@@ -300,21 +528,92 @@ export function classifyForegroundBashCommand(command, { cwd = process.cwd(), wo
     if (CHANGE_DIR_VERBS.has(verb)) {
       const dest = args.find((a) => !isFlagToken(a));
       if (dest && !dest.startsWith('$') && !dest.startsWith('-')) {
-        const expanded = dest === '~' || dest.startsWith('~/') ? path.join(homeDir(), dest.slice(1)) : dest;
+        const normDest = dest.replace(/^["']+|["']+$/g, '').replace(/\\/g, '/');
+        const expanded =
+          normDest === '~' || normDest.startsWith('~/') ? path.join(homeDir(), normDest.slice(1)) : normDest;
         effectiveCwd = path.resolve(effectiveCwd, expanded);
       }
       continue;
     }
 
-    // (b3) Interpreter executing a script / manifest / test target under work/** (or cwd inside work/**)
-    if (INTERPRETERS.has(verb)) {
+    // (b3) Shell wrappers (`bash -lc "..."`, `pwsh -Command "..."`, `cmd /c "..."`) -> recursive classification
+    if (SHELL_WRAPPERS.has(verb)) {
       if (isInsideDir(workAbs, effectiveCwd)) {
         return { rule: 'work-script-execution', segment, target: effectiveCwd };
       }
-      const firstPositional = args.find((a) => !isFlagToken(a) && !INTERPRETER_SUBVERBS.has(a.toLowerCase()));
-      const anyWorkTarget = args.find((a) => !isFlagToken(a) && insideWork(a) && /[\\/.]/.test(a));
+      if ((verb === 'pwsh' || verb === 'powershell') && args.some((a) => /^-(?:e|ec|enc|encodedcommand)$/i.test(a))) {
+        return { rule: 'work-script-execution', segment, target: 'EncodedCommand' };
+      }
+      let wrapperFlagIdx = -1;
+      if (verb === 'cmd') {
+        wrapperFlagIdx = args.findIndex((a) => /^\/[A-Za-z]*[ck]$/i.test(a));
+      } else if (verb === 'pwsh' || verb === 'powershell') {
+        wrapperFlagIdx = args.findIndex((a) => /^-(?:c|command)$/i.test(a));
+      } else {
+        wrapperFlagIdx = args.findIndex((a) => /^-[A-Za-z]*c$/.test(a) || a === '--command');
+      }
+      if (wrapperFlagIdx >= 0) {
+        const subSingle = args[wrapperFlagIdx + 1] || '';
+        if (subSingle) {
+          const hitSingle = classifyForegroundBashCommand(
+            subSingle,
+            { cwd: effectiveCwd, workRoot: workAbs },
+            _depth + 1
+          );
+          if (hitSingle) return hitSingle;
+        }
+        if (args.length > wrapperFlagIdx + 2) {
+          const subJoined = args.slice(wrapperFlagIdx + 1).join(' ');
+          const hitJoined = classifyForegroundBashCommand(
+            subJoined,
+            { cwd: effectiveCwd, workRoot: workAbs },
+            _depth + 1
+          );
+          if (hitJoined) return hitJoined;
+          const extraWorkArg = args.slice(wrapperFlagIdx + 2).find((a) => !isFlagToken(a) && insideWork(a));
+          if (extraWorkArg) return { rule: 'work-script-execution', segment, target: extraWorkArg };
+        }
+        continue;
+      }
+      // PowerShell without `-File` treats a quoted command string as `-Command`
+      if ((verb === 'pwsh' || verb === 'powershell') && !args.some((a) => /^-(?:f|file)$/i.test(a))) {
+        const pos = args.filter((a) => !isFlagToken(a));
+        if (pos.length > 0 && pos.some((p) => /[\s;|><()]/.test(p))) {
+          const hitPwsh = classifyForegroundBashCommand(
+            pos.join(' '),
+            { cwd: effectiveCwd, workRoot: workAbs },
+            _depth + 1
+          );
+          if (hitPwsh) return hitPwsh;
+        }
+      }
+    }
+
+    // (b4) Interpreter executing inline code (`python -c`, `node -e`, `deno eval`) or a script/target under work/**
+    if (isInterpreterVerb(verb)) {
+      if (isInsideDir(workAbs, effectiveCwd)) {
+        return { rule: 'work-script-execution', segment, target: effectiveCwd };
+      }
+      const firstPositional = args.find((a) => a !== '--' && !isFlagToken(a) && !INTERPRETER_SUBVERBS.has(a.toLowerCase()));
+      const inlineInfo = isCodeInterpreterVerb(verb)
+        ? extractInlineInterpreterCode(verb, args, segment)
+        : { hasInline: false, codes: [] };
+      if (inlineInfo.hasInline) {
+        const workPosArg = args.find((a) => a !== '--' && !isFlagToken(a) && insideWork(a));
+        if (workPosArg || inlineInfo.codes.some((code) => referencesWorkLiteral(code))) {
+          return { rule: 'work-script-execution', segment, target: workPosArg || 'inline-code' };
+        }
+        continue;
+      }
+      const firstPosBase = firstPositional ? path.basename(firstPositional.replace(/\\/g, '/')).toLowerCase() : '';
+      const isAllowlistedGovernanceNodeCli =
+        (verb === 'node' || verb === 'nodejs') && ALLOWLISTED_GOVERNANCE_CLIS.has(firstPosBase);
+      if (isAllowlistedGovernanceNodeCli) {
+        continue;
+      }
+      const anyWorkTarget = args.find((a) => a !== '--' && !isFlagToken(a) && insideWork(a));
       const script = firstPositional && insideWork(firstPositional) ? firstPositional : null;
-      if (script || (verb !== 'node' && verb !== 'pwsh' && verb !== 'powershell' && anyWorkTarget)) {
+      if (script || anyWorkTarget) {
         return { rule: 'work-script-execution', segment, target: script || anyWorkTarget };
       }
     }
@@ -360,16 +659,88 @@ function resolveLeasedProjectRoot(cwd, slug) {
   return null;
 }
 
+function classifyPayloadToolKind(payload) {
+  if (!isPlainObject(payload)) return 'malformed';
+  const candidates = [
+    payload.tool_name,
+    payload.tool,
+    payload.agent_action_name,
+    payload.hook_event_name === 'beforeFileEdit' ? 'beforefileedit' : '',
+    payload.hook_event_name === 'beforeShellExecution' ? 'beforeshellexecution' : '',
+    payload.toolCall?.name,
+  ]
+    .filter((x) => typeof x === 'string' && x.trim())
+    .map((x) => x.trim().toLowerCase());
+  if (candidates.some((t) => NON_SHELL_WRITE_TOOLS.has(t))) return 'write';
+  if (candidates.some((t) => EXPLICIT_SHELL_TOOLS.has(t))) return 'shell';
+  if (Object.keys(payload).length === 0) return 'empty';
+  return 'other';
+}
+
+function extractFallbackCwdsFromRaw(raw, payload, env) {
+  const candidates = [];
+  const push = (v) => {
+    if (typeof v === 'string' && v.trim()) candidates.push(path.resolve(v.trim()));
+  };
+  push(payload?.cwd);
+  if (typeof raw === 'string' && raw) {
+    const m = /"cwd"\s*:\s*"((?:\\.|[^"\\])+)"/.exec(raw);
+    if (m) {
+      try {
+        push(JSON.parse(`"${m[1]}"`));
+      } catch {
+        push(m[1]);
+      }
+    }
+  }
+  push(env?.EUREKA_SWARM_CWD);
+  push(process.cwd());
+  return [...new Set(candidates)];
+}
+
 /**
  * Evaluates a Pre-Bash payload. Returns `{ allowed: true, ... }` or `{ allowed: false, code, rule, reason }`.
  */
 export function evaluatePreBashGuard(payload = {}, options = {}) {
   const env = options.env || process.env;
   const slug = options.slug || pluginSlug();
+  if (!isPlainObject(payload)) {
+    const fallbackCwd = path.resolve(options.cwd || env.EUREKA_SWARM_CWD || process.cwd());
+    if (
+      !isBackgroundWorkerCaller({ env, cwd: fallbackCwd, agentType: '', slug }) &&
+      resolveLeasedProjectRoot(fallbackCwd, slug)
+    ) {
+      return {
+        allowed: false,
+        code: SWARM_CLUSTER_ACTIVE_BASH_CODE,
+        rule: 'malformed-bash-payload',
+        reason: `[${slug}-lock] ${SWARM_CLUSTER_ACTIVE_BASH_CODE}: Malformed non-object Pre-Bash payload rejected while Swarm cluster lease is active (fail closed).`,
+      };
+    }
+    return { allowed: true, skipped: true };
+  }
+
   const ctx = extractHookCommonContext(payload, options.argv || [], options.host || null);
-  const cwd = path.resolve(options.cwd || ctx.cwd || process.cwd());
-  const command = typeof options.command === 'string' ? options.command : extractPreBashCommand(payload, ctx.host);
-  if (!command) return { allowed: true, skipped: true };
+  const cwd = path.resolve(options.cwd || ctx.cwd || env.EUREKA_SWARM_CWD || process.cwd());
+  const toolKind = classifyPayloadToolKind(payload);
+  if (toolKind === 'write') {
+    return { allowed: true, skipped: true };
+  }
+
+  const command = typeof options.command === 'string' ? options.command.trim() : extractPreBashCommand(payload, ctx.host);
+  if (!command) {
+    if (toolKind === 'shell' || toolKind === 'empty') {
+      if (!isBackgroundWorkerCaller({ env, cwd, agentType: ctx.agentType, slug }) && resolveLeasedProjectRoot(cwd, slug)) {
+        return {
+          allowed: false,
+          code: SWARM_CLUSTER_ACTIVE_BASH_CODE,
+          rule: 'empty-or-unparseable-bash-payload',
+          reason: `[${slug}-lock] ${SWARM_CLUSTER_ACTIVE_BASH_CODE}: Empty or unparseable shell command payload rejected while Swarm cluster lease is active (fail closed).`,
+        };
+      }
+    }
+    return { allowed: true, skipped: true };
+  }
 
   if (isBackgroundWorkerCaller({ env, cwd, agentType: ctx.agentType, slug })) {
     return { allowed: true, worker: true };
@@ -406,25 +777,33 @@ if (isDirectExecution(import.meta.filename)) {
     raw += chunk;
   });
   process.stdin.on('end', () => {
-    let payload = {};
+    let payload = null;
     try {
-      payload = JSON.parse(raw || '{}');
+      if (!raw.trim()) {
+        throw new Error('Empty Pre-Bash hook stdin payload');
+      }
+      payload = JSON.parse(raw);
+      if (!isPlainObject(payload)) {
+        throw new Error('Pre-Bash hook stdin payload must be a JSON object');
+      }
       const host = detectHostDialect(payload, argv, explicitHost);
       const decision = evaluatePreBashGuard(payload, { argv, host });
       emitDecisionAndExit(host, decision.allowed ? { allowed: true } : { allowed: false, reason: decision.reason });
     } catch (err) {
-      const host = explicitHost || detectHostDialect(payload, argv) || 'antigravity';
-      const cwd = typeof payload?.cwd === 'string' && payload.cwd.trim() ? payload.cwd : process.cwd();
+      const slug = pluginSlug();
+      const host = explicitHost || detectHostDialect(isPlainObject(payload) ? payload : {}, argv) || 'antigravity';
+      const candidateCwds = extractFallbackCwdsFromRaw(raw, payload, process.env);
+      const primaryCwd = candidateCwds[0] || process.cwd();
       let leaseActive = false;
       try {
-        leaseActive = Boolean(resolveLeasedProjectRoot(cwd, pluginSlug()));
+        leaseActive = candidateCwds.some((c) => Boolean(resolveLeasedProjectRoot(c, slug)));
       } catch {
-        leaseActive = false;
+        leaseActive = true;
       }
-      if (leaseActive && process.env.EUREKA_SWARM_WORKER_MODE !== 'cli') {
+      if (leaseActive && !isBackgroundWorkerCaller({ env: process.env, cwd: primaryCwd, agentType: '', slug })) {
         emitDecisionAndExit(host, {
           allowed: false,
-          reason: `[swarm-hook] Pre-Bash hook error while Swarm cluster lease is active (fail closed): ${err instanceof Error ? err.message : String(err)}`,
+          reason: `[${slug}-lock] ${SWARM_CLUSTER_ACTIVE_BASH_CODE}: Pre-Bash hook error while Swarm cluster lease is active (fail closed): ${err instanceof Error ? err.message : String(err)}`,
         });
       } else {
         emitDecisionAndExit(host, { allowed: true });

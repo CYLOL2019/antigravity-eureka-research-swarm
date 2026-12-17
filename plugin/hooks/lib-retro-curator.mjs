@@ -3435,7 +3435,7 @@ function verifyRetroCuratorOrCoordinatorCaller(
   const resolvedCwd = path.resolve(cwd);
   const explicitWorkerRoles = [];
   const envRole = canonicalizeWorkerRoleCandidate(process.env.EUREKA_SWARM_ROLE || '', slug);
-  if (envRole && envRole !== 'coordinator' && envRole !== 'orchestrator') {
+  if (envRole && envRole !== 'coordinator' && envRole !== 'orchestrator' && envRole !== 'user-liaison') {
     explicitWorkerRoles.push(envRole);
   }
   const wt = readWorktreeLink(resolvedCwd, slug);
@@ -3708,7 +3708,7 @@ export function markRetroTurnYielded(cwd = process.cwd(), slug = pluginSlug()) {
     .trim()
     .replace(/^@+/, '')
     .toLowerCase();
-  if (rawRole && rawRole !== 'coordinator' && rawRole !== 'orchestrator') {
+  if (rawRole && rawRole !== 'coordinator' && rawRole !== 'orchestrator' && rawRole !== 'user-liaison') {
     return { flipped: false, reason: 'worker-role-env' };
   }
 
