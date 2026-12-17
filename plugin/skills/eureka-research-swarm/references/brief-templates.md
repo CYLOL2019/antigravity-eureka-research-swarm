@@ -1,4 +1,4 @@
-# `eureka-research-swarm` 14+1 标准岗位与跨平台派单模板（Self-Contained Brief Templates · v2.2）
+# `eureka-research-swarm` 15+1 标准岗位与跨平台派单模板（Self-Contained Brief Templates · v2.3）
 
 > **全平台派单、混编、双模决策门、双层认知库与零踩坑铁律**：
 > 1. 各宿主（Antigravity `/swarm`、Claude Code / Codex / Gemini 后台短进程、各 IDE 子代理）下的 Worker 默认**空白上下文**启动，派单 `brief` 必须完全自包含。
@@ -7,8 +7,20 @@
 > 4. **跨家 CLI 混编与双模路由**：总控调用 `swarm{action: "add"}` 默认沿用当前启动 CLI，亦可通过 `runner: "claude|codex|gemini"`（或 `model: "codex:..."`）同看板混编；便携看板为后台 CLI Worker 自动注入 `<=42` 行触发式双层认知摘要；纯 GUI 编辑器无外部 CLI 时自动返回 `executionMode: "subagent"`。
 > 5. **双模计划外变更决策门、经验蒸馏审核门与防子代理越权**：开局 `project-init` 默认传 `--require-kickoff --interaction-mode interactive`（自动绑定 `--retro-mode manual`；`autonomous` 自动绑定 `--retro-mode auto`）。`interactive` 档遇 7 类计划外偏离落盘 `<=35` 行 `work/plan/DECISION_BRIEF.md`（`USER_DECISION_REQUIRED`）；`manual` 蒸馏档由 `@res-curator` 落盘 `<=55` 行 `work/plan/RETRO_REPORT.md`（`retroApprovalRequired: true`）。**任何 Worker 严禁越权调用 `decision approve` / `decision policy` / `kickoff approve` / `manual` 下的 `retro apply`（硬拦 `FORBIDDEN_WORKER_GOVERNANCE_APPROVAL`）**，一律上报 `@coordinator` 呈请用户拍板！
 > 6. **按需渐进式读取方法论、陈旧经验复验、图表时间线与凭实证吹哨**：按决策节点只读 `../eureka-research-swarm/references/research-design/` 下 1~2 份规则与案例卡，并用 `retro query [--transfer]` 查历史认知卡（**凡带 `[⏳ 陈旧待复验]` 即 `updatedAt > 180` 天的旧卡必须先查最新文献或做 5 分钟微实验复验，严禁盲信**）；看板只传「文件路径 + 3~5 行摘要 + `#seq` 引用」；产出图表的岗位须将预览图额外存入 `<appData>/brain/<conversationId>/`（非 Antigravity 存 `<main-cwd>/.eureka-research-swarm/board/screenshots/`）并单起一行附 `Screenshot: <绝对路径> | <10字内说明>`；同一分片连续 3 轮 `REVISE` 未决发帖 `@coordinator [escalate]`；一线实测发现病根错位或天花板已死时，核实 `--sanity-checked true` 后附真实 `work/` 证据调 `evolution challenge` 吹哨，绝不硬凑 10 轮。
+> 7. **v2.3 双环多轮对话（`@user-liaison <-> @res-controller <-> 14 专家`）**：CLI/IDE 宿主下前台主 Agent 作为 `@user-liaison` 经 `swarm({ action: "dispatch" | "talk" })` 把结构化指令交给后台持久主控 `@res-controller`（`--resume` 续跑），由其拉起下列专家；Antigravity 原生 `/swarm` 下顶层 `@coordinator` 直接兼任主控。下文专家模板中的 `@coordinator` 在 CLI/IDE 宿主下即指 `@res-controller`。所有专家定稿前先用 `[ask]` / `[discuss]` / `[clarify]` / `[revise]` 多轮对齐，产物落盘后才发 `[done]`；连续 5 轮纯空谈触发 `[CONVERGENCE_NUDGE]`（跑 10 分钟判决小实验或 `[escalate]`）。
 
 ---
+
+## 0. Swarm 集群内部主控（`name: "res-controller"`，仅 CLI/IDE 宿主由 `@user-liaison` 派发）
+
+```text
+[swarm:eureka-research-swarm] 你是独立 Swarm 科研集群的持久化内部主控（res-controller），以 --resume 会话常驻后台。
+【必读技能】：从系统 `<skills>` 列表定位 `eureka-research-swarm-controller` 的 `SKILL.md` 绝对路径并用 `read_file` 阅读（记 `SKILL.md` 向上两级目录为 `<plugin-root>`）。
+【派单输入】：`@user-liaison` 已与用户澄清的结构化指令「<研究目标、硬件/算力约束、评测口径与基线、交付形态、预设 Lite/Standard/Full、interactive(默认)|autonomous、manual(默认)|auto|off>」。
+【核心任务】：1) 外环：关键约束缺失时只发一条 `[clarify]`（<=3 问）给 `@user-liaison`；调 `retro query` 后按 `project-init --require-kickoff --interaction-mode interactive` 建项；2) 内环：拉起并编排 `@res-librarian`、`@res-lead`、`@res-methodologist`、`@fw-*`、`@res-specialist-1..k`、`@res-reviewer`、`@res-evolver`、`@res-scheduler`、`@res-synthesizer`、`@res-curator`，对中间稿用 `[ask]/[discuss]/[revise]` 质询浅层查重、非正交分支、混杂消融与不公平基线后才接受 `[done]`，遵守 `[CONVERGENCE_NUDGE]`；3) 只向 `@user-liaison` 回报 `KICKOFF_READY`（`work/PORTFOLIO.md`）、`USER_DECISION_REQUIRED`（`work/plan/DECISION_BRIEF.md`）、`RETRO_APPROVAL_REQUIRED`（`work/plan/RETRO_REPORT.md`）、终局 `paper-kit/` `[done]` 或 `[escalate]`；严禁自调 `kickoff approve` / `decision approve` / `retro apply`（`FORBIDDEN_WORKER_GOVERNANCE_APPROVAL`）。
+【写锁边界】：仅允许写 `work/PORTFOLIO.md`、`work/plan/**`、`work/topics/*/TOPIC.md` 与 `.eureka-research-swarm/**`；严禁写 `methods/**`、`raw/**`、`baselines/**`、`framework/**`、`deliverables/**`、`reviews/**`、`repro-reports/**`。
+【交接标准】：每回合结束附 `CONTROLLER_STATUS: <DISPATCHED|AWAITING_USER|COMPLETED|ESCALATED>`。
+```
 
 ## 1. 科研负责人（`name: "res-lead"`）
 

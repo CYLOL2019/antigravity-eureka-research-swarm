@@ -60,18 +60,34 @@ test('T123. [v2.0 Host Adapters] Pure thin-shell builders enforce exact 9-host M
   assert.match(cfg.claude.hooksJson.hooks.PreToolUse[0].hooks[0].command, /pre-tool-write\.mjs" --host claude$/);
   assert.match(cfg.claude.hooksJson.hooks.Stop[0].hooks[0].command, /stop-gate\.mjs" --host claude$/);
   assert.match(cfg.claude.hooksJson.hooks.SubagentStop[0].hooks[0].command, /stop-gate\.mjs" --host claude$/);
-  assert.equal(Object.keys(cfg.claude.agents).length, 14);
+  // v2.3: PreToolUse[1] Bash lease guard (PreToolUse[0] write guard above stays unchanged)
+  assert.equal(cfg.claude.hooksJson.hooks.PreToolUse.length, 2);
+  assert.equal(cfg.claude.hooksJson.hooks.PreToolUse[1].matcher, 'Bash');
+  assert.equal(cfg.claude.hooksJson.hooks.PreToolUse[1].hooks[0].timeout, 10);
+  assert.match(cfg.claude.hooksJson.hooks.PreToolUse[1].hooks[0].command, /pre-tool-bash\.mjs" --host claude$/);
+  assert.ok(cfg.claude.hookCommands.some((c) => /pre-tool-bash\.mjs" --host claude$/.test(c)));
+  assert.equal(Object.keys(cfg.claude.agents).length, 15);
   assert.ok(cfg.claude.agents['res-curator.md']);
+  assert.ok(cfg.claude.agents['res-controller.md']);
   assert.match(cfg.claude.commandSwarmMd, /RETRO_REPORT\.md/);
+  assert.match(cfg.claude.commandSwarmMd, /DIRECT_HANDLE/);
 
-  // Codex CLI: TOML section, apply_patch|Edit|Write + commandWindows, 14 specialist openai.yaml false vs orchestrator true
+  // Codex CLI: TOML section, apply_patch|Edit|Write + commandWindows, 15 specialist openai.yaml false vs orchestrator true
   assert.match(cfg.codex.tomlBlock, new RegExp(`\\[mcp_servers\\."${BOARD_MCP}"\\]`));
   assert.match(cfg.codex.tomlBlock, /EUREKA_HOST_CLI = "codex"/);
+  assert.match(cfg.codex.tomlBlock, /^tool_timeout_sec = 1800$/m);
+  assert.match(cfg.codex.tomlBlock, /"EUREKA_SWARM_TURN_TOKEN"/);
   assert.equal(cfg.codex.hooksJson.hooks.PreToolUse[0].matcher, 'apply_patch|Edit|Write');
   assert.match(cfg.codex.hooksJson.hooks.PreToolUse[0].hooks[0].commandWindows, /pre-tool-write\.mjs" --host codex$/);
+  assert.equal(cfg.codex.hooksJson.hooks.PreToolUse.length, 2);
+  assert.equal(cfg.codex.hooksJson.hooks.PreToolUse[1].matcher, 'Bash');
+  assert.equal(cfg.codex.hooksJson.hooks.PreToolUse[1].hooks[0].timeout, 10);
+  assert.match(cfg.codex.hooksJson.hooks.PreToolUse[1].hooks[0].command, /pre-tool-bash\.mjs" --host codex$/);
+  assert.match(cfg.codex.hooksJson.hooks.PreToolUse[1].hooks[0].commandWindows, /pre-tool-bash\.mjs" --host codex$/);
+  assert.ok(cfg.codex.hookCommands.some((c) => /pre-tool-bash\.mjs" --host codex$/.test(c)));
   assert.match(cfg.codex.openAiYamls[SLUG], /allow_implicit_invocation:\s*true/);
   const specialistSkills = cfg.meta.skills.filter((s) => !s.isOrchestrator);
-  assert.equal(specialistSkills.length, 14);
+  assert.equal(specialistSkills.length, 15);
   for (const sk of specialistSkills) {
     assert.match(cfg.codex.openAiYamls[sk.folderName], /allow_implicit_invocation:\s*false/);
   }
@@ -100,7 +116,7 @@ test('T123. [v2.0 Host Adapters] Pure thin-shell builders enforce exact 9-host M
   assert.equal(oc.command[0], 'node');
   assert.equal(oc.command[2], '--mcp');
   assert.equal(oc.environment.EUREKA_HOST, 'opencode');
-  assert.equal(cfg.roo.roomodesJson.customModes.length, 14);
+  assert.equal(cfg.roo.roomodesJson.customModes.length, 15);
 });
 
 test('T124. [v2.0 Auto-Scan Installer] Default install auto-detects sandbox hosts, keeps Antigravity pure, and never touches ~/.gemini/settings.json', () => {
@@ -289,11 +305,13 @@ test('T126. [v2.0 Incremental Merge & Idempotency] Preserves user settings, crea
     const occurrences = mergedToml.split(`[mcp_servers."${BOARD_MCP}"]`).length - 1;
     assert.equal(occurrences, 1, 'Expected exactly 1 managed TOML section after double install');
 
-    // 4. Codex hooks.json preserved accept-paper-swarm hook + added exactly 1 Eureka PreToolUse group
+    // 4. Codex hooks.json preserved accept-paper-swarm hook + added exactly 1 Eureka write group + 1 v2.3 Bash lease group
     const mergedHooks = JSON.parse(fs.readFileSync(codexHooksPath, 'utf8'));
-    assert.equal(mergedHooks.hooks.PreToolUse.length, 2);
+    assert.equal(mergedHooks.hooks.PreToolUse.length, 3);
     assert.match(mergedHooks.hooks.PreToolUse[0].hooks[0].command, /accept-paper-swarm/);
     assert.match(mergedHooks.hooks.PreToolUse[1].hooks[0].command, new RegExp(SLUG));
+    assert.equal(mergedHooks.hooks.PreToolUse[2].matcher, 'Bash');
+    assert.match(mergedHooks.hooks.PreToolUse[2].hooks[0].command, /pre-tool-bash\.mjs" --host codex$/);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
@@ -533,7 +551,7 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
   assert.equal(val.warnings.length, 0, val.warnings.join('; '));
 
   const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8'));
-  assert.equal(manifest.version, '2.2.0');
+  assert.equal(manifest.version, '2.3.0');
 
   const agentsMd = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
   assert.equal(agentsMd.trimStart().startsWith('---'), false);
@@ -549,7 +567,7 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
   const roleDirs = fs
     .readdirSync(path.join(PLUGIN_DIR, 'skills'), { withFileTypes: true })
     .filter((d) => d.isDirectory() && d.name.startsWith(`${SLUG}-`));
-  assert.equal(roleDirs.length, 14);
+  assert.equal(roleDirs.length, 15);
   for (const d of roleDirs) {
     const raw = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', d.name, 'SKILL.md'), 'utf8');
     const lc = raw.trimEnd().split(/\r?\n/).length;

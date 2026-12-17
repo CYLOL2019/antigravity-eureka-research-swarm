@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Pure Host Thin-Shell Manifest & Config Adapter Engine (v2.2.0).
+ * Pure Host Thin-Shell Manifest & Config Adapter Engine (v2.3.0).
  *
  * Generates zero-bloat host configuration shells from the single `plugin/` source of truth
  * for all 9 supported platforms + the universal `.agents/skills` open standard:
@@ -14,6 +14,10 @@
  *   8. Windsurf Cascade (.windsurf/hooks.json pre_write_code, .windsurf/workflows/*.md, mcp_config.json)
  *   9. OpenCode (opencode.json "mcp" + local array command + "environment", .opencode/plugins/eureka-guard.js)
  *  10. Roo Code / Cline (.roomodes regex write locks + .roo/mcp.json)
+ *
+ * v2.3.0: Claude & Codex shells add a `PreToolUse[1]` `Bash` matcher -> `pre-tool-bash.mjs` (Dynamic
+ * Swarm-Lease Guard) while keeping `PreToolUse[0]` write guards unchanged; Codex board MCP uses
+ * `tool_timeout_sec = 1800` for multi-turn `talk` / `swarm_wait` (`--resume`) liaison<->controller dialogue.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -34,6 +38,13 @@ export const SUPPORTED_HOSTS = Object.freeze([
 const FORBIDDEN_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export const ROLE_SUFFIX_META = Object.freeze({
+  controller: {
+    rosterName: 'res-controller',
+    displayTitle: 'Autonomous Swarm Cluster Internal Controller',
+    shortDesc: 'Persistent --resume controller: Outer-Loop dialogue with @user-liaison, Inner-Loop [ask]/[discuss] with 14 specialists.',
+    readonly: false,
+    rooFileRegex: '^(work/(PORTFOLIO\\.md|plan/.*|topics/.*/TOPIC\\.md)|\\.[a-z0-9-]+/.*)$',
+  },
   lead: {
     rosterName: 'res-lead',
     displayTitle: 'Research Lead',
@@ -216,7 +227,7 @@ export function readPluginMetadata(pluginDir) {
     throw new Error(`Invalid plugin name "${slug}" in "${manifestPath}".`);
   }
   const displayName = String(manifest.displayName || slug).trim();
-  const version = String(manifest.version || '2.2.0').trim();
+  const version = String(manifest.version || '2.3.0').trim();
   const description = String(manifest.description || `${displayName} autonomous multi-agent swarm`).trim();
   const authorName = String(manifest.author?.name || slug).trim();
 
@@ -267,6 +278,7 @@ export function buildHookCommands(hooksDir, hostDialect) {
   const posixHooks = toPosixPath(hooksDir);
   return {
     preWriteCmd: `node "${posixHooks}/pre-tool-write.mjs" --host ${hostDialect}`,
+    preBashCmd: `node "${posixHooks}/pre-tool-bash.mjs" --host ${hostDialect}`,
     stopGateCmd: `node "${posixHooks}/stop-gate.mjs" --host ${hostDialect}`,
     mcpScriptPath: `${posixHooks}/swarm-mcp-server.mjs`,
   };
@@ -344,6 +356,10 @@ export function buildClaudeShellSpecs({ meta, claudeHostDir }) {
           matcher: 'Write|Edit|MultiEdit|NotebookEdit',
           hooks: [{ type: 'command', command: cmds.preWriteCmd, timeout: 10 }],
         },
+        {
+          matcher: 'Bash',
+          hooks: [{ type: 'command', command: cmds.preBashCmd, timeout: 10 }],
+        },
       ],
       Stop: [
         {
@@ -359,11 +375,16 @@ export function buildClaudeShellSpecs({ meta, claudeHostDir }) {
   };
   const commandSwarmMd = [
     '---',
-    `description: "Launch ${meta.displayName} autonomous zero-trust CS research workflow (dual-mode interactive/autonomous + post-run/on-demand Two-Layer Wisdom curation)"`,
-    'argument-hint: "<research topic, arXiv ID, or hypothesis [--interaction-mode interactive|autonomous] [--retro-mode manual|auto|off]>"',
+    `description: "Launch ${meta.displayName} v${meta.version} CS research liaison (Smart Intent Triage + Dual-Loop @user-liaison <-> @res-controller multi-turn dialogue + dual-mode decision gates + Two-Layer Wisdom curation)"`,
+    'argument-hint: "<question, research topic, arXiv ID, or hypothesis [--interaction-mode interactive|autonomous] [--retro-mode manual|auto|off]>"',
     '---',
     '',
-    `Activate the \`${meta.slug}\` orchestrator skill and execute the 4-phase zero-trust research workflow (using MCP \`${meta.mcpServerName}\` or \`swarm-mcp-server.mjs\`, defaulting to \`--require-kickoff --interaction-mode interactive\` with \`--retro-mode manual\`, or \`autonomous\` / \`auto\` on request). When \`swarm_wait\` returns \`userDecisionRequired: true\` or post-run / on-demand \`@res-curator\` experience curation returns \`retroApprovalRequired: true\`, present \`work/plan/DECISION_BRIEF.md\` or \`work/plan/RETRO_REPORT.md\` via \`AskUserQuestion\` (or crisp \`A / B / C\` options) and end your turn immediately for user approval before running \`decision approve\` or \`retro apply\`:`,
+    `Activate the \`${meta.slug}\` orchestrator skill as the foreground \`@user-liaison\` (research advisor) and start with **Step 0 Smart Intent Triage**:`,
+    '- `DIRECT_HANDLE`: lightweight Q&A, explaining code/formulas, GPU/env checks, or small edits to ordinary scripts/text -> answer directly in seconds; do NOT launch the swarm.',
+    '- `REFINE_THEN_SWARM`: fuzzy research idea -> run `retro query` (<5ms), clarify goal, hardware constraints and evaluation protocol in 1-2 short turns, then delegate a structured brief.',
+    `- \`DELEGATE_TO_SWARM\`: systematic CS research -> hand the brief to the persistent background controller \`@res-controller\` via \`swarm({ action: "dispatch" })\` (MCP \`${meta.mcpServerName}\` or \`swarm-mcp-server.mjs\`); while its cluster lease is active never hand-write \`work/**\` or run experiments yourself (use \`swarm({ action: "handover" })\` only when the user explicitly wants a direct foreground edit).`,
+    '',
+    `**Outer-Loop multi-turn dialogue**: relay every user follow-up or critique to \`@res-controller\` with \`swarm({ action: "talk", message: "..." })\` (multi-turn \`--resume\`), challenge half-baked drafts on the user's behalf before presenting them, and park with \`swarm_wait({ milestone_only: true })\`. Defaults: \`--require-kickoff --interaction-mode interactive\` with \`--retro-mode manual\` (or \`autonomous\` / \`auto\` on request). On milestones (\`KICKOFF_READY\` \`work/PORTFOLIO.md\`, \`userDecisionRequired: true\` \`work/plan/DECISION_BRIEF.md\`, \`retroApprovalRequired: true\` \`work/plan/RETRO_REPORT.md\`), add your advisor pros/cons, present the A / B / C options via \`AskUserQuestion\`, and end your turn immediately for user approval before running \`kickoff approve\`, \`decision approve\` or \`retro apply\`:`,
     '',
     '$ARGUMENTS',
     '',
@@ -393,13 +414,13 @@ export function buildClaudeShellSpecs({ meta, claudeHostDir }) {
     commandSwarmMd,
     agents,
     settingsPatch,
-    hookCommands: [cmds.preWriteCmd, cmds.stopGateCmd],
+    hookCommands: [cmds.preWriteCmd, cmds.preBashCmd, cmds.stopGateCmd],
   };
 }
 
 export function buildCodexOpenAiYaml(skill, meta) {
   const defaultPrompt = skill.isOrchestrator
-    ? `Use $${meta.slug} to run a zero-trust CS research workflow (--interaction-mode interactive / --retro-mode manual by default, or autonomous / auto on request); on userDecisionRequired or post-run/on-demand @res-curator retroApprovalRequired pause with work/plan/DECISION_BRIEF.md or work/plan/RETRO_REPORT.md (request_user_input or A/B/C card) and yield the turn.`
+    ? `Use $${meta.slug} as the foreground @user-liaison: Step 0 Smart Intent Triage first (DIRECT_HANDLE small asks yourself; REFINE_THEN_SWARM fuzzy ideas in 1-2 turns; DELEGATE_TO_SWARM systematic CS research to the persistent @res-controller via swarm dispatch). Relay follow-ups with swarm talk (multi-turn --resume), wait with swarm_wait milestone_only, never hand-write work/** while the cluster lease is active. Defaults --interaction-mode interactive / --retro-mode manual (autonomous / auto on request); on KICKOFF_READY, userDecisionRequired or retroApprovalRequired present work/PORTFOLIO.md, work/plan/DECISION_BRIEF.md or work/plan/RETRO_REPORT.md with pros/cons (request_user_input or A/B/C card) and yield the turn.`
     : `Internal worker role spec (${skill.rosterName}) for ${meta.slug}; invoked by swarm dispatch only.`;
   const safeName = skill.displayTitle.replace(/"/g, '\\"');
   const safeDesc = skill.shortDesc.slice(0, 140).replace(/"/g, '\\"');
@@ -459,6 +480,17 @@ export function buildCodexShellSpecs({ meta, hooksDir }) {
             },
           ],
         },
+        {
+          matcher: 'Bash',
+          hooks: [
+            {
+              type: 'command',
+              command: cmds.preBashCmd,
+              commandWindows: cmds.preBashCmd,
+              timeout: 10,
+            },
+          ],
+        },
       ],
       Stop: [
         {
@@ -497,7 +529,7 @@ export function buildCodexShellSpecs({ meta, hooksDir }) {
     hooksJson,
     openAiYamls,
     tomlBlock,
-    hookCommands: [cmds.preWriteCmd, cmds.stopGateCmd],
+    hookCommands: [cmds.preWriteCmd, cmds.preBashCmd, cmds.stopGateCmd],
   };
 }
 
@@ -509,9 +541,9 @@ export function buildCodexTomlBlock({ meta, hooksDir }) {
     `[mcp_servers."${srv}"]`,
     'command = "node"',
     `args = ["${mcpScriptPath}", "--mcp"]`,
-    'env_vars = ["EUREKA_SWARM_ROLE", "EUREKA_SWARM_ACTIVE", "EUREKA_SWARM_MAIN_ROOT", "EUREKA_SWARM_BOARD_DIR", "EUREKA_SWARM_WORKER_MODE", "EUREKA_WISDOM_DIR", "PLUGIN_DATA"]',
+    'env_vars = ["EUREKA_SWARM_ROLE", "EUREKA_SWARM_ACTIVE", "EUREKA_SWARM_MAIN_ROOT", "EUREKA_SWARM_BOARD_DIR", "EUREKA_SWARM_WORKER_MODE", "EUREKA_SWARM_TURN_TOKEN", "EUREKA_WISDOM_DIR", "PLUGIN_DATA"]',
     'startup_timeout_sec = 15',
-    'tool_timeout_sec = 300',
+    'tool_timeout_sec = 1800',
     '',
     `[mcp_servers."${srv}".env]`,
     'EUREKA_HOST_CLI = "codex"',
@@ -641,10 +673,10 @@ export function buildGeminiExtensionSpecs({ meta, extDir }) {
     },
   };
   const commandToml = [
-    `description = "Launch ${meta.displayName} autonomous zero-trust CS research workflow (dual-mode interactive/autonomous + post-run/on-demand Two-Layer Wisdom curation)"`,
+    `description = "Launch ${meta.displayName} v${meta.version} CS research liaison (Smart Intent Triage + Dual-Loop @user-liaison <-> @res-controller multi-turn dialogue + Two-Layer Wisdom curation)"`,
     'prompt = """',
-    `以 ${meta.displayName} (v${meta.version}) 总控身份启动科研任务：{{args}}`,
-    `请先读取已加载的 \`${meta.slug}\` 技能 \`SKILL.md\`，通过 \`${meta.mcpServerName}\` 看板工具按四阶段零信任规程推进（默认 \`--require-kickoff --interaction-mode interactive --retro-mode manual\`，少打扰挂机时传 \`--interaction-mode autonomous --retro-mode auto\`；遇 \`userDecisionRequired: true\` 或结题/按需 \`@res-curator\` 经验蒸馏 \`retroApprovalRequired: true\` 时展示 \`work/plan/DECISION_BRIEF.md\` 或 \`work/plan/RETRO_REPORT.md\` A/B/C 选项并立即结束当前回合等待用户拍板）。`,
+    `以 ${meta.displayName} (v${meta.version}) 前台科研参谋 \`@user-liaison\` 身份处理：{{args}}`,
+    `请先读取已加载的 \`${meta.slug}\` 技能 \`SKILL.md\` 并执行 Step 0 智能需求分流：随手小活（解释代码/公式、查环境、改几行周边脚本）走 \`DIRECT_HANDLE\` 直接回复不拉起 Swarm；模糊科研想法走 \`REFINE_THEN_SWARM\`（先 \`retro query\`，1~2 轮理清目标、硬件约束与评测口径）；系统性 CS 科研走 \`DELEGATE_TO_SWARM\`，经 \`${meta.mcpServerName}\` 看板 \`swarm({ action: "dispatch" })\` 移交后台持久主控 \`@res-controller\`，用户追问经 \`swarm({ action: "talk" })\` 多轮直达（\`--resume\` 续跑），等待期间用 \`swarm_wait({ milestone_only: true })\` 挂起且绝不亲手写 \`work/**\`（用户明确要求前台直改时才调 \`swarm({ action: "handover" })\`）。默认 \`--require-kickoff --interaction-mode interactive --retro-mode manual\`，少打扰挂机时传 \`--interaction-mode autonomous --retro-mode auto\`；遇 \`KICKOFF_READY\`、\`userDecisionRequired: true\` 或 \`retroApprovalRequired: true\` 时附参谋利弊分析展示 \`work/PORTFOLIO.md\`、\`work/plan/DECISION_BRIEF.md\` 或 \`work/plan/RETRO_REPORT.md\` A/B/C 选项并立即结束当前回合等待用户拍板。`,
     '"""',
     '',
   ].join('\n');
@@ -679,9 +711,9 @@ export function buildGeminiExtensionSpecs({ meta, extDir }) {
     },
   };
   const geminiMd = [
-    `# ${meta.displayName} Extension Routing Rule`,
+    `# ${meta.displayName} Extension Routing Rule (v${meta.version})`,
     '',
-    `- Activate \`${meta.slug}\` ONLY when the user invokes \`/${meta.slug}\` or explicitly requests autonomous Computer Science research.`,
+    `- **Smart Intent Triage first**: lightweight Q&A, code/formula explanations, env checks or small edits -> \`DIRECT_HANDLE\` yourself without the swarm; fuzzy research ideas -> refine goal, hardware and evaluation protocol in 1-2 turns; systematic Computer Science research or \`/${meta.slug}\` -> activate \`${meta.slug}\` as \`@user-liaison\` and delegate to the persistent \`@res-controller\` via \`swarm({ action: "dispatch" | "talk" })\` (multi-turn \`--resume\`), never hand-writing \`work/**\` while its cluster lease is active.`,
     `- Yield completely to unrelated tasks or other Swarm extensions; default to Phase 0 \`work/PORTFOLIO.md\` kickoff confirmation, \`--interaction-mode interactive\` (\`work/plan/DECISION_BRIEF.md\` A/B/C user pause on unplanned deviations), and \`--retro-mode manual\` (post-run / on-demand \`@res-curator\` \`work/plan/RETRO_REPORT.md\` A/B/C curation; \`autonomous\` defaults to \`auto\`).`,
     '',
   ].join('\n');
@@ -1082,7 +1114,7 @@ export function removePathForce(targetPath) {
   return true;
 }
 
-export function linkOrCopyDir(targetDir, linkPath, version = '2.2.0') {
+export function linkOrCopyDir(targetDir, linkPath, version = '2.3.0') {
   const absTarget = path.resolve(targetDir);
   const absLink = path.resolve(linkPath);
   fs.mkdirSync(path.dirname(absLink), { recursive: true });

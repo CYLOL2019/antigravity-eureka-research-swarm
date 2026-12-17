@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Lossless Receipt-Driven Uninstaller for Eureka Research Swarm (v2.2.0).
+ * Lossless Receipt-Driven Uninstaller for Eureka Research Swarm (v2.3.0).
  *
  * Reads `<home>/.<slug>/install-receipt.json` to surgically strip ONLY Eureka's managed keys,
  * sections, hooks, custom modes, and shell directories while preserving 100% of user settings
@@ -278,7 +278,7 @@ export function uninstallEurekaSwarm({
 }
 
 function printHelp() {
-  console.log(`Eureka Research Swarm Lossless Uninstaller (v2.2.0)
+  console.log(`Eureka Research Swarm Lossless Uninstaller (v2.3.0)
 
 Usage:
   node uninstall.mjs [options]

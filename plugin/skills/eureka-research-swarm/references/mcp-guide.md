@@ -1,4 +1,4 @@
-# 跨宿主看板 MCP、多端原生决策/经验审核交互、CS 全领域 MCP Server 与控制面 CLI 指南（MCP & Tooling Guide · v2.2）
+# 跨宿主看板 MCP、多端原生决策/经验审核交互、CS 全领域 MCP Server 与控制面 CLI 指南（MCP & Tooling Guide · v2.3）
 
 > **全局命名空间与宿主隔离硬约束**：
 > 1. **Antigravity 原生插件严禁挂载便携看板 MCP**：Google Antigravity 2.0 内置原生 `/swarm`（`swarm` / `post_message` / `read_board` / `swarm_wait`），因此 `plugin/mcp_config.json` **严禁注册 `eureka-research-swarm-board`** 以免同名工具冲突；所有非 Antigravity 宿主（Claude Code、OpenAI Codex CLI、Gemini CLI、Cursor、VS Code Copilot `"servers"`、Windsurf、OpenCode `"mcp"`、Roo Code）均由 `node install.mjs` 自动注册 `eureka-research-swarm-board`（启动命令 `node "<hooksDir>/swarm-mcp-server.mjs" --mcp`）。
@@ -8,9 +8,9 @@
 
 ## 一、内置便携看板 MCP + 10 大标准 `eureka-research-swarm-*` 领域 MCP 服务清单
 
-| 标准 MCP 服务键名 | 启动方式与开源包 | 核心科研与协同能力（v2.2 关键应用场景） | 适用平台 / 方向 | 凭据要求 |
+| 标准 MCP 服务键名 | 启动方式与开源包 | 核心科研与协同能力（v2.3 关键应用场景） | 适用平台 / 方向 | 凭据要求 |
 | :--- | :--- | :--- | :--- | :--- |
-| `eureka-research-swarm-board` | `node "<hooksDir>/swarm-mcp-server.mjs" --mcp` | **内置零依赖跨平台 `/swarm` 看板、双治理门中断、双层认知自动注入与并发调度引擎**：同名暴露 `swarm` / `post_message` / `read_board` / `swarm_wait`（挂锁时 **`0ms` 瞬时中断返回 `userDecisionRequired: true` / `DECISION_BRIEF.md` 或 `retroApprovalRequired: true` / `RETRO_REPORT.md`**，自动冻结后台 CLI 子进程零空耗，为各 CLI Worker 自动注入 `<=42` 行触发式双层认知摘要，解锁后自动 `--resume` 无损续跑） | Claude / Codex / Gemini / 全系列 IDE | 免密钥（纯本地） |
+| `eureka-research-swarm-board` | `node "<hooksDir>/swarm-mcp-server.mjs" --mcp` | **内置零依赖跨平台 `/swarm` 看板、双治理门中断、双层认知自动注入与并发调度引擎**：同名暴露 `swarm`（v2.3 新增外环 `dispatch` / `talk` / `handover`）/ `post_message` / `read_board` / `swarm_wait`（`milestone_only: true` 仅在里程碑唤醒；挂锁时 **`0ms` 瞬时中断返回 `userDecisionRequired: true` / `DECISION_BRIEF.md` 或 `retroApprovalRequired: true` / `RETRO_REPORT.md`**，自动冻结后台 CLI 子进程零空耗，为各 CLI Worker 自动注入 `<=42` 行触发式双层认知摘要，解锁后自动 `--resume` 无损续跑） | Claude / Codex / Gemini / 全系列 IDE | 免密钥（纯本地） |
 | `eureka-research-swarm-arxiv` | `uvx arxiv-mcp-server --storage-path .eureka-research-swarm/papers` | 拉取预印本**作者原始 LaTeX `.tex` 源码**（`1+2+1` 解剖表格/附录超参与定理公式，零 PDF 解析错位） | CS 全领域 | 免密钥 |
 | `eureka-research-swarm-semantic-scholar` | `uvx semantic-scholar-mcp` | 2亿+ 文献元数据、**拉取开源 SOTA 正向施引图谱（Citing Papers）执行五通道去黑话查重第 5 通道过滤** | CS 全领域 | 可选 API Key |
 | `eureka-research-swarm-openalex` | `npx -y @cyanheads/openalex-mcp-server` | 开放学术知识图谱、正向施引交叉补全、跨领域同构机制检索与论文撤稿核验 | CS 全领域 | 免密钥 |
@@ -24,13 +24,15 @@
 
 ---
 
-## 二、`14 + 1` 角色 × MCP 与 v2.2 零依赖控制面 CLI 精确绑定矩阵
+## 二、`15 + 1` 角色 × MCP 与 v2.3 零依赖控制面 CLI 精确绑定矩阵
 
 > **上下文精简与 `<plugin-root>` 路径原则**：按岗位职责精确选用工具；调用本插件脚本时，`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录（切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量）。
 
 | 角色名称 | 推荐 `eureka-research-swarm-*` MCP | 本插件控制面 CLI（`<plugin-root>/hooks/`）与按需脚本 | 角色工具与清盘红线 |
 | :--- | :--- | :--- | :--- |
-| `coordinator` | 非 Antigravity 下挂 `board` | `research-ledger-cli.mjs project-init / kickoff / decision <status\|request\|approve\|policy> / retro <query\|apply\|policy\|rollback\|export\|import\|promote> / layout-check / memory / doc check`、`resource-steward-cli.mjs probe / cleanup-sweep`、`swarm-mcp-server.mjs` | 禁同回合自批 `decision approve` 或 `retro apply`；禁亲自跑长实验或代审签核 |
+| `coordinator` / `@user-liaison` | 非 Antigravity 下挂 `board` | Step 0 分流后经 `swarm({ action: "dispatch" \| "talk" \| "handover" })` 与 `@res-controller` 外环多轮对话、`swarm_wait({ milestone_only: true })` 挂起 | 派单后 `clusterLeaseActive` 租约期间禁亲手写 `work/**` 或跑实验（`Bash` 守卫硬拦） |
+| `res-controller` | 非 Antigravity 下挂 `board` | `swarm-mcp-server.mjs add / post / read / wait`、`research-ledger-cli.mjs project-init / retro query / doc check / decision status` | 只编排质询不写代码；禁自调 `kickoff approve` / `decision approve` / `retro apply`；只向 `@user-liaison` 报里程碑 |
+| `coordinator` / `@user-liaison`（治理审批） | 原生 `/swarm` 或 `board` | `research-ledger-cli.mjs project-init / kickoff / decision <status\|request\|approve\|policy> / retro <query\|apply\|policy\|rollback\|export\|import\|promote> / layout-check / memory / doc check`、`resource-steward-cli.mjs probe / cleanup-sweep`、`swarm-mcp-server.mjs` | 禁同回合自批 `decision approve` 或 `retro apply`；禁亲自跑长实验或代审签核 |
 | `res-lead` | `openalex`、`semantic-scholar` | `research-ledger-cli.mjs memory <add-topic\|query\|conclude-topic>`、`retro <query\|vote>`、`evolution audit-challenge`、`decision <status\|request>`、`doc check` | 禁调 `decision approve`/`retro apply`；禁改源码、`raw/` 或交付物 |
 | `res-librarian` | `arxiv`、`semantic-scholar`、`openalex`、`dblp-crossref`、`zotero`、`github` | `research-ledger-cli.mjs memory check-novelty`、`retro <query\|vote>`（用最新文献核验 `>180d` 陈旧卡）、内置联网检索工具 | 禁手搓闭源基线；引文必核真实 DOI/arXiv |
 | `res-methodologist` | `arxiv`、`github`、`smt-solver` | `research-ledger-cli.mjs memory query <brief\|blacklist\|checklist>`、`retro query [--transfer]`、`evolution freeze-matrix` | 禁碰 `splits/test`；`search` 轮仅 1 波去重即冻结 |
@@ -48,7 +50,7 @@
 
 ## 三、全平台计划外变更与经验蒸馏审核原生交互协议（`userDecisionRequired` & `retroApprovalRequired`）
 
-当 `swarm_wait` 在 `0ms` 内返回 `userDecisionRequired: true`（附 `work/plan/DECISION_BRIEF.md <=35L`）或 **`retroApprovalRequired: true`**（附 `@res-curator` 产出的 `work/plan/RETRO_REPORT.md <=55L`，后台 Reactor 同步冻结执行类子进程并激活 `SELF_APPROVAL_SAME_TURN_BLOCKED` 防自批锁）时，Coordinator 按宿主执行原生交互并交还输入框：
+当 `swarm_wait` 在 `0ms` 内返回 `userDecisionRequired: true`（附 `work/plan/DECISION_BRIEF.md <=35L`）或 **`retroApprovalRequired: true`**（附 `@res-curator` 产出的 `work/plan/RETRO_REPORT.md <=55L`，后台 Reactor 同步冻结执行类子进程并激活 `SELF_APPROVAL_SAME_TURN_BLOCKED` 防自批锁）时（CLI/IDE 宿主下由 `@res-controller` 经外环回报、前台 `@user-liaison` 附参谋利弊分析后呈交），Coordinator / Liaison 按宿主执行原生交互并交还输入框；用户追问或打回经 `swarm({ action: "talk", message: "..." })` 多轮直达 `@res-controller`（`--resume` 续跑）：
 
 | 宿主环境 | 总控（Coordinator）原生交互呈交方式（路线决策卡 & 经验入库提案通用） | 话筒交接认证（Turn-Yield）与拍板解锁续跑 |
 | :--- | :--- | :--- |

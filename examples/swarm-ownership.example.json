@@ -1,4 +1,21 @@
 {
+  "res-controller": {
+    "allow": [
+      "work/PORTFOLIO.md",
+      "work/topics/*/TOPIC.md",
+      "work/plan/**",
+      ".eureka-research-swarm/**"
+    ],
+    "deny": [
+      "work/topics/*/methods/**",
+      "work/experiments/**/raw/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/deliverables/**",
+      "work/reviews/**",
+      "work/repro-reports/**"
+    ]
+  },
   "res-lead": {
     "allow": [
       "work/PORTFOLIO.md",
