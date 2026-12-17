@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.5.1).
+ * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.6.0).
  *
  * Usage:
  *   node install.mjs                                   # Auto-detects installed CLIs/IDEs and configures all
@@ -486,6 +486,8 @@ export function installEurekaSwarm({
   const runtimeHooksDir = path.join(runtimeDir, 'hooks');
   const wisdomDir = path.join(hubRoot, 'wisdom');
   const diagnosticsDir = path.join(hubRoot, 'diagnostics');
+  const portalWebDir = path.join(hubRoot, 'www');
+  const portalHostConfigPath = path.join(hubRoot, 'portal-host.json');
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
   const receipt = readExistingReceipt(receiptPath, meta);
   receipt.version = meta.version;
@@ -550,6 +552,29 @@ export function installEurekaSwarm({
         throw new Error(`Refusing symlinked diagnostics directory: ${diagnosticsDir}`);
       }
       fs.mkdirSync(diagnosticsReportsDir, { recursive: true });
+
+      // Non-destructively initialize persistent Interactive Research Web Portal Hub (<home>/.<slug>/www) on global install.
+      // CRITICAL: NEVER pass portalWebDir or portalHostConfigPath to recordOwnedPath(receipt, ...),
+      // so published research portals & host config survive upgrades & normal uninstalls 100% losslessly!
+      let portalWebStat = null;
+      try {
+        portalWebStat = fs.lstatSync(portalWebDir);
+      } catch (err) {
+        if (err && err.code !== 'ENOENT') throw err;
+      }
+      if (portalWebStat && (portalWebStat.isSymbolicLink() || !portalWebStat.isDirectory())) {
+        throw new Error(`Refusing symlinked or non-directory portal web directory: ${portalWebDir}`);
+      }
+      let portalHostStat = null;
+      try {
+        portalHostStat = fs.lstatSync(portalHostConfigPath);
+      } catch (err) {
+        if (err && err.code !== 'ENOENT') throw err;
+      }
+      if (portalHostStat && (portalHostStat.isSymbolicLink() || !portalHostStat.isFile())) {
+        throw new Error(`Refusing symlinked or non-file portal-host.json: ${portalHostConfigPath}`);
+      }
+      fs.mkdirSync(portalWebDir, { recursive: true });
     }
   }
 
@@ -1070,6 +1095,7 @@ export function installEurekaSwarm({
     runtimeDir,
     wisdomDir,
     diagnosticsDir,
+    portalWebDir,
     receiptPath,
     installedTargets: selectedTargets,
     deployed: deployedSummary,
@@ -1162,6 +1188,115 @@ function inspectDiagnosticsHubHealth(hubRoot) {
       ok: false,
       incidentCount: 0,
       detail: `Diagnostics hub check failed at ${diagnosticsDir}: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+function inspectPortalHubHealth(hubRoot) {
+  const portalWebDir = path.join(hubRoot, 'www');
+  const hostConfigPath = path.join(hubRoot, 'portal-host.json');
+  try {
+    let wwwStat = null;
+    try {
+      wwwStat = fs.lstatSync(portalWebDir);
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') throw err;
+    }
+    if (wwwStat && (wwwStat.isSymbolicLink() || !wwwStat.isDirectory())) {
+      return {
+        ok: false,
+        publishedProjects: 0,
+        detail: `Invalid or symlinked portal web directory at ${portalWebDir}`,
+      };
+    }
+
+    let cfgStat = null;
+    try {
+      cfgStat = fs.lstatSync(hostConfigPath);
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') throw err;
+    }
+    let configuredBaseUrl = '';
+    if (cfgStat) {
+      if (cfgStat.isSymbolicLink() || !cfgStat.isFile()) {
+        return {
+          ok: false,
+          publishedProjects: 0,
+          detail: `Invalid or symlinked portal-host.json at ${hostConfigPath}`,
+        };
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(fs.readFileSync(hostConfigPath, 'utf8'));
+      } catch (err) {
+        return {
+          ok: false,
+          publishedProjects: 0,
+          detail: `Corrupt portal-host.json at ${hostConfigPath}: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {
+          ok: false,
+          publishedProjects: 0,
+          detail: `Invalid portal-host.json at ${hostConfigPath}: expected a plain JSON object`,
+        };
+      }
+      const cleanCfg = sanitizePlainObject(parsed);
+      if (cleanCfg.baseUrl !== undefined && typeof cleanCfg.baseUrl !== 'string') {
+        return {
+          ok: false,
+          publishedProjects: 0,
+          detail: `Invalid portal-host.json at ${hostConfigPath}: "baseUrl" must be a string`,
+        };
+      }
+      if (cleanCfg.webRoot !== undefined && typeof cleanCfg.webRoot !== 'string') {
+        return {
+          ok: false,
+          publishedProjects: 0,
+          detail: `Invalid portal-host.json at ${hostConfigPath}: "webRoot" must be a string`,
+        };
+      }
+      configuredBaseUrl = typeof cleanCfg.baseUrl === 'string' ? cleanCfg.baseUrl.trim() : '';
+    }
+
+    if (!wwwStat && !cfgStat) {
+      if (fs.existsSync(hubRoot)) {
+        const hubStat = fs.lstatSync(hubRoot);
+        if (hubStat.isSymbolicLink() || !hubStat.isDirectory()) {
+          return {
+            ok: false,
+            publishedProjects: 0,
+            detail: `Portal hub parent is invalid or symlinked at ${hubRoot}`,
+          };
+        }
+      }
+      return {
+        ok: true,
+        publishedProjects: 0,
+        detail: `Interactive Portal Hub creatable at ${portalWebDir} (0 published portals)`,
+      };
+    }
+
+    let publishedProjects = 0;
+    if (wwwStat) {
+      for (const entry of fs.readdirSync(portalWebDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) publishedProjects++;
+      }
+    }
+    const hostSuffix = cfgStat
+      ? `, portal-host.json valid${configuredBaseUrl ? ` (${configuredBaseUrl})` : ''}`
+      : '';
+    return {
+      ok: true,
+      publishedProjects,
+      detail: `Interactive Portal Hub ready at ${portalWebDir} (${publishedProjects} published portal(s)${hostSuffix})`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      publishedProjects: 0,
+      detail: `Portal hub check failed at ${portalWebDir}: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 }
@@ -1359,6 +1494,13 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
       detail: diagHealth.detail,
     });
 
+    const portalHealth = inspectPortalHubHealth(hubRoot);
+    checks.push({
+      check: 'portal-hub-ready',
+      ok: portalHealth.ok,
+      detail: portalHealth.detail,
+    });
+
     const receipt = readExistingReceipt(receiptPath, meta);
     for (const m of receipt.mergedConfigs) {
       if (resolvedWorkspace && m.scope === 'workspace' && path.resolve(m.workspace || '') !== resolvedWorkspace) {
@@ -1377,6 +1519,13 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
       check: 'diagnostics-hub-ready',
       ok: diagHealth.ok,
       detail: diagHealth.detail,
+    });
+
+    const portalHealth = inspectPortalHubHealth(hubRoot);
+    checks.push({
+      check: 'portal-hub-ready',
+      ok: portalHealth.ok,
+      detail: portalHealth.detail,
     });
   }
 
@@ -1419,7 +1568,7 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
 export const runDoctor = runEurekaDoctor;
 
 function printHelp() {
-  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.5.1)
+  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.6.0)
 
 Usage:
   node install.mjs [options]

@@ -555,7 +555,7 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
   assert.equal(val.warnings.length, 0, val.warnings.join('; '));
 
   const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8'));
-  assert.equal(manifest.version, '2.5.1');
+  assert.equal(manifest.version, '2.6.0');
 
   const agentsMd = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
   assert.equal(agentsMd.trimStart().startsWith('---'), false);
@@ -742,7 +742,7 @@ test('T140c. [v2.5 Diagnostics Blackbox Survival & Doctor Version Alignment] ins
     assert.equal(driftedDoc.ok, false);
     const runtimeCheck = driftedDoc.checks.find((c) => c.check === 'central-runtime-hub');
     assert.equal(runtimeCheck.ok, false);
-    assert.match(runtimeCheck.detail, /Version drift detected: .*antigravity\(2\.4\.2\) != runtime\(2\.5\.1\)/);
+    assert.match(runtimeCheck.detail, /Version drift detected: .*antigravity\(2\.4\.2\) != runtime\(2\.6\.0\)/);
 
     fs.writeFileSync(agyManifestPath, origAgyManifest, 'utf8');
     assert.equal(runEurekaDoctor({ homeDir: tmpHome }).ok, true);
@@ -788,7 +788,7 @@ test('T140c. [v2.5 Diagnostics Blackbox Survival & Doctor Version Alignment] ins
     assert.equal(fs.existsSync(diagnosticsDir), false);
     assert.equal(fs.existsSync(path.join(hubRoot, 'wisdom')), true);
 
-    // 7. CLI --purge-diagnostics + --purge-wisdom deletes both persistent hubs and cleans up empty hubRoot
+    // 7. CLI --purge-diagnostics + --purge-wisdom deletes both persistent hubs (preserving www/ until --purge-portal cleans up empty hubRoot)
     installEurekaSwarm({ homeDir: tmpHomeCli, targets: 'antigravity', skipTests: true });
     const cliDiagFile = path.join(tmpHomeCli, `.${SLUG}`, 'diagnostics', 'latest.md');
     fs.writeFileSync(cliDiagFile, mockReport, 'utf8');
@@ -798,10 +798,132 @@ test('T140c. [v2.5 Diagnostics Blackbox Survival & Doctor Version Alignment] ins
     assert.equal(cliPurgeOut.ok, true);
     assert.equal(cliPurgeOut.purgeWisdom, true);
     assert.equal(cliPurgeOut.purgeDiagnostics, true);
+    assert.equal(cliPurgeOut.purgePortal, false);
     assert.equal(fs.existsSync(cliDiagFile), false);
+    assert.equal(fs.existsSync(path.join(tmpHomeCli, `.${SLUG}`, 'www')), true);
+    const cliPurgeAll = runNodeScript(UNINSTALL_CLI, ['--home', tmpHomeCli, '--purge-portal', '--json']);
+    assert.equal(cliPurgeAll.status, 0, cliPurgeAll.stderr);
     assert.equal(fs.existsSync(path.join(tmpHomeCli, `.${SLUG}`)), false);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
     fs.rmSync(tmpHomeCli, { recursive: true, force: true });
+  }
+});
+
+test('T140d. [v2.6 Interactive Portal Hub Survival] install creates www/, --doctor reports portal-hub-ready PASS and flags corrupt portal-host.json, normal uninstall preserves www/<slug>--<token>/index.html & portal-host.json, and --purge-portal removes them cleanly', () => {
+  const tmpHome = makeTmpDir('eureka-t140d-home-');
+  try {
+    const inst = installEurekaSwarm({
+      homeDir: tmpHome,
+      targets: 'antigravity,claude,codex',
+      skipTests: true,
+    });
+    assert.equal(inst.ok, true);
+
+    const hubRoot = path.join(tmpHome, `.${SLUG}`);
+    const portalWebDir = path.join(hubRoot, 'www');
+    const portalHostConfigPath = path.join(hubRoot, 'portal-host.json');
+    const receiptPath = path.join(hubRoot, 'install-receipt.json');
+    assert.equal(fs.existsSync(portalWebDir), true);
+    assert.equal(fs.lstatSync(portalWebDir).isDirectory(), true);
+    assert.equal(fs.lstatSync(portalWebDir).isSymbolicLink(), false);
+
+    // 1. Neither www/ nor portal-host.json may EVER be recorded in install-receipt.json ownedPaths
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    assert.equal(
+      receipt.ownedPaths.some(
+        (entry) =>
+          path.resolve(entry.path) === path.resolve(portalHostConfigPath) ||
+          path.resolve(entry.path) === path.resolve(portalWebDir) ||
+          path.resolve(entry.path).startsWith(`${path.resolve(portalWebDir)}${path.sep}`)
+      ),
+      false,
+      'www/ and portal-host.json must never be recorded as installer-owned paths'
+    );
+
+    // 2. Seed published project portal + portal-host.json and verify --doctor reports [PASS] portal-hub-ready
+    const projectPortalIndex = path.join(portalWebDir, 'seismic-inv--k8m3p9x2', 'index.html');
+    const topicExplorerHtml = path.join(portalWebDir, 'seismic-inv--k8m3p9x2', 'topics', 'T9', 'explore.html');
+    const sentinelPortalHtml = '<!doctype html><html><head><meta name="robots" content="noindex"></head><body>Portal T1..T9</body></html>\n';
+    const sentinelTopicHtml = '<!doctype html><html><head><meta name="robots" content="noindex"></head><body>Topic T9 Isolated</body></html>\n';
+    const sentinelHostCfg =
+      JSON.stringify(
+        {
+          enabled: true,
+          baseUrl: 'https://lab.example.com/r',
+          webRoot: portalWebDir,
+          prefix: '/r',
+        },
+        null,
+        2
+      ) + '\n';
+    fs.mkdirSync(path.dirname(topicExplorerHtml), { recursive: true });
+    fs.writeFileSync(projectPortalIndex, sentinelPortalHtml, 'utf8');
+    fs.writeFileSync(topicExplorerHtml, sentinelTopicHtml, 'utf8');
+    fs.writeFileSync(portalHostConfigPath, sentinelHostCfg, 'utf8');
+
+    const docCli = runNodeScript(INSTALL_CLI, ['--home', tmpHome, '--doctor']);
+    assert.equal(docCli.status, 0, docCli.stderr || docCli.stdout);
+    assert.match(docCli.stdout, /\[PASS\] portal-hub-ready: .*1 published portal\(s\).*portal-host\.json valid/);
+
+    // 3. Doctor flags corrupt JSON or non-plain-object JSON in portal-host.json
+    fs.writeFileSync(portalHostConfigPath, '{corrupt-portal-host-json', 'utf8');
+    const corruptDoc = runEurekaDoctor({ homeDir: tmpHome });
+    assert.equal(corruptDoc.ok, false);
+    const corruptCheck = corruptDoc.checks.find((c) => c.check === 'portal-hub-ready');
+    assert.equal(corruptCheck.ok, false);
+    assert.match(corruptCheck.detail, /Corrupt portal-host\.json/);
+
+    fs.writeFileSync(portalHostConfigPath, '["not-an-object"]\n', 'utf8');
+    const arrayDoc = runEurekaDoctor({ homeDir: tmpHome });
+    assert.equal(arrayDoc.ok, false);
+    assert.equal(arrayDoc.checks.find((c) => c.check === 'portal-hub-ready').ok, false);
+
+    fs.writeFileSync(portalHostConfigPath, sentinelHostCfg, 'utf8');
+    assert.equal(runEurekaDoctor({ homeDir: tmpHome }).ok, true);
+
+    // 4. Upgrade (re-install) and normal uninstall both preserve www/<slug>--<token>/** and portal-host.json byte-for-byte
+    installEurekaSwarm({ homeDir: tmpHome, targets: 'antigravity,claude', skipTests: true });
+    assert.equal(fs.readFileSync(projectPortalIndex, 'utf8'), sentinelPortalHtml);
+    assert.equal(fs.readFileSync(topicExplorerHtml, 'utf8'), sentinelTopicHtml);
+    assert.equal(fs.readFileSync(portalHostConfigPath, 'utf8'), sentinelHostCfg);
+
+    const normalUn = uninstallEurekaSwarm({ homeDir: tmpHome });
+    assert.equal(normalUn.ok, true);
+    assert.equal(normalUn.purgePortal, false);
+    assert.equal(normalUn.removedPaths.includes(path.resolve(portalWebDir)), false);
+    assert.equal(normalUn.removedPaths.includes(path.resolve(portalHostConfigPath)), false);
+    assert.equal(fs.existsSync(path.join(hubRoot, 'runtime')), false);
+    assert.equal(fs.existsSync(receiptPath), false);
+    assert.equal(fs.readFileSync(projectPortalIndex, 'utf8'), sentinelPortalHtml);
+    assert.equal(fs.readFileSync(topicExplorerHtml, 'utf8'), sentinelTopicHtml);
+    assert.equal(fs.readFileSync(portalHostConfigPath, 'utf8'), sentinelHostCfg);
+
+    // 5. --dry-run --purge-portal previews deletions without mutating disk
+    const dryPurge = runNodeScript(UNINSTALL_CLI, ['--home', tmpHome, '--purge-portal', '--dry-run', '--json']);
+    assert.equal(dryPurge.status, 0, dryPurge.stderr);
+    const dryPurgeOut = JSON.parse(dryPurge.stdout);
+    assert.equal(dryPurgeOut.purgePortal, true);
+    assert.equal(dryPurgeOut.removedPaths.includes(path.resolve(portalWebDir)), true);
+    assert.equal(dryPurgeOut.removedPaths.includes(path.resolve(portalHostConfigPath)), true);
+    assert.equal(fs.existsSync(projectPortalIndex), true);
+    assert.equal(fs.existsSync(portalHostConfigPath), true);
+
+    // 6. CLI --purge-portal deletes www/ and portal-host.json cleanly while preserving wisdom/ and diagnostics/
+    const realPurge = runNodeScript(UNINSTALL_CLI, ['--home', tmpHome, '--purge-portal', '--json']);
+    assert.equal(realPurge.status, 0, realPurge.stderr);
+    const realPurgeOut = JSON.parse(realPurge.stdout);
+    assert.equal(realPurgeOut.ok, true);
+    assert.equal(realPurgeOut.purgePortal, true);
+    assert.equal(realPurgeOut.purgeWisdom, false);
+    assert.equal(realPurgeOut.purgeDiagnostics, false);
+    assert.equal(realPurgeOut.removedPaths.includes(path.resolve(portalWebDir)), true);
+    assert.equal(realPurgeOut.removedPaths.includes(path.resolve(portalHostConfigPath)), true);
+    assert.equal(fs.existsSync(portalWebDir), false);
+    assert.equal(fs.existsSync(portalHostConfigPath), false);
+    assert.equal(fs.existsSync(path.join(hubRoot, 'wisdom')), true);
+    assert.equal(fs.existsSync(path.join(hubRoot, 'diagnostics')), true);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });

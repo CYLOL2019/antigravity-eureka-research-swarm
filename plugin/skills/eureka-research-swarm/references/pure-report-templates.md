@@ -1,6 +1,6 @@
-# `<=35/55/80/100` 行清爽简报/决策卡/经验报告模板与 `paper-kit/` 纯两章交付手册（Pure Report & Paper-Kit Templates · v2.3）
+# `<=35/55/80/100` 行清爽简报/决策卡/经验报告模板与 `paper-kit/` 纯两章及零 CDN 交互面板交付手册（Pure Report & Paper-Kit Templates · v2.6）
 
-本手册定义 Eureka Research Swarm `v2.3.0` 的**计划外变更一页大白话决策卡（`work/plan/DECISION_BRIEF.md <=35` 行）**、**`@res-curator` 一页大白话科研经验蒸馏提案（`work/plan/RETRO_REPORT.md <=55` 行）**、**开题调研与过程纯干货报告契约**（`PORTFOLIO.md`、`TOPIC.md`、`round-01..10.md`、`DATA_PROFILE.md`）与**终局「论文素材弹药包 `work/deliverables/paper-kit/`」四大组件及纯干货核心两章初稿模板**。
+本手册定义 Eureka Research Swarm `v2.6.0` 的**计划外变更一页大白话决策卡（`work/plan/DECISION_BRIEF.md <=35` 行）**、**`@res-curator` 一页大白话科研经验蒸馏提案（`work/plan/RETRO_REPORT.md <=55` 行）**、**开题调研与过程纯干货报告契约**（`PORTFOLIO.md`、`TOPIC.md`、`round-01..10.md`、`DATA_PROFILE.md`）与**终局「论文素材弹药包 `work/deliverables/paper-kit/`」四大组件、零 CDN 离线交互面板（`results/explore.html` & `work/deliverables/portal/index.html`）及纯干货核心两章初稿模板**。
 *（路径约定：`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
 ---
@@ -19,10 +19,11 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" doc check [--topic <T>] [--de
 2. **终局交付层与按需演化折线图（`work/deliverables/paper-kit/`）**：
    - **零黑话、零软链、零垃圾文件名**：严禁在 `work/deliverables/` 内使用软链接或 `*_v0 / *_v2 / *_final` 后缀；**解除核心初稿的 100 行上限与 8 行代码块上限**，支持完整算法伪代码与多维实验大表；
    - **一刀砍掉空洞场面话章节**：机械拦截 `method_and_experiments_draft.md` 出现独立的 `Abstract / 摘要`、`Introduction / 引言 / 研究背景`、`Related Work / 相关工作 / 文献综述` 标题！强制核验四大件非空及结论三要素锚点；
-   - **平时每轮不画图，破纪录或结题按需生成 1~2 张演化折线图**：
+   - **平时每轮 `0` Token 自动刷新实时门户，结题按需生成 1~2 张演化折线图与零 CDN 离线交互面板**：
      ```bash
      node "<plugin-root>/hooks/research-ledger-cli.mjs" memory export-lineage --cwd <dir> --topic <T> --out-dir work/deliverables/paper-kit/results
      python "<plugin-root>/skills/eureka-research-swarm/scripts/plot_evolution.py" --cwd <dir> --topic <T> --out-dir work/deliverables/paper-kit/results/figures
+     node "<plugin-root>/hooks/research-ledger-cli.mjs" portal build --cwd <dir> --topic <T>
      ```
 
 ---
@@ -113,15 +114,46 @@ Phase 0 由 `@res-lead` 汇总 `@res-librarian` 与 `@res-methodologist` 摸底�
 
 ---
 
-## 五、终局 `work/deliverables/paper-kit/` 四大组件与纯两章模板（供 `@res-synthesizer`）
+## 五、终局 `work/deliverables/` 多课题交互总门户、`paper-kit/` 四大组件与纯两章模板（供 `@res-synthesizer`）
 
 ```text
-work/deliverables/paper-kit/
-├── code/                                    # (a) 展平自包含源码包（method/ + data_pipeline/ + framework/ + clean.patch[mount] + reproduce.{sh,ps1}）
-├── results/                                 # (b) 双格式结果表（main_comparison / ablation_study / data_pipeline_variants / boundary_and_overhead /
-│   └── figures/                             #     all_candidates_lineage.{csv,md} + evolution_overview.{svg,pdf,png} 按需断线演化图）
-├── method_and_experiments_draft.md          # (c) 纯干货核心两章初稿（严禁写 Abstract / Introduction / Related Work 场面话章节！）
-└── MANIFEST.md & refs.bib                   # (d) 主张—证据审计映射单（含 E1 对齐与三要素）+ 真实核验 BibTeX 引文库
+work/deliverables/
+├── portal/
+│   └── index.html                           # 全项目多课题零 CDN 离线交互总门户（T1..Tn 秒切、演化散点图、A/B 尝试 Diff、一键复制 LaTeX tabular）
+└── paper-kit/
+    ├── code/                                # (a) 展平自包含源码包（method/ + data_pipeline/ + framework/ + clean.patch[mount] + reproduce.{sh,ps1}）
+    ├── results/                             # (b) 双格式结果表（main_comparison / ablation_study / data_pipeline_variants / boundary_and_overhead /
+    │   ├── explore.html                     #     单课题零 CDN 离线交互式结果面板（memory export-lineage / portal build 自动生成，doc check --paper-kit 强验，严禁手搓 HTML！）
+    │   ├── domain_insights.json             #     [可选 <=40 行] @res-synthesizer 产出的学科专属因果洞察与定制微图结构化数据
+    │   └── figures/                         #     all_candidates_lineage.{csv,md} + evolution_overview.{svg,pdf,png} 按需断线演化图）
+    ├── method_and_experiments_draft.md      # (c) 纯干货核心两章初稿（严禁写 Abstract / Introduction / Related Work 场面话章节！）
+    └── MANIFEST.md & refs.bib               # (d) 主张—证据审计映射单（含 E1 对齐与三要素）+ 真实核验 BibTeX 引文库
 ```
+
+- **可选 `results/domain_insights.json`（`<= 40` 行，供 `@res-synthesizer` 注入学科专属故事线与微图，替代手写 HTML）**：
+  ```json
+  {
+    "summary": "一句话学科专属因果主线：明确哪个核心机制消除了哪类场景瓶颈及其统计/系统根因。",
+    "highlights": [
+      {
+        "title": "最弱短板子群破局",
+        "detail": "在高偏斜长尾切片上相对同算力增强基线提升 +4.2%，归因于局部方差重标定消除了激活饱和。",
+        "evidence": "results/ablation_study.md"
+      }
+    ],
+    "charts": [
+      {
+        "title": "各负载切片吞吐对比",
+        "type": "bar",
+        "unit": "req/s",
+        "labels": ["8k", "32k", "64k"],
+        "series": [
+          { "name": "同算力增强基线", "values": [142, 61, 24] },
+          { "name": "本课题胜出方案", "values": [148, 94, 53] }
+        ]
+      }
+    ]
+  }
+  ```
 
 - **`method_and_experiments_draft.md` 固定两章骨架**：**`## 1. 方法描述`**（1.1 问题形式化、无泄漏约束 $x'=T(x;\theta_{\text{train}})$ 与符号表；1.2 端到端数据-算法协同流程；1.3 核心模块数学公式、完整算法伪代码与复杂度）+ **`## 2. 实验设置、结果分析与核心结论`**（2.1 `DATA_PROFILE.md` 清洗流程、硬件规格与 `E1` 增强开源基线设置；2.2 主结果与部署切片剖析；2.3 竞争解释分歧消融、`A3` 数据变体旁损与极端压测分析；2.4 核心结论——强制写清**支撑依据、适用条件与成立边界、未决问题**；若全部假设被干净实验证伪，实事求是按五要素输出负结果/反例边界报告）。

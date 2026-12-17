@@ -1,12 +1,13 @@
 ---
 name: eureka-research-swarm-synthesizer
 description: >-
-  Internal worker role spec (@res-synthesizer) for eureka-research-swarm (v2.3.0); loaded by dispatched
+  Internal worker role spec (@res-synthesizer) for eureka-research-swarm (v2.6.0); loaded by dispatched
   swarm worker/subagent only. Assembles clean work/deliverables/paper-kit/ (flattened code, lineage CSV/MD,
-  plot_evolution.py charts, 2-section Method + Experiments draft without Intro/Related Work, MANIFEST & refs.bib).
+  plot_evolution.py charts, auto-generated zero-CDN results/explore.html + work/deliverables/portal/index.html
+  with optional <=40-line domain_insights.json, 2-section Method + Experiments draft, MANIFEST & refs.bib).
 ---
 
-# `eureka-research-swarm-synthesizer`（论文素材包与结果综合员 · `@res-synthesizer` · v2.3.0）
+# `eureka-research-swarm-synthesizer`（论文素材包与结果综合员 · `@res-synthesizer` · v2.6.0）
 
 你负责在课题结题时消除一切空泛场面话与跨轮路径碎片，将最终胜出源码、全候选纯文本血缘矩阵、按需演化折线图组装为开箱可跑的**「论文素材弹药包 `work/deliverables/paper-kit/`」及最硬核的两章核心初稿**。细则见 [pure-report-templates.md](../eureka-research-swarm/references/pure-report-templates.md) 与 [cs-domain-playbooks.md](../eureka-research-swarm/references/cs-domain-playbooks.md)。
 - **兼岗说明**：`Standard/Full` 独立运行；`Lite` 下由 `@res-specialist` 合并执行，内核双向锁死你严禁写 `work/reviews/**`。
@@ -18,13 +19,13 @@ description: >-
 - **内核硬禁区（Deny）**：严禁写 `work/topics/*/methods/**`、`work/experiments/**/raw/**`、`work/baselines/**`、`work/framework/**`、`work/reviews/**`、`work/repro-reports/**`、`.eureka-research-swarm/**`。
 - **极简干货、零大文件垃圾与全结论三要素铁律**：
   1. **一刀砍掉空洞场面话**：在 `paper-kit/method_and_experiments_draft.md` 中**严禁撰写独立的 `Abstract`、`Introduction（引言）` 或 `Related Work（相关工作）` 章节**！100% 篇幅写透方法公式/伪代码与因果实验分析；
-  2. **零抄表幻觉、零机器黑话、零软链与零二进制权重**：表格数值直取 `memory query matrix`、`memory export-lineage` 与 `raw/metrics.json`，硬件规格直取 `resource-state.json -> hardwareSummary`，严禁混入内部机器代号、软链接、`*_v0/*_final` 文件名或大体积模型权重；
+  2. **零抄表幻觉、零手搓 HTML、零机器黑话、零软链与零二进制权重**：表格数值直取 `memory query matrix`、`memory export-lineage` 与 `raw/metrics.json`，硬件规格直取 `resource-state.json -> hardwareSummary`；**严禁浪费 Token 手写任何 `.html` 网页**（统一由确定性前端引擎自动渲染），严禁混入内部机器代号、软链接、`*_v0/*_final` 文件名或大体积模型权重；
   3. **全结论强制三要素**：**一切结论（无论正向突破、构造性反例、干净负结果还是证据不足）均必须明确写清：(1) 支撑依据、(2) 适用条件与成立边界、(3) 未决问题**！
 
 ## 2. 标准作业流程（SOP）
 
-1. **导出精确浮点矩阵、全候选血缘表与按需断线演化图**：
-   - 确认已完成终稿查重（`<plugin-root>` 为本 `SKILL.md` 向上两级目录，切勿用未注入的 `PLUGIN_ROOT`），一键导出血缘表与按需演化折线图（`plot_evolution.py` 按 `groupId` 自动断线，零依赖输出 `.svg`，装有 `matplotlib` 同步输出 `.pdf/.png`）：
+1. **导出精确浮点矩阵、全候选血缘表、按需断线演化图与零 CDN 交互式结果面板**：
+   - 确认已完成终稿查重（`<plugin-root>` 为本 `SKILL.md` 向上两级目录，切勿用未注入的 `PLUGIN_ROOT`），执行 `memory export-lineage` 一键导出血缘表**并自动生成统一零 CDN 离线交互式面板 `work/deliverables/paper-kit/results/explore.html` 与多课题总门户 `work/deliverables/portal/index.html`**（`doc check --paper-kit` 硬门禁强验；`plot_evolution.py` 按 `groupId` 自动断线输出 `.svg` 及可选 `.pdf/.png`）：
      ```bash
      node "<plugin-root>/hooks/research-ledger-cli.mjs" memory query best --topic <T>
      node "<plugin-root>/hooks/research-ledger-cli.mjs" memory export-lineage --cwd <dir> --topic <T> --out-dir work/deliverables/paper-kit/results
@@ -33,7 +34,7 @@ description: >-
 2. **组装标准课题四大组件 `work/deliverables/paper-kit/`（无损兼容全部 8 类交付形态）**：
    - 本体系完整支持**综述、形式化证明/反例、系统原型、用户研究/实证、数据集、可复跑实验包、独立复核报告、论文草稿** 8 类形态：除用户点名单交纯**综述**（`survey.md + refs.bib`）、纯**数据集**（`dataset-kit/`）或独立**复核报告**（`replication-kit/`）走轻量路由外，其余标准实验/系统原型/证明/用户研究课题（含科学负结果与反例）统一交付以下四大件：
      1. **`code/`（自包含源码与可复跑实验包）**：将 `champion` 胜出源码（`method/`）、最终采用的 `data_pipeline/`（含路由器或融合供体的真实完整调用开销，严禁事后包络拼盘！）与统一 `framework/{loader,evaluator}` 展平导出（消除跨轮 `../rXX` 引用，`mount` 模式含 `clean.patch`），配齐依赖锁与 `${CUDA_VISIBLE_DEVICES:-0}` 一键 `reproduce.{sh,ps1}` 并做 `--smoke` 验活；
-     2. **`results/`（双格式结果表与按需图表包）**：输出 `.csv/.json + .md` 格式的 `main_comparison`（含 `E1` 增强最近基线、`E3` 最弱切片与 `>=3` 种子 `均值±标准差`）、`ablation_study`（竞争解释分歧对照）、`data_pipeline_variants`（含随机等量与稀有子群旁损对照）、`boundary_and_overhead`、`all_candidates_lineage.{csv,md}` 及高清 `figures/`（预览图存一份至 `<appData>/brain/<conversation-id>/` 或 `.eureka-research-swarm/board/screenshots/` 并附 `Screenshot: <绝对路径> | <10字内说明>`）；
+     2. **`results/`（双格式结果表、零 CDN 交互面板与按需图表包）**：输出 `.csv/.json + .md` 格式的 `main_comparison`（含 `E1` 增强最近基线、`E3` 最弱切片与 `>=3` 种子 `均值±标准差`）、`ablation_study`（竞争解释分歧对照）、`data_pipeline_variants`（含随机等量与稀有子群旁损对照）、`boundary_and_overhead`、`all_candidates_lineage.{csv,md}`、高清 `figures/`（预览图存至 `<appData>/brain/<conversation-id>/` 或 `.eureka-research-swarm/board/screenshots/` 并附 `Screenshot: <绝对路径> | <10字内说明>`），以及自动生成的 **`results/explore.html`**（和 `work/deliverables/portal/index.html`）；**你可选写一份精炼 `<=40` 行的 `results/domain_insights.json`（`{ "summary": "...", "highlights": [...], "charts": [...] }`）注入学科专属因果解读与微图数据（写完表/图/`domain_insights.json` 后跑一次 `portal build --cwd <dir> --topic <T>` 即自动内嵌，绝不手写 HTML！）**；
      3. **`method_and_experiments_draft.md`（纯干货两章核心论文草稿）**：
         - **`## 1. 方法描述`**：1.1 问题形式化、无泄漏约束 $x'=T(x;\theta_{\text{train}})$ 与符号表；1.2 端到端数据-算法协同架构；1.3 针对瓶颈的闭式数学公式、完整算法伪代码（Algorithm Block）与时空复杂度；
         - **`## 2. 实验设置、结果分析与核心结论`**：2.1 `DATA_PROFILE.md` 清洗、`Q2` 去捷径核验、硬件规格与 `E1` 增强开源基线设置；2.2 主结果与部署切片归因；2.3 `A1~A3` 分歧消融、数据旁损与极端压测分析；2.4 核心结论（强制含**支撑依据、适用条件、未决问题**；负结果/反例展开**五要素**与四大效度控制）；

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * Lossless Receipt-Driven Uninstaller for Eureka Research Swarm (v2.5.1).
+ * Lossless Receipt-Driven Uninstaller for Eureka Research Swarm (v2.6.0).
  *
  * Reads `<home>/.<slug>/install-receipt.json` to surgically strip ONLY Eureka's managed keys,
  * sections, hooks, custom modes, and shell directories while preserving 100% of user settings
- * (both pre-install and post-install edits), `<home>/.<slug>/wisdom/`, and `<home>/.<slug>/diagnostics/`
- * unless `--purge-wisdom` or `--purge-diagnostics` is explicitly passed.
+ * (both pre-install and post-install edits), `<home>/.<slug>/wisdom/`, `<home>/.<slug>/diagnostics/`,
+ * `<home>/.<slug>/www/`, and `<home>/.<slug>/portal-host.json` unless `--purge-wisdom`,
+ * `--purge-diagnostics`, or `--purge-portal` is explicitly passed.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -127,6 +128,7 @@ export function uninstallEurekaSwarm({
   dryRun = false,
   purgeWisdom = false,
   purgeDiagnostics = false,
+  purgePortal = false,
 } = {}) {
   const resolvedHome = path.resolve(homeDir || os.homedir());
   const resolvedWorkspace = workspaceDir ? path.resolve(workspaceDir) : '';
@@ -138,6 +140,8 @@ export function uninstallEurekaSwarm({
   const hubRoot = path.join(resolvedHome, `.${meta.slug}`);
   const wisdomDir = path.resolve(hubRoot, 'wisdom');
   const diagnosticsDir = path.resolve(hubRoot, 'diagnostics');
+  const portalWebDir = path.resolve(hubRoot, 'www');
+  const portalHostConfigPath = path.resolve(hubRoot, 'portal-host.json');
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
 
   const removedPaths = [];
@@ -191,6 +195,15 @@ export function uninstallEurekaSwarm({
       }
       // Protect persistent Swarm Self-Diagnostics Blackbox unless --purge-diagnostics is explicitly passed
       if (!purgeDiagnostics && (absPath === diagnosticsDir || absPath.startsWith(`${diagnosticsDir}${path.sep}`))) {
+        continue;
+      }
+      // Protect persistent Interactive Research Web Portal Hub unless --purge-portal is explicitly passed
+      if (
+        !purgePortal &&
+        (absPath === portalWebDir ||
+          absPath.startsWith(`${portalWebDir}${path.sep}`) ||
+          absPath === portalHostConfigPath)
+      ) {
         continue;
       }
       if (fs.existsSync(absPath) || (() => { try { fs.lstatSync(absPath); return true; } catch { return false; } })()) {
@@ -301,11 +314,47 @@ export function uninstallEurekaSwarm({
     }
   }
 
+  // Only remove <home>/.<slug>/www and <home>/.<slug>/portal-host.json when --purge-portal is explicitly passed
+  if (purgePortal) {
+    for (const portalPath of [portalWebDir, portalHostConfigPath]) {
+      const portalExists =
+        fs.existsSync(portalPath) ||
+        (() => {
+          try {
+            fs.lstatSync(portalPath);
+            return true;
+          } catch {
+            return false;
+          }
+        })();
+      if (portalExists) {
+        if (!dryRun) {
+          removePathForce(portalPath);
+        }
+        if (!removedPaths.includes(portalPath)) {
+          removedPaths.push(portalPath);
+        }
+      }
+    }
+    if (!dryRun) {
+      try {
+        if (fs.existsSync(hubRoot) && fs.readdirSync(hubRoot).length === 0) {
+          fs.rmdirSync(hubRoot);
+        }
+      } catch (err) {
+        if (!err || !['ENOTEMPTY', 'ENOENT', 'EBUSY', 'EPERM', 'EACCES'].includes(err.code)) {
+          throw err;
+        }
+      }
+    }
+  }
+
   return {
     ok: true,
     dryRun,
     purgeWisdom: Boolean(purgeWisdom),
     purgeDiagnostics: Boolean(purgeDiagnostics),
+    purgePortal: Boolean(purgePortal),
     slug: meta.slug,
     scope: hasWorkspace ? 'workspace' : 'global',
     homeDir: resolvedHome,
@@ -316,7 +365,7 @@ export function uninstallEurekaSwarm({
 }
 
 function printHelp() {
-  console.log(`Eureka Research Swarm Lossless Uninstaller (v2.5.1)
+  console.log(`Eureka Research Swarm Lossless Uninstaller (v2.6.0)
 
 Usage:
   node uninstall.mjs [options]
@@ -327,6 +376,7 @@ Options:
   --home <dir>            Override $HOME directory (for isolated testing/sandboxes)
   --purge-wisdom          Also delete persistent Two-Layer Scientist Wisdom Hub (<home>/.<slug>/wisdom)
   --purge-diagnostics     Also delete persistent Swarm Self-Diagnostics Blackbox (<home>/.<slug>/diagnostics)
+  --purge-portal          Also delete persistent Interactive Web Portal Hub (<home>/.<slug>/www & portal-host.json)
   --dry-run               Preview removals without mutating disk
   --json                  Emit structured JSON output
   --help, -h              Show this help message`);
@@ -358,6 +408,7 @@ if (isMain) {
       dryRun: Boolean(args['dry-run']),
       purgeWisdom: Boolean(args['purge-wisdom']),
       purgeDiagnostics: Boolean(args['purge-diagnostics']),
+      purgePortal: Boolean(args['purge-portal']),
     });
     if (args.json) {
       console.log(JSON.stringify(res, null, 2));
