@@ -35,6 +35,7 @@ import {
   resolveStrategicDecisionOnKickoffApprove,
   writeDecisionGovernanceSeal,
 } from './lib-decision-gate.mjs';
+import { autoRefreshProjectPortalSafe } from './lib-portal-renderer.mjs';
 
 export const CONCLUDED_TOPIC_STATUSES = new Set([
   'SUCCEEDED',
@@ -2625,6 +2626,13 @@ export function memoryExportLineage({
   const seriesPath = path.join(absOut, 'evolution_series.json');
   atomicWriteJson(seriesPath, seriesObj);
 
+  const isDeliverablesTarget = /^work\/deliverables(?:\/|$)/i.test(relOut);
+  const portalRes = autoRefreshProjectPortalSafe(resolvedCwd, {
+    includeDeliverables: isDeliverablesTarget,
+    outExplorerPath: path.join(absOut, 'explore.html'),
+    focusTopic: topicId,
+  });
+
   return {
     ok: true,
     topicId,
@@ -2634,6 +2642,9 @@ export function memoryExportLineage({
     csvPath: `${relOut}/all_candidates_lineage.csv`,
     markdownPath: `${relOut}/all_candidates_lineage.md`,
     seriesPath: `${relOut}/evolution_series.json`,
+    explorerPath: `${relOut}/explore.html`,
+    ...(portalRes?.controlPortalPath ? { controlPortalPath: portalRes.controlPortalPath } : {}),
+    ...(portalRes?.portalUrl ? { portalUrl: portalRes.portalUrl } : {}),
     series: seriesObj,
   };
 }
@@ -3295,6 +3306,8 @@ export function kickoffApprove({ cwd = process.cwd(), note = '', extraDocCheck =
   fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
   fs.appendFileSync(ledgerPath, JSON.stringify(ledgerEntry) + '\n', 'utf8');
 
+  const portalRes = autoRefreshProjectPortalSafe(resolvedCwd, { includeDeliverables: false });
+
   return {
     ok: true,
     status: 'APPROVED',
@@ -3307,6 +3320,8 @@ export function kickoffApprove({ cwd = process.cwd(), note = '', extraDocCheck =
     kickoffNote: cleanNote,
     briefPath: briefRel,
     ledgerEntryId: ledgerEntry.entryId,
+    ...(portalRes?.controlPortalPath ? { controlPortalPath: portalRes.controlPortalPath } : {}),
+    ...(portalRes?.portalUrl ? { portalUrl: portalRes.portalUrl } : {}),
     project: updatedProject,
   };
 }

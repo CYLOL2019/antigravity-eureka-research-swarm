@@ -71,7 +71,7 @@ import {
   DECISION_BRIEF_MAX_CODE_LINES,
   DECISION_BRIEF_MAX_LINES,
   DECISION_BRIEF_REL_PATH,
-  approveDecision,
+  approveDecision as approveDecisionCore,
   assertUserGovernanceClear,
   consumeApprovedDecisionToken,
   decisionStatus,
@@ -114,14 +114,49 @@ import {
 } from './lib-retro-curator.mjs';
 import { promoteRecentWorkspaceStickySession } from './lib-sticky-session.mjs';
 import { recordUnexpectedCliException } from './lib-swarm-diagnostics.mjs';
+import { collectProjectPortalDataset, translateJargon } from './lib-portal-collector.mjs';
+import {
+  autoRefreshProjectPortalSafe,
+  buildProjectPortal,
+  configurePortalHost,
+  ensureProjectPortalConfig,
+  getPortalStatus,
+  readPortalHostConfig,
+  renderPortalHtml,
+  resolvePortalHostConfigPath,
+  startPortalHttpServer,
+} from './lib-portal-renderer.mjs';
+
+function attachLivePortalMeta(resultObj, targetCwd, focusTopic = '') {
+  const portalRes = autoRefreshProjectPortalSafe(targetCwd, {
+    includeDeliverables: false,
+    ...(focusTopic ? { focusTopic } : {}),
+  });
+  if (!portalRes) return resultObj;
+  return {
+    ...resultObj,
+    controlPortalPath: portalRes.controlPortalPath,
+    ...(portalRes.portalUrl ? { portalUrl: portalRes.portalUrl } : {}),
+  };
+}
+
+export function approveDecision(opts = {}) {
+  const res = approveDecisionCore(opts);
+  return attachLivePortalMeta(res, opts?.cwd || process.cwd(), res?.activatedNextTopic || '');
+}
 
 export {
   applyRetro,
-  approveDecision,
+  autoRefreshProjectPortalSafe,
+  buildProjectPortal,
   buildWorkerWisdomInjection,
+  collectProjectPortalDataset,
+  configurePortalHost,
   decisionStatus,
+  ensureProjectPortalConfig,
   ensureWisdomInitialized,
   exportWisdomBundle,
+  getPortalStatus,
   getRetroStatus,
   harvestSessionSignals,
   importWisdomBundle,
@@ -131,13 +166,18 @@ export {
   proposeRetro,
   queryWisdom,
   readDecisionHistory,
+  readPortalHostConfig,
+  renderPortalHtml,
   renderWisdomTree,
   requestOrRecordDecision,
+  resolvePortalHostConfigPath,
   resolveWisdomDir,
   rollbackWisdom,
   sanitizeWisdomText,
   setDecisionPolicy,
   setRetroPolicy,
+  startPortalHttpServer,
+  translateJargon,
   validateRetroProposal,
   voteWisdom,
 };
@@ -2493,24 +2533,28 @@ export function initProjectWorkspace({
   const activeProject = readProjectManifestStrict(projPath, slug);
   writeDecisionGovernanceSeal(resolvedCwd, activeProject, slug);
   writeRetroGovernanceSeal(resolvedCwd, activeProject, slug);
-  return {
-    ok: true,
-    mode: activeProject.mode,
-    interactionMode: activeProject.interactionMode || normInteractionMode,
-    retroMode: activeProject.retroMode || normRetroMode,
-    csDomain: activeProject.csDomain,
-    preset: activeProject.preset,
-    roundsPerTopic: activeProject.roundsPerTopic,
-    activeTopic: activeProject.activeTopic,
-    mountedReadOnlyPaths: activeProject.mountedReadOnlyPaths,
-    projectPath: projPath,
-    ownershipPath: ownPath,
-    portfolioPath: portPath,
-    structurePath,
-    gitignorePath,
-    budgetPath: ledgerInit.budgetPath,
-    project: activeProject,
-  };
+  return attachLivePortalMeta(
+    {
+      ok: true,
+      mode: activeProject.mode,
+      interactionMode: activeProject.interactionMode || normInteractionMode,
+      retroMode: activeProject.retroMode || normRetroMode,
+      csDomain: activeProject.csDomain,
+      preset: activeProject.preset,
+      roundsPerTopic: activeProject.roundsPerTopic,
+      activeTopic: activeProject.activeTopic,
+      mountedReadOnlyPaths: activeProject.mountedReadOnlyPaths,
+      projectPath: projPath,
+      ownershipPath: ownPath,
+      portfolioPath: portPath,
+      structurePath,
+      gitignorePath,
+      budgetPath: ledgerInit.budgetPath,
+      project: activeProject,
+    },
+    resolvedCwd,
+    primaryTopic
+  );
 }
 
 function walkWorkspaceSubtree(absDir, relPrefix, cb) {
@@ -3225,14 +3269,18 @@ export function memoryAddTopic({
     }
   }
 
-  return {
-    ok: true,
-    topicId,
-    status: existingIdx >= 0 ? topics[existingIdx].status : initialStatus,
-    sharedHarness: cleanHarness,
-    bottleneckTarget: cleanBottleneck,
-    portfolio,
-  };
+  return attachLivePortalMeta(
+    {
+      ok: true,
+      topicId,
+      status: existingIdx >= 0 ? topics[existingIdx].status : initialStatus,
+      sharedHarness: cleanHarness,
+      bottleneckTarget: cleanBottleneck,
+      portfolio,
+    },
+    resolvedCwd,
+    topicId
+  );
 }
 
 export function memoryLockBaselines({
@@ -3581,17 +3629,21 @@ export function memoryLockBaselines({
   atomicWriteJson(projPath, project);
   writeDecisionGovernanceSeal(resolvedCwd, project, slug);
 
-  return {
-    ok: true,
-    topicId,
-    baselineLocked: true,
-    lockedBaselines: project.lockedBaselines,
-    bestOpenSota,
-    baselines: normalizedBaselines,
-    skippedBaselines: mergedSkipped,
-    invariants: manifestInvariants,
-    ...(decisionInfo ? { decisionId: decisionInfo.decisionId, decisionStatus: decisionInfo.status } : {}),
-  };
+  return attachLivePortalMeta(
+    {
+      ok: true,
+      topicId,
+      baselineLocked: true,
+      lockedBaselines: project.lockedBaselines,
+      bestOpenSota,
+      baselines: normalizedBaselines,
+      skippedBaselines: mergedSkipped,
+      invariants: manifestInvariants,
+      ...(decisionInfo ? { decisionId: decisionInfo.decisionId, decisionStatus: decisionInfo.status } : {}),
+    },
+    resolvedCwd,
+    topicId
+  );
 }
 
 function normalizeParentRef(rawParent, currentRound) {
@@ -4582,29 +4634,33 @@ export function memoryRecordRound({
     atomicWriteJson(portPath, portfolio);
   }
 
-  return {
-    ok: true,
-    topicId,
-    round: numRound,
-    roundId,
-    roundMode: normRoundMode,
-    protocolRevision: nextProtocolRevision,
-    groupId,
-    stagnationCounter: nextStagnationCounter,
-    sealedPath: workspaceMethodPath,
-    currentTrack: nextTrack,
-    champion: nextChampion,
-    complementaryArchive: compArchive,
-    experienceRevision: bb.experienceRevision ?? 0,
-    experienceSha256: bb.experienceSha256 ?? null,
-    experienceBoard: expPublication,
-    pruneResult,
-    siteStatus: nextSite,
-    evidenceChecklist: checklist,
-    warnings: roundWarnings,
-    recommendedNextFocus: bb.recommendedNextFocus,
-    blackboard: bb,
-  };
+  return attachLivePortalMeta(
+    {
+      ok: true,
+      topicId,
+      round: numRound,
+      roundId,
+      roundMode: normRoundMode,
+      protocolRevision: nextProtocolRevision,
+      groupId,
+      stagnationCounter: nextStagnationCounter,
+      sealedPath: workspaceMethodPath,
+      currentTrack: nextTrack,
+      champion: nextChampion,
+      complementaryArchive: compArchive,
+      experienceRevision: bb.experienceRevision ?? 0,
+      experienceSha256: bb.experienceSha256 ?? null,
+      experienceBoard: expPublication,
+      pruneResult,
+      siteStatus: nextSite,
+      evidenceChecklist: checklist,
+      warnings: roundWarnings,
+      recommendedNextFocus: bb.recommendedNextFocus,
+      blackboard: bb,
+    },
+    resolvedCwd,
+    topicId
+  );
 }
 
 function bottleneckRelevanceScore(candidateBottleneck, exposedTokens) {
@@ -4841,26 +4897,30 @@ export function memoryConcludeTopic({
         },
       });
 
-      return {
-        ok: true,
-        topicId,
-        verdict,
-        earlyReason: normEarly,
-        completedRounds,
-        roundsPerTopic,
-        reproPassed: boolRepro,
-        noveltyClear: boolNovelty,
-        evidenceChecklist: cl,
-        sealedPaths: project.sealedPaths,
-        nextActiveTopic: null,
-        candidateNextTopic: candidateWinner ? candidateWinner.topicId : null,
-        userDecisionRequired: Boolean(decRes.userDecisionRequired),
-        decisionId: decRes.decisionId,
-        decisionStatus: decRes.status,
-        pendingUserDecision: decRes.pendingUserDecision || null,
-        briefPath: DECISION_BRIEF_REL_PATH,
-        portfolio,
-      };
+      return attachLivePortalMeta(
+        {
+          ok: true,
+          topicId,
+          verdict,
+          earlyReason: normEarly,
+          completedRounds,
+          roundsPerTopic,
+          reproPassed: boolRepro,
+          noveltyClear: boolNovelty,
+          evidenceChecklist: cl,
+          sealedPaths: project.sealedPaths,
+          nextActiveTopic: null,
+          candidateNextTopic: candidateWinner ? candidateWinner.topicId : null,
+          userDecisionRequired: Boolean(decRes.userDecisionRequired),
+          decisionId: decRes.decisionId,
+          decisionStatus: decRes.status,
+          pendingUserDecision: decRes.pendingUserDecision || null,
+          briefPath: DECISION_BRIEF_REL_PATH,
+          portfolio,
+        },
+        resolvedCwd,
+        topicId
+      );
     } else {
       requestOrRecordDecision({
         cwd: resolvedCwd,
@@ -4894,20 +4954,24 @@ export function memoryConcludeTopic({
   atomicWriteJson(portPath, portfolio);
   writeDecisionGovernanceSeal(resolvedCwd, project, slug);
 
-  return {
-    ok: true,
-    topicId,
-    verdict,
-    earlyReason: normEarly,
-    completedRounds,
-    roundsPerTopic,
-    reproPassed: boolRepro,
-    noveltyClear: boolNovelty,
-    evidenceChecklist: cl,
-    sealedPaths: project.sealedPaths,
-    nextActiveTopic: activatedNextTopic,
-    portfolio,
-  };
+  return attachLivePortalMeta(
+    {
+      ok: true,
+      topicId,
+      verdict,
+      earlyReason: normEarly,
+      completedRounds,
+      roundsPerTopic,
+      reproPassed: boolRepro,
+      noveltyClear: boolNovelty,
+      evidenceChecklist: cl,
+      sealedPaths: project.sealedPaths,
+      nextActiveTopic: activatedNextTopic,
+      portfolio,
+    },
+    resolvedCwd,
+    activatedNextTopic || topicId
+  );
 }
 
 function readJsonPlainOptional(filePath, code, label) {
@@ -5536,6 +5600,9 @@ export function checkHumanDocs({
   const violations = [];
   const checkedFiles = [];
   const pushDocSymlink = (relPosix) => {
+    if (violations.some((v) => v.file === relPosix && v.rule === 'SYMLINK_FORBIDDEN_IN_DOCS')) {
+      return;
+    }
     violations.push({
       file: relPosix,
       rule: 'SYMLINK_FORBIDDEN_IN_DOCS',
@@ -5807,6 +5874,49 @@ export function checkHumanDocs({
           }
         }
 
+        const resultsDirAbs = path.join(pkAbs, 'results');
+        const resultsDirStat = safeLstat(resultsDirAbs);
+        if (Boolean(requirePaperKit) && resultsDirStat && !resultsDirStat.isSymbolicLink() && resultsDirStat.isDirectory()) {
+          const exploreAbs = path.join(resultsDirAbs, 'explore.html');
+          const exploreRel = `${pkRel}/results/explore.html`;
+          let exploreStat = safeLstat(exploreAbs);
+          const rawCallerRole =
+            typeof process.env.EUREKA_SWARM_ROLE === 'string'
+              ? process.env.EUREKA_SWARM_ROLE.trim().replace(/^@+/, '').replace(/-\d+$/, '')
+              : '';
+          const canSynthesizeDeliverables =
+            !rawCallerRole || /^(?:res-synthesizer|res-specialist|coordinator|user-liaison)$/i.test(rawCallerRole);
+          if (!exploreStat && canSynthesizeDeliverables) {
+            try {
+              buildProjectPortal({
+                cwd: resolvedCwd,
+                includeDeliverables: true,
+                focusTopic: topic ? String(topic).trim() : '',
+              });
+            } catch {
+              /* fall through to strict exploreStat enforcement below */
+            }
+            exploreStat = safeLstat(exploreAbs);
+          }
+          if (!exploreStat) {
+            violations.push({
+              file: exploreRel,
+              rule: 'MISSING_PAPER_KIT_COMPONENT',
+              line: 1,
+              detail: `Missing required offline interactive experiment explorer "${exploreRel}".`,
+            });
+          } else if (exploreStat.isSymbolicLink()) {
+            pushDocSymlink(exploreRel);
+          } else if (!exploreStat.isFile() || exploreStat.size === 0) {
+            violations.push({
+              file: exploreRel,
+              rule: 'MISSING_PAPER_KIT_COMPONENT',
+              line: 1,
+              detail: `"${exploreRel}" must be a non-empty regular file.`,
+            });
+          }
+        }
+
         const manifestAbs = path.join(pkAbs, 'MANIFEST.md');
         const manifestRel = `${pkRel}/MANIFEST.md`;
         const manifestStat = safeLstat(manifestAbs);
@@ -5911,6 +6021,10 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'auto',
   'to-plugin',
   'retro-report',
+  'disable',
+  'rotate-token',
+  'no-deliverables',
+  'no-web-sync',
 ]);
 
 const KNOWN_POSITIONAL_CMDS = new Set([
@@ -5919,6 +6033,7 @@ const KNOWN_POSITIONAL_CMDS = new Set([
   'kickoff',
   'decision',
   'retro',
+  'portal',
   'layout-check',
   'evolution',
   'memory',
@@ -5968,6 +6083,10 @@ const KNOWN_POSITIONAL_SUBS = new Set([
   'export',
   'import',
   'promote',
+  'host-config',
+  'config',
+  'build',
+  'serve',
 ]);
 
 function parseCliPositionalsAndFlags(argv) {
@@ -6751,9 +6870,125 @@ if (isMain) {
           `Unknown retro subcommand "${sub}" (expected init, status, tree, query, harvest, validate, propose, apply, vote, rollback, policy, export, import, or promote).`
         );
       }
+    } else if (cmd === 'portal') {
+      if (sub === 'host-config') {
+        const disableFlag = parseStrictBoolean(flags.disable, 'disable', false);
+        const enabledFlag =
+          flags.enabled !== undefined ? parseStrictBoolean(flags.enabled, 'enabled', true) : !disableFlag;
+        const res = configurePortalHost({
+          ...(flags['base-url'] !== undefined ? { baseUrl: String(flags['base-url']) } : {}),
+          ...(flags['web-root'] !== undefined ? { webRoot: String(flags['web-root']) } : {}),
+          ...(flags.prefix !== undefined ? { prefix: String(flags.prefix) } : {}),
+          enabled: enabledFlag,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `PORTAL_HOST_CONFIG: enabled=${res.enabled} baseUrl=${res.baseUrl || 'none'} webRoot=${res.webRoot || 'none'} prefix=${res.prefix}`
+        );
+      } else if (sub === 'config') {
+        const rotateToken = parseStrictBoolean(flags['rotate-token'], 'rotate-token', false);
+        const rawTokenFlag = flags.token ?? flags['token-mode'];
+        const tokenMode =
+          rawTokenFlag !== undefined && rawTokenFlag !== true ? String(rawTokenFlag) : '';
+        const res = ensureProjectPortalConfig(cwd, {
+          slugName: flags.slug ? String(flags.slug) : '',
+          tokenMode,
+          rotateToken,
+        });
+        const refreshed = autoRefreshProjectPortalSafe(cwd, { includeDeliverables: false });
+        const out = {
+          ok: true,
+          configPath: res.configPath,
+          projectSlug: res.projectSlug,
+          tokenMode: res.tokenMode,
+          token: res.token,
+          projectUrlKey: res.projectUrlKey,
+          portalUrl: res.urls.portalUrl,
+          topicUrls: res.urls.topicUrls,
+          isolatedTopicUrls: res.urls.isolatedTopicUrls,
+          ...(refreshed?.controlPortalPath ? { controlPortalPath: refreshed.controlPortalPath } : {}),
+          ...(refreshed?.webProjectDir ? { webProjectDir: refreshed.webProjectDir } : {}),
+        };
+        console.log(
+          asJson
+            ? JSON.stringify(out, null, 2)
+            : `PORTAL_CONFIG: key=${out.projectUrlKey} tokenMode=${out.tokenMode} url=${out.portalUrl || 'local-only'}`
+        );
+      } else if (sub === 'build') {
+        const noDeliverables = parseStrictBoolean(flags['no-deliverables'], 'no-deliverables', false);
+        const includeDeliverables =
+          flags.deliverables !== undefined
+            ? parseStrictBoolean(flags.deliverables, 'deliverables', true)
+            : !noDeliverables;
+        const noWebSync = parseStrictBoolean(flags['no-web-sync'], 'no-web-sync', false);
+        const res = buildProjectPortal({
+          cwd,
+          includeDeliverables,
+          focusTopic: flags.topic ? String(flags.topic) : '',
+          syncWeb: !noWebSync,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `PORTAL_BUILT: topics=[${res.topicIds.join(', ')}] control=${res.controlPortalPath}${
+                res.deliverablePortalPath ? ` deliverables=${res.deliverablePortalPath}` : ''
+              }${res.portalUrl ? ` url=${res.portalUrl}` : ''}`
+        );
+      } else if (sub === 'status' || !sub) {
+        const res = getPortalStatus({ cwd });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `PORTAL_STATUS: key=${res.project?.projectUrlKey || 'uninitialized'} url=${res.project?.portalUrl || 'none'} webRoot=${res.host.webRoot || 'none'}`
+        );
+      } else if (sub === 'serve') {
+        startPortalHttpServer({
+          webRoot: flags['web-root'] ? String(flags['web-root']) : '',
+          host: flags.host ? String(flags.host) : '127.0.0.1',
+          port: flags.port !== undefined ? flags.port : 8788,
+          ...(flags.prefix !== undefined ? { prefix: String(flags.prefix) } : {}),
+        })
+          .then((srv) => {
+            const payload = {
+              ok: true,
+              host: srv.host,
+              port: srv.port,
+              prefix: srv.prefix,
+              webRoot: srv.webRoot,
+              baseUrl: srv.baseUrl,
+            };
+            console.log(
+              asJson
+                ? JSON.stringify(payload)
+                : `PORTAL_SERVING: ${srv.baseUrl}/ -> ${srv.webRoot} (read-only GET/HEAD, autoindex=off)`
+            );
+            const shutdown = () => {
+              srv.close().then(() => process.exit(0));
+            };
+            process.once('SIGINT', shutdown);
+            process.once('SIGTERM', shutdown);
+          })
+          .catch((srvErr) => {
+            recordUnexpectedCliException(cwd, 'research-ledger-cli.mjs', srvErr);
+            const code = srvErr?.code || 'PORTAL_SERVE_ERROR';
+            const message = srvErr instanceof Error ? srvErr.message : String(srvErr);
+            if (asJson) {
+              console.log(JSON.stringify({ ok: false, code, error: message }, null, 2));
+            } else {
+              console.error(message);
+            }
+            process.exit(2);
+          });
+      } else {
+        throw makeError(
+          'UNKNOWN_PORTAL_SUBCOMMAND',
+          `Unknown portal subcommand "${sub}" (expected host-config, config, build, status, or serve).`
+        );
+      }
     } else {
       console.log(
-        'Commands: project-init | kickoff <status|approve> | decision <status|request|approve|policy> | retro <init|status|tree|query|harvest|validate|propose|apply|vote|rollback|policy|export|import|promote> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
+        'Commands: project-init | kickoff <status|approve> | decision <status|request|approve|policy> | retro <init|status|tree|query|harvest|validate|propose|apply|vote|rollback|policy|export|import|promote> | portal <host-config|config|build|status|serve> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
       );
       process.exit(cmd ? 2 : 0);
     }
