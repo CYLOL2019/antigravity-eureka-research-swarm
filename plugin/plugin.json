@@ -1,8 +1,8 @@
 {
   "name": "eureka-research-swarm",
   "displayName": "Eureka Research Swarm",
-  "version": "2.2.0",
-  "description": "Autonomous zero-trust multi-agent CS research swarm (v2.2.0) across Google Antigravity 2.0 native /swarm, Claude Code, OpenAI Codex CLI, Gemini CLI, Cursor, VS Code Copilot, Windsurf, OpenCode, and Roo Code—uniting dual-mode (interactive/autonomous) unplanned-change hardware decision gates, @res-curator contrastive experience distillation & Two-Layer Scientist Wisdom Evolution (~/.eureka-research-swarm/wisdom/), Phase 0 kickoff gates, 4-question self-reflection, cross-CLI mixed squads, and clean-room paper-kit deliverables.",
+  "version": "2.3.0",
+  "description": "Autonomous zero-trust multi-agent CS research swarm (v2.3.0) with Smart Intent Triage (direct-handle small asks, refine fuzzy ideas, delegate systematic research) and a Dual-Loop multi-turn @user-liaison <-> @res-controller <-> 14-specialist architecture across Google Antigravity 2.0 native /swarm, Claude Code, OpenAI Codex CLI, Gemini CLI, Cursor, VS Code Copilot, Windsurf, OpenCode, and Roo Code—uniting a persistent --resume @res-controller with dynamic swarm-lease guard, dual-mode (interactive/autonomous) unplanned-change hardware decision gates, @res-curator contrastive experience distillation & Two-Layer Scientist Wisdom Evolution (~/.eureka-research-swarm/wisdom/), Phase 0 kickoff gates, 4-question self-reflection, cross-CLI mixed squads, and clean-room paper-kit deliverables.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "cxbrucewayen",

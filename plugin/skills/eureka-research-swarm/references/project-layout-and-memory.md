@@ -1,13 +1,13 @@
-# 四象限清爽目录、双模决策门、双层科学家认知库与轮末净室裁剪手册（Project Layout, Memory & Two-Layer Wisdom · v2.2）
+# 四象限清爽目录、双模决策门、双层科学家认知库与轮末净室裁剪手册（Project Layout, Memory & Two-Layer Wisdom · v2.3）
 
-本手册定义 Eureka Research Swarm `v2.2.0` 的**四象限零膨胀目录契约**、**跨会话双层科学家认知库（`~/.eureka-research-swarm/wisdom/`）**、**Phase 0 开题确认硬门禁（`kickoff`）**、**双模交互档位与 7 类计划外变更硬件决策门（`lib-decision-gate.mjs`）**、**`@res-curator` 双模经验蒸馏与 180 天鲜活度复验机制**、**轮末 `prune-round` 净室物理裁剪**及零依赖控制面 `research-ledger-cli.mjs`。
+本手册定义 Eureka Research Swarm `v2.3.0` 的**四象限零膨胀目录契约**、**跨会话双层科学家认知库（`~/.eureka-research-swarm/wisdom/`）**、**Phase 0 开题确认硬门禁（`kickoff`）**、**双模交互档位与 7 类计划外变更硬件决策门（`lib-decision-gate.mjs`）**、**`@res-curator` 双模经验蒸馏与 180 天鲜活度复验机制**、**轮末 `prune-round` 净室物理裁剪**及零依赖控制面 `research-ledger-cli.mjs`。
 *（路径约定：`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
 ---
 
 ## 一、项目四象限极简目录树与跨项目双层认知中枢（0 新增顶层项目目录）
 
-`v2.2.0` 坚守项目内顶层四象限 **0 新增目录**：《开题调研与 Swarm 作战简报》复用 `work/PORTFOLIO.md`（`<=80` 行），一页计划外决策卡寄宿在 `work/plan/DECISION_BRIEF.md`（`<=35` 行），一页经验蒸馏审核报告寄宿在 `work/plan/RETRO_REPORT.md`（`<=55` 行）；跨项目长寿经验统一沉淀在用户主目录 `~/.eureka-research-swarm/wisdom/`（**独立于 `install-receipt.json`，插件升级或普通 `uninstall.mjs` 永久保留，仅传 `--purge-wisdom` 才清除**）：
+`v2.3.0` 坚守项目内顶层四象限 **0 新增目录**：《开题调研与 Swarm 作战简报》复用 `work/PORTFOLIO.md`（`<=80` 行），一页计划外决策卡寄宿在 `work/plan/DECISION_BRIEF.md`（`<=35` 行），一页经验蒸馏审核报告寄宿在 `work/plan/RETRO_REPORT.md`（`<=55` 行）；跨项目长寿经验统一沉淀在用户主目录 `~/.eureka-research-swarm/wisdom/`（**独立于 `install-receipt.json`，插件升级或普通 `uninstall.mjs` 永久保留，仅传 `--purge-wisdom` 才清除**）：
 
 ```text
 <workspace>/                                # 【单项目工作区：每轮 P3 封板自动裁剪，仅留几 MB 轻量源码与纯文本记录】
@@ -75,7 +75,7 @@
 
 ---
 
-## 三、`research-ledger-cli.mjs` 全量命令速查表（v2.2）
+## 三、`research-ledger-cli.mjs` 全量命令速查表（v2.3）
 
 ```bash
 # 1) 开局建项（默认 interactive -> retro-mode manual）、开题放行、双模计划外变更决策门、净室巡检与文档纯净度门禁

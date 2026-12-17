@@ -1,6 +1,6 @@
-# `<=35/55/80/100` 行清爽简报/决策卡/经验报告模板与 `paper-kit/` 纯两章交付手册（Pure Report & Paper-Kit Templates · v2.2）
+# `<=35/55/80/100` 行清爽简报/决策卡/经验报告模板与 `paper-kit/` 纯两章交付手册（Pure Report & Paper-Kit Templates · v2.3）
 
-本手册定义 Eureka Research Swarm `v2.2.0` 的**计划外变更一页大白话决策卡（`work/plan/DECISION_BRIEF.md <=35` 行）**、**`@res-curator` 一页大白话科研经验蒸馏提案（`work/plan/RETRO_REPORT.md <=55` 行）**、**开题调研与过程纯干货报告契约**（`PORTFOLIO.md`、`TOPIC.md`、`round-01..10.md`、`DATA_PROFILE.md`）与**终局「论文素材弹药包 `work/deliverables/paper-kit/`」四大组件及纯干货核心两章初稿模板**。
+本手册定义 Eureka Research Swarm `v2.3.0` 的**计划外变更一页大白话决策卡（`work/plan/DECISION_BRIEF.md <=35` 行）**、**`@res-curator` 一页大白话科研经验蒸馏提案（`work/plan/RETRO_REPORT.md <=55` 行）**、**开题调研与过程纯干货报告契约**（`PORTFOLIO.md`、`TOPIC.md`、`round-01..10.md`、`DATA_PROFILE.md`）与**终局「论文素材弹药包 `work/deliverables/paper-kit/`」四大组件及纯干货核心两章初稿模板**。
 *（路径约定：`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
 ---

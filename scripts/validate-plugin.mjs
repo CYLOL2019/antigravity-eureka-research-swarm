@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Cross-Host & Official Antigravity Swarm Plugin Spec Validator (v2.0.0).
+ * Cross-Host & Official Antigravity Swarm Plugin Spec Validator (v2.3.0).
  * Verifies official Antigravity 2.0 plugin constraints, Agent Skills Open Standard limits,
- * role/orchestrator SKILL.md line budgets, and 9-host thin-shell adapter contracts.
+ * role/orchestrator SKILL.md line budgets, and 9-host thin-shell adapter contracts
+ * (incl. v2.3 Claude/Codex `Bash` PreToolUse lease guard and Codex `tool_timeout_sec = 1800`).
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -94,13 +95,24 @@ export function validateHostAdaptersContract(pluginDir, errors = [], _warnings =
   if (cfg.claude.hooksJson?.hooks?.PreToolUse?.[0]?.hooks?.[0]?.timeout !== 10) {
     errors.push('host-adapters contract error: Claude hooks/hooks.json PreToolUse timeout must be 10 (seconds).');
   }
+  const claudeBash = cfg.claude.hooksJson?.hooks?.PreToolUse?.[1];
+  if (claudeBash?.matcher !== 'Bash' || !/pre-tool-bash\.mjs"/.test(claudeBash?.hooks?.[0]?.command || '') || claudeBash?.hooks?.[0]?.timeout !== 10) {
+    errors.push('host-adapters contract error: Claude hooks/hooks.json PreToolUse[1] must be a "Bash" matcher running pre-tool-bash.mjs (timeout 10).');
+  }
 
   // Codex CLI contract
   if (!cfg.codex.tomlBlock.includes(`[mcp_servers."${srv}"]`)) {
     errors.push(`host-adapters contract error: Codex config.toml block missing [mcp_servers."${srv}"].`);
   }
+  if (!/^tool_timeout_sec = 1800$/m.test(cfg.codex.tomlBlock)) {
+    errors.push('host-adapters contract error: Codex config.toml block must set tool_timeout_sec = 1800 for multi-turn --resume board calls.');
+  }
   if (!cfg.codex.hooksJson?.hooks?.PreToolUse?.[0]?.hooks?.[0]?.commandWindows) {
     errors.push('host-adapters contract error: Codex hooks.json missing commandWindows entry.');
+  }
+  const codexBash = cfg.codex.hooksJson?.hooks?.PreToolUse?.[1];
+  if (codexBash?.matcher !== 'Bash' || !/pre-tool-bash\.mjs"/.test(codexBash?.hooks?.[0]?.commandWindows || '')) {
+    errors.push('host-adapters contract error: Codex hooks.json PreToolUse[1] must be a "Bash" matcher running pre-tool-bash.mjs (with commandWindows).');
   }
   for (const sk of cfg.meta.skills) {
     const yaml = cfg.codex.openAiYamls[sk.folderName] || '';

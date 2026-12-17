@@ -1,6 +1,6 @@
-# 轻量化预设、智能双模并发、双模治理门禁、经验蒸馏与净室裁剪（Presets & Pipeline · v2.2）
+# 轻量化预设、智能双模并发、双模治理门禁、经验蒸馏与净室裁剪（Presets & Pipeline · v2.3）
 
-本文档定义 `eureka-research-swarm` `v2.2.0` 的三档编制预设（`Lite / Standard / Full`）、**跨平台智能双模与跨家 CLI 混编调度**、**Phase 0 轻骑兵开题确认门、双模计划外变更硬件决策门与 `@res-curator` 双模科研经验蒸馏**、以及 **`resource-steward-cli.mjs` 物理资源管家协议（`recommend-branches` 自适应 `k=auto(1..3)`、低磁盘三级自愈 `gc`、六档多卡分配、`SCHEDULE_STATUS: QUEUED` / `slot-release` 异构流水线、每轮 `prune-round` 净室双清与结题 `cleanup-sweep`）**。
+本文档定义 `eureka-research-swarm` `v2.3.0` 的三档编制预设（`Lite / Standard / Full`）、**v2.3 双环多轮对话（`@user-liaison <-> @res-controller <-> 14 专家`）**、**跨平台智能双模与跨家 CLI 混编调度**、**Phase 0 轻骑兵开题确认门、双模计划外变更硬件决策门与 `@res-curator` 双模科研经验蒸馏**、以及 **`resource-steward-cli.mjs` 物理资源管家协议（`recommend-branches` 自适应 `k=auto(1..3)`、低磁盘三级自愈 `gc`、六档多卡分配、`SCHEDULE_STATUS: QUEUED` / `slot-release` 异构流水线、每轮 `prune-round` 净室双清与结题 `cleanup-sweep`）**。
 *（路径约定：`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
 ---
@@ -13,6 +13,7 @@
 | **`Standard`**<br>标准科研阵型 *(默认)* | 多分支算法与数据互补演化、开源 SOTA 对比、五类贡献证据闭环或系统压测 | **`res-librarian` + `res-lead` + `res-methodologist`** 摸底头脑风暴 + 复验 `>180d` 老卡 | **6 ~ 9 个 Worker**（补齐 `res-specialist-1..k`、`res-synthesizer`、`res-reviewer`、`res-evolver` + 按需 `res-scheduler` / `fw-reproducer` + 收官/点名拉起 **`res-curator`**）。**自适应 `k = auto (1..3)`**。 |
 | **`Full`**<br>全栈底座阵型 | 从零构建跨课题评测底座 `work/framework/`、编译器 Pass、分布式实验床或特种工具链 | **`res-librarian` + `res-lead` + `res-methodologist`** 先行定简报 | **11 ~ 15+ 个 Worker**（科研组全员 + `fw-{architect,developer-1..k,integrator,reproducer}` + 专职 **`res-curator`** + 按需 `role-foundry -> ext-<slug>`）。**自适应 `k = auto (1..3)`**。 |
 
+- **v2.3 双环多轮对话与 `@res-controller` 映射**：CLI/IDE 宿主下三档预设均由前台 `@user-liaison` 经 `swarm({ action: "dispatch" })` 拉起 1 个持久主控 `@res-controller`（`--resume` 常驻，不计入上表 Worker 数），由其按预设拉起专家并以 `[ask]/[discuss]/[clarify]/[revise]` 多轮质询后才接受 `[done]`（连续 5 轮纯空谈触发 `[CONVERGENCE_NUDGE]`：10 分钟判决小实验或 `[escalate]`）；`Lite` 下 `@res-controller` 兼管 CLI 资源与记忆调用。外环里程碑（`KICKOFF_READY` / `USER_DECISION_REQUIRED` / `RETRO_APPROVAL_REQUIRED` / `[done]` / `[escalate]`）经 `swarm_wait({ milestone_only: true })` 唤醒参谋；派单期间 `clusterLeaseActive` 租约 + `Bash` 守卫禁止前台抢活，`swarm({ action: "handover" })` 释放。Antigravity 原生 `/swarm` 下顶层 `coordinator` 直接兼任主控。
 - **全平台智能双模、认知自动注入与跨家 CLI 混编**：Antigravity 直走原生 `/swarm`；非 Antigravity 宿主检测到 `claude / codex / gemini` CLI 时自动跑 **Mode A**（按需唤醒后台短进程 `--resume` 休眠 0MB + `git worktree` 真隔离 + 自动注入 `<=42` 行触发式双层认知摘要 `[⏳ 陈旧待复验]` 警示，支持 `runner: "claude|codex|gemini"` 跨家混编）；无 CLI 的纯 GUI 编辑器自动切 **Mode B**（内置 Subagent 共享看板 + 交接合入事务快照门禁）。
 - **开题门禁 + 计划外决策门 + 经验审核门三重保护**：默认 `project-init --require-kickoff --interaction-mode interactive`（自动绑定 `--retro-mode manual`；`autonomous` 自动绑定 `--retro-mode auto`，中途可调 `decision policy` / `retro policy` 实时互切）。在未执行 `kickoff approve`（`KICKOFF_APPROVAL_REQUIRED`）、存在未决计划外变更锁 `pendingUserDecision`（`USER_DECISION_REQUIRED`）或存在未决经验审核锁 `pendingRetroApproval`（`retroApprovalRequired: true`）期间，便携看板 Reactor 自动冻结后台执行类 CLI 子进程（`0` 进程空转、`0` Token 空耗），待用户拍板执行 `decision approve` / `retro apply` 瞬间自动唤醒 `codex exec resume` / `claude -p --resume` 无损续跑！
 - **双向防自审与双平面清盘铁律**：`res-reviewer` 与 `fw-reproducer` 严禁与任何生产角色兼任；任何角色严禁手敲裸 `rm -rf` / `Remove-Item`，一切分支裁剪、大文件清空与缓存回收**只能通过受控 TCB 工具 `resource-steward-cli.mjs prune-round | gc | cleanup-sweep` 执行**！

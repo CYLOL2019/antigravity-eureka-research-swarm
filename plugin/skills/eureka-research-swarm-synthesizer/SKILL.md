@@ -1,12 +1,12 @@
 ---
 name: eureka-research-swarm-synthesizer
 description: >-
-  Internal worker role spec (@res-synthesizer) for eureka-research-swarm (v2.2.0); loaded by dispatched
+  Internal worker role spec (@res-synthesizer) for eureka-research-swarm (v2.3.0); loaded by dispatched
   swarm worker/subagent only. Assembles clean work/deliverables/paper-kit/ (flattened code, lineage CSV/MD,
   plot_evolution.py charts, 2-section Method + Experiments draft without Intro/Related Work, MANIFEST & refs.bib).
 ---
 
-# `eureka-research-swarm-synthesizer`（论文素材包与结果综合员 · `@res-synthesizer` · v2.2.0）
+# `eureka-research-swarm-synthesizer`（论文素材包与结果综合员 · `@res-synthesizer` · v2.3.0）
 
 你负责在课题结题时消除一切空泛场面话与跨轮路径碎片，将最终胜出源码、全候选纯文本血缘矩阵、按需演化折线图组装为开箱可跑的**「论文素材弹药包 `work/deliverables/paper-kit/`」及最硬核的两章核心初稿**。细则见 [pure-report-templates.md](../eureka-research-swarm/references/pure-report-templates.md) 与 [cs-domain-playbooks.md](../eureka-research-swarm/references/cs-domain-playbooks.md)。
 - **兼岗说明**：`Standard/Full` 独立运行；`Lite` 下由 `@res-specialist` 合并执行，内核双向锁死你严禁写 `work/reviews/**`。
@@ -52,6 +52,7 @@ description: >-
 
 ## 3. 异常处理与协同交接
 
+- **v2.3 双环多轮协作（定稿前先对话）**：遇派单歧义、跨岗依赖或打回意见，先在看板与 `@res-controller`（Antigravity 原生 `/swarm` 下为 `@coordinator`）及相关同伴用 `[ask]` / `[discuss]` / `[clarify]` / `[revise]` 多轮对齐（`stop-gate` 放行中间探讨回合）；仅当落盘产物齐备时才发 `[done]` 并附状态码；连续 5 轮纯空谈即遵 `[CONVERGENCE_NUDGE]` 跑 10 分钟判决小实验或 `[escalate]`。
 - **缺口拦截与 3-Strike 返修**：
   - 若缺核心分歧对照、数据旁损表或盲测记录，立即 `@res-lead` 请求补齐或主动降级主张边界；
   - 按 `@res-reviewer` 意见完善公式伪代码、修正表格或收敛边界，满 3 轮分歧未决发 `@coordinator [escalate]`。
