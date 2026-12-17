@@ -335,19 +335,19 @@ export const ROLE_CONTRACTS = {
         return { ok: true };
       }
 
-      const m = /\bCONTROLLER_STATUS:\s*(DISPATCHED|AWAITING_USER|COMPLETED|ESCALATED)\b/i.exec(text);
+      const m = /\bCONTROLLER_STATUS:\s*(DISPATCHED|AWAITING_USER|MILESTONE_READY|COMPLETED|ESCALATED)\b/i.exec(text);
       if (!m) {
         return {
           ok: false,
           detail:
-            'missing valid "CONTROLLER_STATUS: DISPATCHED|AWAITING_USER|COMPLETED|ESCALATED" (or an inner-loop @res-* / @fw-* / @role-foundry / @ext-* handoff)',
+            'missing valid "CONTROLLER_STATUS: DISPATCHED|AWAITING_USER|MILESTONE_READY|COMPLETED|ESCALATED" (or an inner-loop @res-* / @fw-* / @role-foundry / @ext-* handoff)',
         };
       }
       const status = m[1].toUpperCase();
-      if (claimsDone && status !== 'COMPLETED' && status !== 'ESCALATED') {
+      if (claimsDone && !['COMPLETED', 'MILESTONE_READY', 'ESCALATED'].includes(status)) {
         return {
           ok: false,
-          detail: `claimed [done] with CONTROLLER_STATUS: ${status} — final [done] requires "CONTROLLER_STATUS: COMPLETED" (or ESCALATED)`,
+          detail: `claimed [done] with CONTROLLER_STATUS: ${status} — final [done] requires "CONTROLLER_STATUS: MILESTONE_READY" or "CONTROLLER_STATUS: COMPLETED" (or ESCALATED)`,
         };
       }
 
@@ -460,7 +460,24 @@ export const ROLE_CONTRACTS = {
           }
         }
 
-        if (status === 'COMPLETED' || (claimsDone && status !== 'ESCALATED')) {
+        if (status === 'MILESTONE_READY') {
+          const explorationDirs = ['topics', 'experiments', 'literature', 'deliverables'];
+          const hasExplorationWork = explorationDirs.some(
+            (sub) =>
+              hasNonEmptyFileIn(path.join(ctx.cwd, 'work', sub)) ||
+              hasNonEmptyFileIn(path.join(ctrlRoot, 'work', sub))
+          );
+          const hasPortalIndex =
+            hasNonEmptyFile(path.join(ctx.cwd, `.${ctx.slug}`, 'portal', 'index.html')) ||
+            hasNonEmptyFile(path.join(ctrlRoot, `.${ctx.slug}`, 'portal', 'index.html'));
+          if (!hasExplorationWork && !hasPortalIndex) {
+            return {
+              ok: false,
+              detail:
+                `claimed CONTROLLER_STATUS: MILESTONE_READY, but no non-empty exploration artifact exists under "work/{topics,experiments,literature,deliverables}/" or ".${ctx.slug}/portal/index.html" on disk`,
+            };
+          }
+        } else if (status === 'COMPLETED' || (claimsDone && status !== 'ESCALATED')) {
           const artifactDirs = ['deliverables', 'drafts', 'literature', 'repro-reports'];
           const hasDeliveredArtifact = artifactDirs.some(
             (sub) =>
@@ -480,7 +497,7 @@ export const ROLE_CONTRACTS = {
       return { ok: true };
     },
     missingReason: (skillName, detail) =>
-      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, address the next specialist (@res-*/@fw-*) or report to @user-liaison with valid "CONTROLLER_STATUS: DISPATCHED|AWAITING_USER|COMPLETED|ESCALATED" and verified on-disk artifacts.'}`,
+      `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, address the next specialist (@res-*/@fw-*) or report to @user-liaison with valid "CONTROLLER_STATUS: DISPATCHED|AWAITING_USER|MILESTONE_READY|COMPLETED|ESCALATED" and verified on-disk artifacts.'}`,
   },
 
   // --- 13 Built-in CS Research Roles ---
@@ -1086,7 +1103,7 @@ const INTERIM_INNER_PEER_RE =
   /(?:^|[^a-zA-Z0-9._-])@(?:res-[a-z0-9_-]+|fw-[a-z0-9_-]+|ext-[a-z0-9_-]+|role-foundry|coordinator)\b/i;
 const INTERIM_USER_LIAISON_RE = /(?:^|[^a-zA-Z0-9._-])@user-liaison\b/i;
 const TERMINAL_ROLE_STATUS_RE =
-  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_STATUS\s*:|\b(?:REPRO_)?VERDICT\s*:|\bEVOLVE_DECISION\s*:|\b(?:KICKOFF_READY|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED)\b/;
+  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_STATUS\s*:|\b(?:REPRO_)?VERDICT\s*:|\bEVOLVE_DECISION\s*:|\b(?:KICKOFF_READY|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED|MILESTONE_READY)\b/;
 
 /**
  * v2.3 Inner-Loop Multi-Turn Dialogue Exemption: a worker turn whose output addresses an inner-loop peer

@@ -106,6 +106,8 @@ const CONVERGENCE_REQUIRED_TEXT =
 const SWARM_CLUSTER_ACTIVE_DIRECTIVE =
   'SWARM_CLUSTER_ACTIVE_DO_NOT_DO_WORK_YOURSELF: Background Swarm cluster is actively executing. Do NOT edit work/** or run experiments yourself; call swarm_wait again or give a 1-line progress update.';
 const TERMINAL_STATUS_RE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_STATUS\s*:|\b(?:REPRO_)?VERDICT\s*:|\bEVOLVE_DECISION\s*:/;
+const SUBAGENT_TERMINAL_OR_MILESTONE_POST_RE =
+  /\b(?:KICKOFF_READY|AWAITING_USER|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED|MILESTONE_READY|COMPLETED|ESCALATED|READY_FOR_REVIEW|READY_FOR_AUDIT|VERDICT|REPRO_VERDICT|EVOLVE_DECISION|CURATOR_STATUS)\b/i;
 
 export function killProcessTree(pid) {
   const n = Number(pid);
@@ -1064,6 +1066,7 @@ function refreshSubagentWakeSnapshotUnlocked({
   meta,
   slug,
   skipWorktreeForwardSync = false,
+  preserveTurnId = '',
 }) {
   const workerCwd = member.cwd || mainRoot;
   if (
@@ -1084,7 +1087,8 @@ function refreshSubagentWakeSnapshotUnlocked({
     member.instanceId = mintMemberInstanceId(member.name);
   }
   const headSeq = Number(meta.headSeq || 0);
-  const turnId = mintMemberTurnId(member.name, headSeq);
+  const keptTurnId = typeof preserveTurnId === 'string' && preserveTurnId.trim() ? preserveTurnId.trim() : '';
+  const turnId = keptTurnId || mintMemberTurnId(member.name, headSeq);
   const concurrentAtStart = sameResolvedDir(workerCwd, mainRoot)
     ? markConcurrentSharedOverlapOnCwd(roster, workerCwd, member.name)
     : false;
@@ -2630,7 +2634,9 @@ function classifyReactorWave({ boardDir, mainRoot, slug, headBefore, progressCha
     const agent = String(m.agent || '').toLowerCase();
     if (agent === USER_LIAISON_NAME || agent === 'coordinator' || agent === 'orchestrator') return 'progress';
     if (m.done === true || /\[done\]/i.test(text) || TERMINAL_STATUS_RE.test(text)) return 'progress';
-    if (/KICKOFF_READY|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED/i.test(text)) return 'progress';
+    if (/KICKOFF_READY|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED|MILESTONE_READY/i.test(text)) {
+      return 'progress';
+    }
   }
   const projState = readProjectConfig(mainRoot, slug);
   if (
@@ -3027,6 +3033,16 @@ function postLiaisonMessageToController({ mainRoot, boardDir, slug, tag, message
     const meta = readBoardMeta(boardDir);
     const roster = readBoardRoster(boardDir);
     migrateBoardStateUnlocked({ mainRoot, boardDir, meta, roster, slug });
+    if (
+      tag === 'dispatch' &&
+      !Object.values(roster.members).some((m) => isPlainObject(m) && m.state === 'working')
+    ) {
+      try {
+        commitAcceptedWorkspaceState(mainRoot, { slug });
+      } catch {
+        /* non-fatal baseline anchor on board reuse */
+      }
+    }
     activateClusterLeaseUnlocked(meta, title);
     const ctrl = ensureClusterControllerUnlocked({ mainRoot, boardDir, slug, meta, roster, runner, model, executionMode });
     writeBoardRoster(boardDir, roster);
@@ -3880,6 +3896,7 @@ export function handlePostMessage({
 
     let preservedConflictFiles = [];
     let preservedConflicts = [];
+    const priorSubagentTurnId = member && member.executionMode === 'subagent' ? member.activeTurnId || '' : '';
 
     // Mode B Transactional Gate: enforce TCB snapshot rollback + Stop contract BEFORE accepting worker board post!
     if (member && member.executionMode === 'subagent') {
@@ -3939,6 +3956,7 @@ export function handlePostMessage({
           meta,
           slug,
           skipWorktreeForwardSync: true,
+          preserveTurnId: priorSubagentTurnId,
         });
         writeBoardRoster(boardDir, roster);
         return {
@@ -3974,6 +3992,7 @@ export function handlePostMessage({
             meta,
             slug,
             skipWorktreeForwardSync: true,
+            preserveTurnId: priorSubagentTurnId,
           });
           writeBoardRoster(boardDir, roster);
           return {
@@ -4031,14 +4050,6 @@ export function handlePostMessage({
     }
 
     let rosterDirty = false;
-    if (member && member.executionMode === 'subagent') {
-      // Turn completed cleanly: release active snapshot while sleeping so later reactivation always captures fresh state!
-      discardMemberActiveSnapshot(member);
-      member.lastReadSeq = Math.max(Number(member.lastReadSeq || 0), msg.seq);
-      member.updatedAt = msg.time;
-      rosterDirty = true;
-    }
-
     const hasCliTarget = Object.entries(roster.members).some(
       ([wName, m]) =>
         m.executionMode === 'cli' &&
@@ -4059,6 +4070,30 @@ export function handlePostMessage({
         m.updatedAt = msg.time;
         rosterDirty = true;
       }
+    }
+
+    if (member && member.executionMode === 'subagent') {
+      const isInterimSubagentContinuation =
+        !msg.done && !SUBAGENT_TERMINAL_OR_MILESTONE_POST_RE.test(msgText);
+      if (isInterimSubagentContinuation) {
+        // Non-terminal interim inner-loop message: immediately refresh a continuation snapshot so a second post
+        // in the same Mode B turn (e.g. `KICKOFF_READY`) remains turn-bound instead of falling into `ctrl-only-epoch`.
+        refreshSubagentWakeSnapshotUnlocked({
+          member,
+          roster,
+          mainRoot,
+          meta,
+          slug,
+          skipWorktreeForwardSync: true,
+          preserveTurnId: priorSubagentTurnId,
+        });
+      } else {
+        // Terminal / milestone / `[done]` post: release active snapshot while sleeping.
+        discardMemberActiveSnapshot(member);
+      }
+      member.lastReadSeq = Math.max(Number(member.lastReadSeq || 0), msg.seq);
+      member.updatedAt = msg.time;
+      rosterDirty = true;
     }
     if (rosterDirty) {
       writeBoardRoster(boardDir, roster);
@@ -4168,7 +4203,13 @@ export function isLiaisonMilestoneMessage(msg) {
   const mentions = Array.isArray(msg.mentions) ? msg.mentions.map((x) => String(x).toLowerCase()) : extractMentions(text);
   if (mentions.includes(USER_LIAISON_NAME) || mentions.includes('all')) return true;
   if (msg.escalate === true || /\[(?:escalate|WORKER_TURN_ERROR|CONVERGENCE_REQUIRED)\]/i.test(text)) return true;
-  if (agent === CLUSTER_CONTROLLER_NAME && (mentions.includes('coordinator') || msg.done === true || /\[done\]/i.test(text))) {
+  if (
+    agent === CLUSTER_CONTROLLER_NAME &&
+    (mentions.includes('coordinator') ||
+      msg.done === true ||
+      /\[done\]/i.test(text) ||
+      /\bMILESTONE_READY\b/i.test(text))
+  ) {
     return true;
   }
   return false;

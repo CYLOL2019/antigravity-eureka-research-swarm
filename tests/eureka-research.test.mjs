@@ -4584,11 +4584,17 @@ test('T61. [v1.2 Paper-Kit Gate · 4 Components & Pseudocode Allowance] Verifies
     const pkDir = path.join(tmp, 'work', 'deliverables', 'paper-kit');
     fs.mkdirSync(pkDir, { recursive: true });
 
-    // 1. Incomplete `paper-kit/` (missing `code/`, `results/`, `MANIFEST.md`, `refs.bib`, `method_and_experiments_draft.md`) fails `doc check`
+    // 1. Incomplete `paper-kit/` (missing default 4 components `code/`, `results/`, `MANIFEST.md`, `refs.bib`) fails `doc check`
     const missingRes = checkHumanDocs({ cwd: tmp, topic: 'T1' });
     assert.equal(missingRes.ok, false);
     assert.equal(
       missingRes.violations.filter((v) => v.rule === 'MISSING_PAPER_KIT_COMPONENT').length,
+      4
+    );
+    const missingWithDraftRes = checkHumanDocs({ cwd: tmp, topic: 'T1', requirePaperKit: true, requirePaperDraft: true });
+    assert.equal(missingWithDraftRes.ok, false);
+    assert.equal(
+      missingWithDraftRes.violations.filter((v) => v.rule === 'MISSING_PAPER_KIT_COMPONENT').length,
       5
     );
 

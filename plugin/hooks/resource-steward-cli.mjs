@@ -2699,7 +2699,6 @@ export function runCleanupSweep({
   const paperKitReady =
     computeFileTreeBytes(path.join(pkDir, 'code')) > 0 &&
     computeFileTreeBytes(path.join(pkDir, 'results')) > 0 &&
-    isNonEmptyRegularFile(path.join(pkDir, 'method_and_experiments_draft.md')) &&
     isNonEmptyRegularFile(path.join(pkDir, 'MANIFEST.md')) &&
     isNonEmptyRegularFile(path.join(pkDir, 'refs.bib'));
 
