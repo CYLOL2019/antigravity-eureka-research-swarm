@@ -1,22 +1,22 @@
-# Eureka Research Swarm (`antigravity-eureka-research-swarm` v2.4.1)
+# Eureka Research Swarm (`antigravity-eureka-research-swarm` v2.4.2)
 
 > **Eureka Research · 通吃 9 大 CLI 与 AI 编辑器的同会话免重复唤醒、双环多轮对话、双层科学家认知进化、双模共创决策门与多分支演化零信任科研军团**  
-> *Universal Cross-CLI & Cross-IDE Autonomous Zero-Trust Computer Science Research Swarm with Session-Sticky Auto-Recall, Smart Intent Triage, Dual-Loop Multi-Turn `@user-liaison <-> @res-controller` Architecture, Two-Layer Scientist Wisdom Evolution & Dual-Mode Decision Gates (v2.4.1)*
+> *Universal Cross-CLI & Cross-IDE Autonomous Zero-Trust Computer Science Research Swarm with Session-Sticky Auto-Recall, Smart Intent Triage, Dual-Loop Multi-Turn `@user-liaison <-> @res-controller` Architecture, Two-Layer Scientist Wisdom Evolution & Dual-Mode Decision Gates (v2.4.2)*
 
 [![CI](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v2.4.1-2563EB.svg)](./plugin/plugin.json)
+[![Version](https://img.shields.io/badge/Version-v2.4.2-2563EB.svg)](./plugin/plugin.json)
 [![Hosts](https://img.shields.io/badge/Hosts-Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20Gemini%20%7C%20Cursor%20%7C%20VSCode%20%7C%20Windsurf%20%7C%20OpenCode%20%7C%20Roo-7C3AED.svg)](#2-quick-start--九大平台一键安装升级双模切换与跨机器认知同步)
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-339933.svg)](https://nodejs.org/)
 
 ---
 
-## 1. Overview / 项目定位与 `v2.4.1` 全平台进化亮点
+## 1. Overview / 项目定位与 `v2.4.2` 全平台进化亮点
 
-**Eureka Research Swarm (`eureka-research-swarm` v2.4.1)** 是面向计算机科学（CS）全领域的全自动零信任科研多智能体系统。仓库仅维护**唯一一套 `15+1` 角色技能与纯 Node.js（`>=20`）零外部依赖内核（零复制文件膨胀）**，让科研军团不仅能严守学术规范，还能**像真正的顶尖科学家一样越做课题越聪明**：
+**Eureka Research Swarm (`eureka-research-swarm` v2.4.2)** 是面向计算机科学（CS）全领域的全自动零信任科研多智能体系统。仓库仅维护**唯一一套 `15+1` 角色技能与纯 Node.js（`>=20`）零外部依赖内核（零复制文件膨胀）**，让科研军团不仅能严守学术规范，还能**像真正的顶尖科学家一样越做课题越聪明**：
 
-1. **`v2.4.0 / v2.4.1` 智能与零信任强化 —— 同会话自动记忆唤醒 × 成员重激活快照刷新与 TCB 版本世代防误删（`accepted-trees`）**：
-   - **`v2.4.1` 成员重新激活自动刷新快照 & 禁止过期快照全局回滚**：成员休眠期彻底释放旧快照（`activeSnapshotId = null`），重新唤醒时无条件重拍最新工作区快照（`share`/`branch` 工作树自动前向同步 `mainRoot/work/**` 最新成果）；Mode A 共享主目录（`workspace: "inherit"`）同波次顺序串行隔离；新增 TCB `accepted-trees` 世代账本（`workspaceEpoch`），物理禁止任何过期快照误删后续合法科研成果，仅将当前越权改动精确回退至最新已提交世代（同时兼容旧版 `v2.0..v2.4.0` 升级迁移）。
+1. **`v2.4.0..v2.4.2` 智能与零信任数据安全强化 —— 同会话自动记忆唤醒 × 回合绑定归属校验与非破坏性冲突保护（P0 数据零误删）**：
+   - **`v2.4.2` P0/P1 共享工作区数据安全根治**：① **回合与实例绑定快照**（`(swarmId, role, instanceId, turnId, workspaceEpoch)`，休眠期零快照驻留，唤醒自动刷新）；② **Ring-1 写入归属账本（`lib-write-attribution.mjs`）+ 归属不明禁止破坏性回滚**（共享工作区并发写入、`@res-controller` `talk` 恢复或外部训练产出无法确认归属时，100% 保留文件并记录 `preservedConflicts`，物理禁止递归 `rmSync` 非空目录）；③ **已终止成员凭据吊销（`WORKER_TERMINATED` / `STALE_WORKER_CREDENTIAL`）与旧看板平滑迁移**；④ **Codex 内置子代理（`rollout-*.jsonl` `source.subagent` / `>64KB` 前言）四大钩子精准识别**，不再误判为前台 `@user-liaison`。
    - **同一场对话调过一次，后续全程自动想起**：在 Codex（`$eureka-research-swarm`）、Claude Code（`/eureka-research-swarm:swarm`）、Antigravity、Gemini CLI、Cursor、VS Code 中，只要本场对话启用过一次科研 Swarm（无论显式输入还是自然语言隐式触发），后续轮次**无需再重复敲 `$e` 或斜杠命令**，甚至做完第一个课题接着开第二个新课题、或经历长对话自动压缩（`SessionStart[resume|compact]`），前置钩子 `pre-prompt-sticky.mjs` 都会在 `<2ms` 内自动延续 `@user-liaison` 科研参谋与 Swarm 协同。
    - **子 Agent 遇阻决策无缝扣合**：当后台子 Agent 吹哨遇阻并挂起待拍板门禁（`KICKOFF_PENDING`、`AWAITING_USER_DECISION` 如 `DEC-001`、或 `AWAITING_RETRO_APPROVAL`）时，下一轮你只需直接回一句*“选 B”*或*“先问问为什么 A 不行”*，前置钩子自动把实时决策单号与解锁/追问指令递给前台参谋。
    - **聪明不扰民**：保留 Step 0 智能分流（随口小问答仍走 `DIRECT_HANDLE` 秒回）；从未启用过科研 Swarm 的普通写代码对话 `<1ms` 静默跳过（零额外 Token）；显式输入 `$gstack` / `/gstack-swarm` 时当轮自动礼让；随时说一句*“退出科研 swarm”*（或 `eureka sticky off`）即可关闭本会话记忆。
@@ -144,8 +144,8 @@ antigravity-eureka-research-swarm/                      # 单一事实源仓库�
 ├── install.mjs & uninstall.mjs                         # 九大平台自动安装器、--doctor 体检器与默认保护 wisdom/ 的无痕卸载器
 ├── install.{ps1,sh} & uninstall.{ps1,sh}               # 100% 向后兼容薄包装脚本
 ├── plugin/                                             # 唯一权威源（Antigravity 2.0 原生直装 + 其它宿主薄壳底座）
-│   ├── plugin.json (v2.4.1) / hooks.json / rules/AGENTS.md (<1024B) / mcp_config.example.json
-│   ├── hooks/                                          # swarm-mcp-server, lib-sticky-session, pre-prompt-sticky (v2.4.1),
+│   ├── plugin.json (v2.4.2) / hooks.json / rules/AGENTS.md (<1024B) / mcp_config.example.json
+│   ├── hooks/                                          # swarm-mcp-server, lib-write-attribution, lib-sticky-session, pre-prompt-sticky (v2.4.2),
 │   │                                                   # lib-retro-curator, lib-decision-gate, lib-hook-adapter,
 │   │                                                   # lib-worktree-guard, lib-swarm-scope, pre-tool-write, pre-tool-bash,
 │   │                                                   # stop-gate, lib-evolution-core, research-ledger-cli, resource-steward-cli, forge-agent-cli
@@ -157,4 +157,4 @@ antigravity-eureka-research-swarm/                      # 单一事实源仓库�
 
 ## 5. Ecosystem & License
 
-Part of the Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v2.4.1`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).
+Part of the Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v2.4.2`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).

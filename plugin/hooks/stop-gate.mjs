@@ -31,6 +31,7 @@ import {
   FORBIDDEN_OBJECT_KEYS,
   baseShardRole,
   detectSwarmWorkerRole,
+  inspectTranscriptSubagentIdentity,
   isCuratorRole,
   isDirectExecution,
   isPlainObject,
@@ -1225,7 +1226,12 @@ function tryCertifyTopLevelCoordinatorYield(
     .replace(/^@+/, '')
     .toLowerCase();
   if (rawEnvRole && rawEnvRole !== 'coordinator' && rawEnvRole !== 'orchestrator' && rawEnvRole !== 'user-liaison') return;
-  if (payload?.subagent_type || payload?.parent_session_id || payload?.parent_tool_use_id) return;
+  if (payload?.subagent_type || payload?.parent_session_id || payload?.parent_tool_use_id || payload?.parent_thread_id) return;
+  const rawTranscriptCandidate = String(payload?.transcript_path || payload?.transcriptPath || '').trim();
+  if (rawTranscriptCandidate) {
+    const subCheck = inspectTranscriptSubagentIdentity(rawTranscriptCandidate, slug);
+    if (subCheck.isSubagent || subCheck.role) return;
+  }
   if (payload?.agent_type || payload?.agent) {
     const ai = normalizeAgentTypeToRole(String(payload?.agent_type || payload?.agent), slug);
     if (!ai || !ai.isCoordinator) return;
@@ -1336,19 +1342,34 @@ function evaluatePortableStopContract(payload, options, slug) {
     /* ignore */
   }
 
-  // Priority: `EUREKA_SWARM_ROLE` -> bound `worktreeInfo.worker` -> `agent_type` -> board `roster.json`
+  // Priority: `EUREKA_SWARM_ROLE` -> bound `worktreeInfo.worker` -> portable `transcript_path` subagent -> `agent_type` -> board `roster.json`
+  const portableTranscriptPath = String(payload?.transcript_path || norm.transcriptPath || '').trim();
+  const transcriptSubInfo =
+    !envRoleInfo.active && !worktreeWorker && portableTranscriptPath
+      ? inspectTranscriptSubagentIdentity(portableTranscriptPath, slug)
+      : { isSubagent: false, role: null };
   const prioritizedCandidate = envRoleInfo.active
     ? envRoleInfo.role
-    : worktreeWorker || (agentRoleInfo && agentRoleInfo.matchedPlugin ? agentRoleInfo.role : null);
+    : worktreeWorker ||
+      transcriptSubInfo.role ||
+      (agentRoleInfo && agentRoleInfo.matchedPlugin ? agentRoleInfo.role : null);
 
   const boardCtx = readPortableBoardContext(resolvedCwd, slug, prioritizedCandidate, norm.sessionId);
   const workerRole = prioritizedCandidate || boardCtx.matchedRole;
   if (!workerRole) {
-    const hasSubagentHint = Boolean(norm.agentType && norm.agentType.trim());
+    const hasSubagentHint = Boolean(
+      (norm.agentType && norm.agentType.trim()) ||
+        transcriptSubInfo.isSubagent ||
+        payload?.parent_thread_id ||
+        payload?.parent_session_id
+    );
     const hasAntigravityTranscript =
       typeof payload?.transcriptPath === 'string' && fs.existsSync(payload.transcriptPath);
     if (!hasSubagentHint && !hasAntigravityTranscript) {
       tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug, { norm, stateless });
+      return {};
+    }
+    if (transcriptSubInfo.isSubagent && !hasAntigravityTranscript) {
       return {};
     }
     return null; // Fall back to Priority 3 (Antigravity transcriptPath)

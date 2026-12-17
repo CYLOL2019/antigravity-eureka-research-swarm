@@ -25,6 +25,8 @@ import {
   clearReadOnlyAttributes,
   isCuratorRole,
   isPlainObject,
+  isReproducerRole,
+  isVerifierRole,
   ownershipFilePath,
   pluginSlug,
   readProjectConfig,
@@ -43,6 +45,10 @@ import {
   resolveEffectiveRetroMode,
   writeRetroGovernanceSeal,
 } from './lib-retro-curator.mjs';
+import {
+  queryPathWriteAttribution,
+  readWorkspaceWriteAttribution,
+} from './lib-write-attribution.mjs';
 
 export { clearReadOnlyAttributes, readWorktreeLink, resolveCanonicalProjectRoot };
 
@@ -1035,12 +1041,128 @@ export function verifyAndRollbackAgainstAcceptedState({ cwd = process.cwd(), rol
 }
 
 /**
- * Captures a tamper-proof pre-turn workspace snapshot inside `<stateRoot()>/guards/`.
+ * Lightweight Kernel Control-Plane & Seal Integrity Check for unbound Mode B turns (when no turn-bound
+ * pre-turn snapshot exists). Enforces cryptographic governance seals (`decisionSeal` / `retroSeal`) and
+ * purges workspace symlinks WITHOUT ever destructively rolling back or deleting regular workspace files.
+ */
+export function verifyKernelControlPlanePostTurn({ cwd = process.cwd(), role = '' } = {}) {
+  const slug = pluginSlug();
+  const resolvedCwd = path.resolve(cwd);
+  let canonicalRoot = resolvedCwd;
+  try {
+    canonicalRoot = resolveCanonicalProjectRoot(resolvedCwd, slug);
+  } catch {
+    canonicalRoot = resolvedCwd;
+  }
+  const accepted = readAcceptedWorkspaceState(canonicalRoot);
+  if (!accepted || !isPlainObject(accepted.files)) {
+    return {
+      ok: true,
+      snapshotId: null,
+      role,
+      checkedCount: 0,
+      rolledBackCount: 0,
+      rolledBackFiles: [],
+      violations: [],
+      preservedConflictFiles: [],
+      preservedConflicts: [],
+    };
+  }
+
+  const ctrlFilesOnly = {};
+  for (const [k, v] of Object.entries(accepted.files)) {
+    if (k === `.${slug}/project.json` || k === `.${slug}/memory/decisions.jsonl` || k === `.${slug}/memory/retro-history.jsonl` || k === `.${slug}/ownership.json` || k.startsWith(`.${slug}/custom-skills/`)) {
+      ctrlFilesOnly[k] = v;
+    }
+  }
+  const syntheticCtrlSnap = {
+    schemaVersion: '2.4.2',
+    snapshotId: `ctrl-only-epoch-${accepted.epoch || 0}`,
+    cwd: canonicalRoot,
+    role: String(role || ''),
+    sessionId: '',
+    slug,
+    onlyControlPlane: true,
+    executionSource: 'subagent-post',
+    workspaceEpoch: accepted.epoch || 0,
+    createdAtMs: Date.now(),
+    createdAt: new Date().toISOString(),
+    preTurnProject: accepted.preTurnProject ?? null,
+    preTurnOwnershipMap: accepted.preTurnOwnershipMap ?? null,
+    files: ctrlFilesOnly,
+    symlinks: {},
+    dirs: {},
+  };
+  return verifyAndRollbackPostTurn({
+    snapshot: syntheticCtrlSnap,
+    cwd: canonicalRoot,
+    role,
+    cleanupSnapshot: false,
+    executionSource: 'subagent-post',
+  });
+}
+
+const HOST_CONFIG_PREFIXES = [
+  '.claude/',
+  '.claude-plugin/',
+  '.codex/',
+  '.codex-plugin/',
+  '.gemini/',
+  '.cursor/',
+  '.agents/',
+  '.agent/',
+  '.vscode/',
+  '.windsurf/',
+  '.opencode/',
+  '.roo/',
+  '.github/',
+];
+const HOST_CONFIG_ROOT_FILES = new Set(['.mcp.json', 'opencode.json', '.roomodes']);
+
+function isKernelControlOrImmutableViolation({
+  relPosix,
+  slug,
+  isRawPath,
+  oldEntry,
+  accEntry,
+  preGovernanceLocked,
+  denyReason,
+}) {
+  if (relPosix === `.${slug}` || relPosix.startsWith(`.${slug}/`)) return true;
+  if (HOST_CONFIG_ROOT_FILES.has(relPosix) || HOST_CONFIG_PREFIXES.some((p) => relPosix.startsWith(p))) return true;
+  if (
+    preGovernanceLocked &&
+    (relPosix === 'work/plan/DECISION_BRIEF.md' || relPosix === 'work/plan/RETRO_REPORT.md')
+  ) {
+    return true;
+  }
+  // Overwriting/truncating/deleting an ALREADY-EXISTING immutable raw experimental log
+  if (isRawPath && (oldEntry || accEntry)) return true;
+  const reasonStr = String(denyReason || '');
+  if (
+    /Round-Seal Immutability Guard|Baseline & Referee Lock Guard|Baseline Lock Guard|Read-Only Mounted Data Guard|DECISION_GOVERNANCE_TAMPERED|RETRO_GOVERNANCE_TAMPERED|SELF_APPROVAL_SAME_TURN_BLOCKED|FORBIDDEN_WORKER_GOVERNANCE_APPROVAL|KICKOFF_APPROVAL_REQUIRED/i.test(
+      reasonStr
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Captures a tamper-proof pre-turn workspace snapshot inside `<stateRoot()>/guards/`,
+ * bound to `(swarmId, role, instanceId, turnId, taskSeq, workspaceEpoch)`.
  */
 export function capturePreTurnSnapshot({
   cwd = process.cwd(),
   role = '',
   sessionId = '',
+  swarmId = '',
+  instanceId = '',
+  turnId = '',
+  taskSeq = null,
+  executionSource = 'direct-guard',
+  concurrentSharedWritersAtStart = false,
   onlyControlPlane = false,
   boardHeadSeq = null,
   syncAcceptedBaseline = false,
@@ -1051,6 +1173,13 @@ export function capturePreTurnSnapshot({
   const wsHash = workspaceGuardHash(resolvedCwd);
   const nowMs = Date.now();
   const snapshotId = `${wsHash}-${nowMs}-${crypto.randomBytes(4).toString('hex')}`;
+
+  let isIsolatedWt = false;
+  try {
+    isIsolatedWt = Boolean(readWorktreeLink(resolvedCwd, slug).isWorktree);
+  } catch {
+    isIsolatedWt = false;
+  }
 
   const projState = readProjectConfig(resolvedCwd, slug);
   const preTurnProject = projState.exists && !projState.corrupt ? projState.project : null;
@@ -1076,10 +1205,17 @@ export function capturePreTurnSnapshot({
     Number.isInteger(boardHeadSeq) && boardHeadSeq >= 0 ? boardHeadSeq : readBoardHeadSeqSafe(resolvedCwd, slug);
 
   const snapshotRecord = {
-    schemaVersion: '2.4.1',
+    schemaVersion: '2.4.2',
     snapshotId,
+    swarmId: String(swarmId || ''),
     cwd: resolvedCwd,
     role: String(role || ''),
+    instanceId: String(instanceId || ''),
+    turnId: String(turnId || ''),
+    taskSeq: Number.isInteger(taskSeq) ? taskSeq : effectiveBoardSeq,
+    executionSource: String(executionSource || 'direct-guard'),
+    isIsolatedWorktree: isIsolatedWt,
+    concurrentSharedWritersAtStart: Boolean(concurrentSharedWritersAtStart),
     sessionId: String(sessionId || ''),
     slug,
     onlyControlPlane: boolCtrlOnly,
@@ -1102,6 +1238,8 @@ export function capturePreTurnSnapshot({
     snapshotPath: snapFile,
     cwd: resolvedCwd,
     role: snapshotRecord.role,
+    instanceId: snapshotRecord.instanceId,
+    turnId: snapshotRecord.turnId,
     workspaceEpoch,
     boardHeadSeq: effectiveBoardSeq,
     fileCount: Object.keys(files).length,
@@ -1143,6 +1281,10 @@ export function verifyAndRollbackPostTurn({
   role,
   cleanupSnapshot = false,
   forbidStaleWorkRollback = false,
+  executionSource = '',
+  ambiguousSharedTurn = false,
+  expectedInstanceId = '',
+  expectedTurnId = '',
 } = {}) {
   const snap = loadSnapshotRecord(snapshotId, snapshot);
   const slug = snap.slug || pluginSlug();
@@ -1158,6 +1300,28 @@ export function verifyAndRollbackPostTurn({
       normRoleLower !== 'user-liaison'
   );
   const isCuratorWorker = isCuratorRole(normRoleLower, baseWorkerRole);
+  const isBlindAuditorWorker =
+    isVerifierRole(normRoleLower, baseWorkerRole) || isReproducerRole(normRoleLower, baseWorkerRole);
+
+  let isIsolatedWorktree = Boolean(snap.isIsolatedWorktree);
+  if (!isIsolatedWorktree) {
+    try {
+      isIsolatedWorktree = Boolean(readWorktreeLink(resolvedCwd, slug).isWorktree);
+    } catch {
+      isIsolatedWorktree = false;
+    }
+  }
+  const effectiveExecSource = String(executionSource || snap.executionSource || 'direct-guard');
+  const attrState = !onlyControlPlane ? readWorkspaceWriteAttribution(resolvedCwd, slug) : null;
+  const currentBoardHeadSeq = readBoardHeadSeqSafe(resolvedCwd, slug);
+  const snapBoardSeq = typeof snap.boardHeadSeq === 'number' ? snap.boardHeadSeq : 0;
+  const interveningBoardActivity = currentBoardHeadSeq > snapBoardSeq;
+  const snapCreatedMs = typeof snap.createdAtMs === 'number' ? snap.createdAtMs : 0;
+  const staleSharedSnapshotAge = snapCreatedMs > 0 ? Date.now() - snapCreatedMs > 15 * 60 * 1000 : true;
+  const credentialMismatch = Boolean(
+    (expectedInstanceId && snap.instanceId && expectedInstanceId !== snap.instanceId) ||
+      (expectedTurnId && snap.turnId && expectedTurnId !== snap.turnId)
+  );
   let canonicalRoot = resolvedCwd;
   try {
     canonicalRoot = resolveCanonicalProjectRoot(resolvedCwd, slug);
@@ -1220,7 +1384,68 @@ export function verifyAndRollbackPostTurn({
   const verifiedUpdatedPaths = [];
   const verifiedDeletedPaths = [];
   const protectedStalePaths = [];
+  const preservedConflictFiles = [];
+  const preservedConflicts = [];
   let checkedCount = 0;
+
+  const resolveViolationAttribution = ({
+    relPosix,
+    changeType,
+    isRawPath,
+    oldEntry,
+    accEntry,
+    preGovernanceLocked,
+    denyReason,
+  }) => {
+    if (
+      isKernelControlOrImmutableViolation({
+        relPosix,
+        slug,
+        isRawPath,
+        oldEntry,
+        accEntry,
+        preGovernanceLocked,
+        denyReason,
+      })
+    ) {
+      return { confirmed: true, source: 'kernel-tcb-invariant' };
+    }
+    const ring1Attr = queryPathWriteAttribution(attrState, relPosix, normRoleLower, snapCreatedMs);
+    if (ring1Attr === 'other') {
+      return { confirmed: false, source: 'attributed-to-other-writer' };
+    }
+    if (ring1Attr === 'self') {
+      return { confirmed: true, source: 'ring1-hook-attributed' };
+    }
+    if (onlyControlPlane || isIsolatedWorktree) {
+      return { confirmed: true, source: 'isolated-worktree' };
+    }
+    if (forbidStaleWorkRollback) {
+      return { confirmed: false, source: 'legacy-stale-snapshot' };
+    }
+    if (effectiveExecSource !== 'subagent-post') {
+      if (ambiguousSharedTurn || credentialMismatch) {
+        return { confirmed: false, source: 'ambiguous-shared-turn' };
+      }
+      return { confirmed: true, source: effectiveExecSource };
+    }
+    // Mode B (`subagent-post`) on shared `mainRoot` (`workspace: "inherit"`):
+    // Without Ring-1 hook attribution, NEVER destructively roll back when any concurrent/intervening/stale
+    // ambiguity exists, when files were newly created, or when the caller is not an exclusive blind-auditor turn.
+    const hasSharedAmbiguity = Boolean(
+      ambiguousSharedTurn ||
+        snap.concurrentSharedWritersAtStart ||
+        epochAdvanced ||
+        interveningBoardActivity ||
+        staleSharedSnapshotAge ||
+        credentialMismatch ||
+        !snap.turnId
+    );
+    if (hasSharedAmbiguity || changeType === 'created' || !isBlindAuditorWorker || !relPosix.startsWith('work/')) {
+      return { confirmed: false, source: 'unconfirmed-shared-workspace' };
+    }
+    return { confirmed: true, source: 'exclusive-auditor-invariant' };
+  };
 
   // 1. Immediately purge any newly created symlinks inside workspace/work
   for (const symRel of Object.keys(curSymlinks)) {
@@ -1566,18 +1791,28 @@ export function verifyAndRollbackPostTurn({
     }
 
     if (denyReason) {
-      // Pre-upgrade legacy sleep-snapshot protection: never perform a destructive global rollback of `work/**`
-      // artifacts when migrating an expired pre-v2.4.1 sleep-captured snapshot across sessions/upgrades.
-      if (
-        forbidStaleWorkRollback &&
-        !onlyControlPlane &&
-        relPosix.startsWith('work/') &&
-        relPosix !== 'work/plan/DECISION_BRIEF.md' &&
-        relPosix !== 'work/plan/RETRO_REPORT.md'
-      ) {
-        protectedStalePaths.push(relPosix);
+      const attr = resolveViolationAttribution({
+        relPosix,
+        changeType,
+        isRawPath,
+        oldEntry,
+        accEntry,
+        preGovernanceLocked,
+        denyReason,
+      });
+
+      if (!attr.confirmed) {
+        if (forbidStaleWorkRollback) {
+          protectedStalePaths.push(relPosix);
+        }
+        preservedConflictFiles.push(relPosix);
+        preservedConflicts.push({
+          filePath: relPosix,
+          changeType,
+          attributionSource: attr.source,
+          reason: denyReason,
+        });
         if (newEntry) verifiedUpdatedPaths.push(relPosix);
-        else verifiedDeletedPaths.push(relPosix);
         continue;
       }
 
@@ -1585,15 +1820,20 @@ export function verifyAndRollbackPostTurn({
       if (!restoreTargetEntry) {
         if (fs.existsSync(absTarget)) {
           try {
+            const targetStat = fs.lstatSync(absTarget);
             clearReadOnlyAttributes(absTarget);
             clearReadOnlyAttributes(path.dirname(absTarget));
-            fs.rmSync(absTarget, { recursive: true, force: true });
+            if (targetStat.isFile() || targetStat.isSymbolicLink()) {
+              fs.unlinkSync(absTarget);
+            } else if (targetStat.isDirectory() && fs.readdirSync(absTarget).length === 0) {
+              fs.rmdirSync(absTarget);
+            }
             pruneEmptyParentDirs(absTarget, resolvedCwd, effectiveKeepDirSet);
           } catch (err) {
             unrecoveredErrors.push(`${relPosix}: ${err instanceof Error ? err.message : String(err)}`);
           }
           if (fs.existsSync(absTarget)) {
-            unrecoveredErrors.push(`${relPosix}: unauthorized created file still exists after rmSync`);
+            unrecoveredErrors.push(`${relPosix}: unauthorized created file still exists after unlink`);
           }
         }
       } else {
@@ -1611,6 +1851,7 @@ export function verifyAndRollbackPostTurn({
       violations.push({
         filePath: relPosix,
         changeType,
+        attributionSource: attr.source,
         reason: denyReason,
       });
     } else if (!onlyControlPlane) {
@@ -1622,8 +1863,15 @@ export function verifyAndRollbackPostTurn({
     }
   }
 
-  // 3. Reconcile directory tampering (unauthorized created empty dirs & deleted pre-existing dirs)
-  if (!onlyControlPlane) {
+  // 3. Reconcile directory tampering (ONLY empty confirmed unauthorized dirs — NEVER recursive rmSync!)
+  const skipSharedDirReconcile =
+    !isIsolatedWorktree &&
+    (effectiveExecSource === 'subagent-post' ||
+      ambiguousSharedTurn ||
+      Boolean(snap.concurrentSharedWritersAtStart) ||
+      credentialMismatch);
+
+  if (!onlyControlPlane && !skipSharedDirReconcile) {
     const newDirsDesc = Object.keys(curDirs)
       .filter((d) => !FORBIDDEN_OBJECT_KEYS.has(d) && !Object.hasOwn(oldDirs, d))
       .sort((a, b) => b.length - a.length);
@@ -1639,6 +1887,15 @@ export function verifyAndRollbackPostTurn({
       if (forbidStaleWorkRollback && (dirRel === 'work' || dirRel.startsWith('work/'))) {
         continue;
       }
+      if (
+        preservedConflictFiles.some((f) => f === dirRel || f.startsWith(`${dirRel}/`)) ||
+        protectedStalePaths.some((f) => f === dirRel || f.startsWith(`${dirRel}/`))
+      ) {
+        continue;
+      }
+      const dirAttr = queryPathWriteAttribution(attrState, `${dirRel}/.keep`, normRoleLower, snapCreatedMs);
+      if (dirAttr === 'other') continue;
+
       const absDir = path.join(resolvedCwd, ...dirRel.split('/'));
       if (!fs.existsSync(absDir)) continue;
       const ownDir = checkSwarmOwnership({
@@ -1653,16 +1910,34 @@ export function verifyAndRollbackPostTurn({
         _skipDiskRawExistCheck: true,
       });
       if (!ownDir.allowed) {
+        let remainingChildren = [];
+        try {
+          remainingChildren = fs.readdirSync(absDir);
+        } catch {
+          remainingChildren = [];
+        }
+        if (remainingChildren.length > 0) {
+          // Never recursively delete a non-empty directory (preserves unattributed/excluded peer artifacts!)
+          preservedConflictFiles.push(dirRel);
+          preservedConflicts.push({
+            filePath: dirRel,
+            changeType: 'created_dir_non_empty',
+            attributionSource: 'non-empty-dir-preserved',
+            reason: ownDir.reason,
+          });
+          continue;
+        }
         checkedCount++;
         try {
           clearReadOnlyAttributes(absDir);
-          fs.rmSync(absDir, { recursive: true, force: true });
+          clearReadOnlyAttributes(path.dirname(absDir));
+          fs.rmdirSync(absDir);
           pruneEmptyParentDirs(absDir, resolvedCwd, effectiveKeepDirSet);
         } catch (err) {
           unrecoveredErrors.push(`${dirRel}: ${err instanceof Error ? err.message : String(err)}`);
         }
         if (fs.existsSync(absDir)) {
-          unrecoveredErrors.push(`${dirRel}: unauthorized directory still exists after rmSync`);
+          unrecoveredErrors.push(`${dirRel}: unauthorized empty directory still exists after rmdirSync`);
         }
         if (!rolledBackFiles.includes(dirRel)) rolledBackFiles.push(dirRel);
         violations.push({
@@ -1732,6 +2007,16 @@ export function verifyAndRollbackPostTurn({
       protectedFiles: protectedStalePaths,
     });
   }
+  if (preservedConflicts.length > 0) {
+    appendSecurityAuditEvent(canonicalRoot, slug, {
+      event: 'AMBIGUOUS_ATTRIBUTION_PRESERVED',
+      snapshotId: snap.snapshotId,
+      role: effectiveRole || 'coordinator',
+      cwd: resolvedCwd,
+      preservedConflictFiles,
+      preservedConflicts,
+    });
+  }
 
   if (rolledBackFiles.length > 0) {
     if (
@@ -1793,6 +2078,8 @@ export function verifyAndRollbackPostTurn({
     rolledBackCount: rolledBackFiles.length,
     rolledBackFiles,
     violations,
+    preservedConflictFiles,
+    preservedConflicts,
     ...(protectedStalePaths.length > 0 ? { protectedStalePaths } : {}),
   };
 }

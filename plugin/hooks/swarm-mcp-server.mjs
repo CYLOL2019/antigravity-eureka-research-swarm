@@ -66,9 +66,10 @@ import {
   commitAcceptedWorkspaceState,
   deletePreTurnSnapshot,
   guardsDir,
+  readAcceptedWorkspaceState,
   scanGuardedWorkspaceTree,
-  verifyAndRollbackAgainstAcceptedState,
   verifyAndRollbackPostTurn,
+  verifyKernelControlPlanePostTurn,
 } from './lib-worktree-guard.mjs';
 import { evaluateStopContract } from './stop-gate.mjs';
 
@@ -260,6 +261,14 @@ function readBoardMeta(boardDir) {
   };
 }
 
+function mintMemberInstanceId(workerName) {
+  return `inst-${String(workerName || 'worker')}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function mintMemberTurnId(workerName, seq = 0) {
+  return `turn-${String(workerName || 'worker')}-s${Number(seq || 0)}-${crypto.randomBytes(4).toString('hex')}`;
+}
+
 function readBoardRoster(boardDir) {
   const p = path.join(boardDir, 'roster.json');
   if (fs.existsSync(p)) {
@@ -270,21 +279,78 @@ function readBoardRoster(boardDir) {
         for (const [k, v] of Object.entries(parsed.members)) {
           if (!FORBIDDEN_OBJECT_KEYS.has(k) && isPlainObject(v)) cleanMembers[k] = v;
         }
-        return { schemaVersion: '2.0', members: cleanMembers };
+        const revokedInstanceIds = Array.isArray(parsed.revokedInstanceIds)
+          ? parsed.revokedInstanceIds.filter((x) => typeof x === 'string' && x.trim())
+          : [];
+        return {
+          schemaVersion: typeof parsed.schemaVersion === 'string' ? parsed.schemaVersion : '2.0',
+          members: cleanMembers,
+          revokedInstanceIds,
+        };
       }
     } catch {
       /* re-init below */
     }
   }
-  return { schemaVersion: '2.0', members: Object.create(null) };
+  return { schemaVersion: '2.4.2', members: Object.create(null), revokedInstanceIds: [] };
 }
 
 function writeBoardRoster(boardDir, roster) {
+  const revoked = Array.isArray(roster.revokedInstanceIds) ? [...new Set(roster.revokedInstanceIds)].slice(-200) : [];
   atomicWriteJson(path.join(boardDir, 'roster.json'), {
-    schemaVersion: '2.0',
+    schemaVersion: '2.4.2',
     members: roster.members,
+    ...(revoked.length > 0 ? { revokedInstanceIds: revoked } : {}),
     updatedAt: new Date().toISOString(),
   });
+}
+
+/**
+ * Seamlessly migrates legacy pre-v2.4.2 boards (`schemaVersion < "2.4.2"`):
+ *   1. Seeds `accepted-trees` from current `mainRoot` disk state so pre-upgrade research deliverables are protected.
+ *   2. Assigns `instanceId` to every member and revokes credentials on already-`killed` entries.
+ *   3. Purges any legacy sleep-captured / unbound Mode B `activeSnapshotId` so stale pre-upgrade snapshots
+ *      can NEVER execute a global rollback on resume.
+ */
+function migrateBoardStateUnlocked({ mainRoot, boardDir, meta, roster, slug }) {
+  if (!roster || roster.schemaVersion === '2.4.2') return false;
+  if (!readAcceptedWorkspaceState(mainRoot)) {
+    try {
+      commitAcceptedWorkspaceState(mainRoot, { slug });
+    } catch {
+      /* non-fatal baseline seed */
+    }
+  }
+  if (!Array.isArray(roster.revokedInstanceIds)) roster.revokedInstanceIds = [];
+  const headSeq = Number(meta?.headSeq || 0);
+  const nowIso = new Date().toISOString();
+
+  for (const [mName, m] of Object.entries(roster.members)) {
+    if (!isPlainObject(m)) continue;
+    if (!m.instanceId) {
+      m.instanceId = mintMemberInstanceId(mName);
+    }
+    if (m.state === 'killed') {
+      discardMemberActiveSnapshot(m);
+      m.credentialRevokedAt = m.credentialRevokedAt || m.updatedAt || nowIso;
+      if (!roster.revokedInstanceIds.includes(m.instanceId)) {
+        roster.revokedInstanceIds.push(m.instanceId);
+      }
+      continue;
+    }
+    if (
+      m.executionMode === 'subagent' &&
+      m.activeSnapshotId &&
+      (m.snapshotActiveTurn !== true || !m.activeTurnId || headSeq > Number(m.turnStartSeq || 0))
+    ) {
+      discardMemberActiveSnapshot(m);
+    }
+  }
+  roster.schemaVersion = '2.4.2';
+  if (fs.existsSync(path.join(boardDir, 'roster.json'))) {
+    writeBoardRoster(boardDir, roster);
+  }
+  return true;
 }
 
 function readAllMessages(boardDir) {
@@ -810,7 +876,28 @@ function discardMemberActiveSnapshot(member) {
   member.activeSnapshotId = null;
   member.activeSnapshotSeq = null;
   member.activeSnapshotEpoch = null;
+  member.activeTurnId = null;
   member.snapshotActiveTurn = false;
+  member.hadConcurrentSharedOverlap = false;
+}
+
+function markConcurrentSharedOverlapOnCwd(roster, targetCwd, excludeWorkerName = '') {
+  if (!isPlainObject(roster?.members)) return false;
+  const excl = String(excludeWorkerName || '').trim().toLowerCase();
+  let foundOverlap = false;
+  for (const [wName, m] of Object.entries(roster.members)) {
+    if (!isPlainObject(m) || m.state === 'killed') continue;
+    if (String(wName).toLowerCase() === excl) continue;
+    if (!m.cwd || !sameResolvedDir(m.cwd, targetCwd)) continue;
+    const isActive =
+      m.state === 'working' ||
+      (m.executionMode === 'subagent' && m.snapshotActiveTurn === true && Boolean(m.activeSnapshotId));
+    if (isActive) {
+      m.hadConcurrentSharedOverlap = true;
+      foundOverlap = true;
+    }
+  }
+  return foundOverlap;
 }
 
 /**
@@ -939,19 +1026,34 @@ function refreshSubagentWakeSnapshotUnlocked({
     });
   }
   discardMemberActiveSnapshot(member);
+  if (!member.instanceId) {
+    member.instanceId = mintMemberInstanceId(member.name);
+  }
   const headSeq = Number(meta.headSeq || 0);
-  const syncAccepted = !hasOtherActiveTurnOnCwd(roster, workerCwd, member.name);
+  const turnId = mintMemberTurnId(member.name, headSeq);
+  const concurrentAtStart = sameResolvedDir(workerCwd, mainRoot)
+    ? markConcurrentSharedOverlapOnCwd(roster, workerCwd, member.name)
+    : false;
+  const syncAccepted = !concurrentAtStart && !hasOtherActiveTurnOnCwd(roster, workerCwd, member.name);
   const snap = capturePreTurnSnapshot({
     cwd: workerCwd,
     role: member.name,
     sessionId: `${meta.swarmId}:${member.name}`,
+    swarmId: meta.swarmId,
+    instanceId: member.instanceId,
+    turnId,
+    taskSeq: headSeq,
+    executionSource: 'subagent-post',
+    concurrentSharedWritersAtStart: concurrentAtStart,
     boardHeadSeq: headSeq,
     syncAcceptedBaseline: syncAccepted,
   });
   member.activeSnapshotId = snap.snapshotId;
   member.activeSnapshotSeq = headSeq;
   member.activeSnapshotEpoch = snap.workspaceEpoch;
+  member.activeTurnId = turnId;
   member.snapshotActiveTurn = true;
+  member.hadConcurrentSharedOverlap = concurrentAtStart;
   member.turnStartSeq = headSeq;
   return snap;
 }
@@ -1128,9 +1230,22 @@ export function mergeWorktreeToMain({
   return withBoardLock(boardDir, () => {
     const meta = readBoardMeta(boardDir);
     const roster = readBoardRoster(boardDir);
+    migrateBoardStateUnlocked({ mainRoot, boardDir, meta, roster, slug });
     const member = roster.members[workerName];
     if (!member) {
       throw makeError('UNKNOWN_WORKER', `Worker "${workerName}" is not registered on the swarm board.`);
+    }
+    if (member.state === 'killed') {
+      throw makeError(
+        'WORKER_TERMINATED',
+        `Worker "${workerName}" has already been terminated; late or post-kill merge is forbidden.`
+      );
+    }
+    if (!isCoordinatorCaller && roster.members[effectiveCaller]?.state === 'killed') {
+      throw makeError(
+        'WORKER_TERMINATED',
+        `Caller "@${effectiveCaller}" has been terminated and its credentials are revoked.`
+      );
     }
     if (!isCoordinatorCaller && member.addedBy !== effectiveCaller) {
       throw makeError(
@@ -2129,6 +2244,11 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
         cwd: claimed.member.cwd,
         role: workerName,
         sessionId: `${claimed.swarmId}:${workerName}`,
+        swarmId: claimed.swarmId,
+        instanceId: claimed.member.instanceId || '',
+        turnId: `w${claimed.member.wakeCount}-a${attempt}`,
+        taskSeq: claimed.headAtClaim,
+        executionSource: 'cli-turn',
         boardHeadSeq: claimed.headAtClaim,
         syncAcceptedBaseline: syncAcceptedOnWake,
       });
@@ -2697,8 +2817,10 @@ function ensureClusterControllerUnlocked({ mainRoot, boardDir, slug, meta, roste
   const preBriefSeq = meta.headSeq || 0;
   const briefText = `@${CLUSTER_CONTROLLER_NAME} ${buildControllerBootstrapBrief(slug)}`;
   const msg = appendBoardMessageUnlocked(boardDir, meta, { agent: USER_LIAISON_NAME, text: briefText, kind: 'brief' });
+  const instanceId = mintMemberInstanceId(CLUSTER_CONTROLLER_NAME);
   const member = {
     name: CLUSTER_CONTROLLER_NAME,
+    instanceId,
     groupPrefix: null,
     runner: resolved.runner,
     model: resolved.model,
@@ -2719,7 +2841,10 @@ function ensureClusterControllerUnlocked({ mainRoot, boardDir, slug, meta, roste
     activeSnapshotId: null,
     activeSnapshotSeq: null,
     activeSnapshotEpoch: null,
+    activeTurnId: null,
     snapshotActiveTurn: false,
+    hadConcurrentSharedOverlap: false,
+    credentialRevokedAt: null,
     createdAt: msg.time,
     updatedAt: msg.time,
   };
@@ -2730,11 +2855,12 @@ function ensureClusterControllerUnlocked({ mainRoot, boardDir, slug, meta, roste
       ? [
           {
             worker: CLUSTER_CONTROLLER_NAME,
+            instanceId,
             cwd: mainRoot,
             seq: msg.seq,
             skillPath: skillFolder ? path.join(pluginRoot(), 'skills', skillFolder, 'SKILL.md') : null,
             brief: briefText,
-            instruction: `Dispatch your host's built-in subagent for @${CLUSTER_CONTROLLER_NAME} in cwd="${mainRoot}". When done, call post_message({ as: "${CLUSTER_CONTROLLER_NAME}", text: "@${USER_LIAISON_NAME} ..." }) on ${slug}-board.`,
+            instruction: `Dispatch your host's built-in subagent for @${CLUSTER_CONTROLLER_NAME} in cwd="${mainRoot}". When done, call post_message({ as: "${CLUSTER_CONTROLLER_NAME}", instanceId: "${instanceId}", text: "@${USER_LIAISON_NAME} ..." }) on ${slug}-board.`,
           },
         ]
       : null;
@@ -2771,6 +2897,7 @@ function postLiaisonMessageToController({ mainRoot, boardDir, slug, tag, message
   return withBoardLock(boardDir, () => {
     const meta = readBoardMeta(boardDir);
     const roster = readBoardRoster(boardDir);
+    migrateBoardStateUnlocked({ mainRoot, boardDir, meta, roster, slug });
     activateClusterLeaseUnlocked(meta, title);
     const ctrl = ensureClusterControllerUnlocked({ mainRoot, boardDir, slug, meta, roster, runner, model, executionMode });
     writeBoardRoster(boardDir, roster);
@@ -2788,6 +2915,9 @@ function postLiaisonMessageToController({ mainRoot, boardDir, slug, tag, message
         meta,
         slug,
       });
+      if (Array.isArray(ctrl.subagentDispatch) && ctrl.subagentDispatch[0]) {
+        ctrl.subagentDispatch[0].turnId = ctrl.member.activeTurnId;
+      }
       writeBoardRoster(boardDir, roster);
     }
     return {
@@ -3139,7 +3269,9 @@ export function handleSwarmAction({
     }
 
     return withBoardLock(boardDir, () => {
+      const meta = readBoardMeta(boardDir);
       const roster = readBoardRoster(boardDir);
+      migrateBoardStateUnlocked({ mainRoot, boardDir, meta, roster, slug });
       const m = roster.members[targetName];
       if (!m) throw makeError('UNKNOWN_WORKER', `Worker "${targetName}" not found in roster.`);
       const activeHandle = activeChildProcesses.get(targetName);
@@ -3151,17 +3283,27 @@ export function handleSwarmAction({
       if (m.worktreePath) {
         removeIsolatedWorktree(mainRoot, m);
       }
+      const nowIso = new Date().toISOString();
+      if (m.instanceId) {
+        if (!Array.isArray(roster.revokedInstanceIds)) roster.revokedInstanceIds = [];
+        if (!roster.revokedInstanceIds.includes(m.instanceId)) {
+          roster.revokedInstanceIds.push(m.instanceId);
+        }
+      }
       discardMemberActiveSnapshot(m);
       m.state = 'killed';
       m.pid = null;
+      m.cliSessionId = null;
       m.worktreePath = null;
-      m.updatedAt = new Date().toISOString();
+      m.credentialRevokedAt = nowIso;
+      m.updatedAt = nowIso;
       writeBoardRoster(boardDir, roster);
       return {
         ok: true,
         action: 'kill',
         name: targetName,
         state: 'killed',
+        revokedInstanceId: m.instanceId || null,
         ...(harvestResult ? { harvest: harvestResult } : {}),
       };
     });
@@ -3169,9 +3311,21 @@ export function handleSwarmAction({
 
   if (act === 'add') {
     const baseName = validateWorkerBaseName(name);
-    const wsKind = String(workspace || 'inherit').trim().toLowerCase();
-    if (!['inherit', 'share', 'branch'].includes(wsKind)) {
-      throw makeError('INVALID_WORKSPACE_MODE', `Invalid workspace "${workspace}" (expected inherit, share, or branch).`);
+    const rawWsKind = String(workspace || 'inherit').trim().toLowerCase();
+    if (!['inherit', 'share', 'branch', 'auto'].includes(rawWsKind)) {
+      throw makeError(
+        'INVALID_WORKSPACE_MODE',
+        `Invalid workspace "${workspace}" (expected inherit, share, branch, or auto).`
+      );
+    }
+    const controlPlaneInheritBases = new Set(['res-controller', 'res-lead', 'res-evolver', 'res-curator', 'role-foundry']);
+    let wsKind = rawWsKind;
+    if (rawWsKind === 'auto') {
+      if (controlPlaneInheritBases.has(baseShardRole(baseName))) {
+        wsKind = 'inherit';
+      } else {
+        wsKind = execGit(mainRoot, ['--version'], true) ? 'share' : 'inherit';
+      }
     }
     const briefText = String(brief || '').trim();
     if (!briefText) {
@@ -3250,6 +3404,13 @@ export function handleSwarmAction({
     const addResult = withBoardLock(boardDir, () => {
       const meta = readBoardMeta(boardDir);
       const roster = readBoardRoster(boardDir);
+      migrateBoardStateUnlocked({ mainRoot, boardDir, meta, roster, slug });
+      if (!isCoordinatorCaller && roster.members[effectiveCaller]?.state === 'killed') {
+        throw makeError(
+          'WORKER_TERMINATED',
+          `Caller "@${effectiveCaller}" has been terminated and cannot spawn new workers.`
+        );
+      }
       const availableRunners = detectAvailableRunners();
       if (isCoordinatorCaller || (!callerCtx.hasWorkerBoundarySignal && effectiveCaller === USER_LIAISON_NAME)) {
         clearReactorPauseUnlocked(meta);
@@ -3310,8 +3471,10 @@ export function handleSwarmAction({
         });
         latestSeq = msg.seq;
 
+        const instanceId = mintMemberInstanceId(item.workerName);
         const memberRecord = {
           name: item.workerName,
+          instanceId,
           groupPrefix: item.groupPrefix,
           runner: resolved.runner,
           model: resolved.model,
@@ -3332,7 +3495,10 @@ export function handleSwarmAction({
           activeSnapshotId: null,
           activeSnapshotSeq: null,
           activeSnapshotEpoch: null,
+          activeTurnId: null,
           snapshotActiveTurn: false,
+          hadConcurrentSharedOverlap: false,
+          credentialRevokedAt: null,
           createdAt: msg.time,
           updatedAt: msg.time,
         };
@@ -3349,6 +3515,8 @@ export function handleSwarmAction({
         }
         added.push({
           name: item.workerName,
+          instanceId: memberRecord.instanceId,
+          turnId: memberRecord.activeTurnId,
           runner: resolved.runner,
           model: resolved.model || resolved.runner,
           executionMode: resolved.executionMode,
@@ -3361,11 +3529,13 @@ export function handleSwarmAction({
           const skillFolder = roleToSkillFolderName(item.workerName, slug);
           subagentDispatch.push({
             worker: item.workerName,
+            instanceId: memberRecord.instanceId,
+            turnId: memberRecord.activeTurnId,
             cwd: workerCwd,
             seq: msg.seq,
             skillPath: skillFolder ? path.join(pluginRoot(), 'skills', skillFolder, 'SKILL.md') : null,
             brief: taggedBrief,
-            instruction: `Dispatch your host's built-in subagent for @${item.workerName} in cwd="${workerCwd}". When done, call post_message({ as: "${item.workerName}", text: "@..." }) on ${slug}-board.`,
+            instruction: `Dispatch your host's built-in subagent for @${item.workerName} in cwd="${workerCwd}". When done, call post_message({ as: "${item.workerName}", instanceId: "${memberRecord.instanceId}", text: "@..." }) on ${slug}-board.`,
           });
         }
       }
@@ -3412,6 +3582,8 @@ export function handlePostMessage({
   cwd = process.cwd(),
   text,
   as = '',
+  instanceId = '',
+  turnId = '',
   spawnReactorInProcess = false,
 } = {}) {
   const slug = pluginSlug();
@@ -3421,6 +3593,8 @@ export function handlePostMessage({
   if (!msgText) {
     throw makeError('EMPTY_BOARD_MESSAGE', 'post_message requires non-empty "text".');
   }
+  const reqInstanceId = String(instanceId || '').trim();
+  const reqTurnId = String(turnId || '').trim();
 
   const requestedAs = String(as || '')
     .trim()
@@ -3447,29 +3621,88 @@ export function handlePostMessage({
   const postRes = withBoardLock(boardDir, () => {
     const meta = readBoardMeta(boardDir);
     const roster = readBoardRoster(boardDir);
-    const member = sender !== 'coordinator' ? roster.members[sender] : null;
+    migrateBoardStateUnlocked({ mainRoot, boardDir, meta, roster, slug });
+    const member = !isOuterIdentityName(sender) ? roster.members[sender] : null;
+    const revokedIds = Array.isArray(roster.revokedInstanceIds) ? roster.revokedInstanceIds : [];
+
+    // P1 Terminated & Stale Credential Gate: immediately reject late posts from killed/stopped/revoked members
+    // BEFORE running any snapshot rollback or modifying the board!
+    if (reqInstanceId && revokedIds.includes(reqInstanceId)) {
+      return {
+        ok: false,
+        code: 'WORKER_TERMINATED',
+        sender,
+        error: `WORKER_TERMINATED: Worker instance "${reqInstanceId}" ("@${sender}") was terminated and its credentials are revoked.`,
+      };
+    }
+    if (member && (member.state === 'killed' || member.state === 'stopped' || Boolean(member.credentialRevokedAt))) {
+      return {
+        ok: false,
+        code: 'WORKER_TERMINATED',
+        sender,
+        error: `WORKER_TERMINATED: Worker "@${sender}" is ${member.state} and cannot post late messages or trigger workspace rollbacks.`,
+      };
+    }
+    if (reqInstanceId && member && member.instanceId && reqInstanceId !== member.instanceId) {
+      return {
+        ok: false,
+        code: 'STALE_WORKER_CREDENTIAL',
+        sender,
+        error: `STALE_WORKER_CREDENTIAL: Worker "@${sender}" instanceId "${reqInstanceId}" does not match active instance "${member.instanceId}".`,
+      };
+    }
+    if (reqTurnId && member && member.activeTurnId && reqTurnId !== member.activeTurnId) {
+      return {
+        ok: false,
+        code: 'STALE_WORKER_CREDENTIAL',
+        sender,
+        error: `STALE_WORKER_CREDENTIAL: Worker "@${sender}" turnId "${reqTurnId}" does not match active turn "${member.activeTurnId}".`,
+      };
+    }
+
+    let preservedConflictFiles = [];
+    let preservedConflicts = [];
 
     // Mode B Transactional Gate: enforce TCB snapshot rollback + Stop contract BEFORE accepting worker board post!
     if (member && member.executionMode === 'subagent') {
       const workerCwd = member.cwd || mainRoot;
+      const isSharedMain = sameResolvedDir(workerCwd, mainRoot);
+      const activeRosterCount = Object.values(roster.members).filter((x) => isPlainObject(x) && x.state !== 'killed').length;
       let guardRes;
       if (member.activeSnapshotId) {
         const isLegacyStaleSleepSnap =
           member.snapshotActiveTurn !== true && Number(meta.headSeq || 0) > Number(member.turnStartSeq || 0);
+        const ambiguousSharedTurn = !isSharedMain
+          ? false
+          : Boolean(
+              isLegacyStaleSleepSnap ||
+                member.hadConcurrentSharedOverlap ||
+                hasOtherActiveTurnOnCwd(roster, workerCwd, sender) ||
+                sender === CLUSTER_CONTROLLER_NAME ||
+                (meta.clusterLeaseActive === true && activeRosterCount > 1)
+            );
         guardRes = verifyAndRollbackPostTurn({
           snapshotId: member.activeSnapshotId,
           cwd: workerCwd,
           role: sender,
           cleanupSnapshot: true,
           forbidStaleWorkRollback: isLegacyStaleSleepSnap,
+          executionSource: 'subagent-post',
+          ambiguousSharedTurn,
+          expectedInstanceId: member.instanceId || '',
+          expectedTurnId: member.activeTurnId || '',
         });
         discardMemberActiveSnapshot(member);
       } else {
-        guardRes = verifyAndRollbackAgainstAcceptedState({
+        // No active turn-bound snapshot (e.g. spontaneous progress post or post-migration resume):
+        // enforce ONLY cryptographic control-plane seals & symlink safety — NEVER roll back regular workspace files!
+        guardRes = verifyKernelControlPlanePostTurn({
           cwd: workerCwd,
           role: sender,
         });
       }
+      preservedConflictFiles = Array.isArray(guardRes.preservedConflictFiles) ? guardRes.preservedConflictFiles : [];
+      preservedConflicts = Array.isArray(guardRes.preservedConflicts) ? guardRes.preservedConflicts : [];
 
       if (guardRes.rolledBackFiles.length > 0) {
         // Turn rejected mid-turn: capture a fresh retry snapshot so the worker's immediate retry remains guarded.
@@ -3576,6 +3809,13 @@ export function handlePostMessage({
       agent: msg.agent,
       mentions: msg.mentions,
       head: meta.headSeq,
+      ...(preservedConflictFiles.length > 0
+        ? {
+            conflictDetected: true,
+            preservedConflictFiles,
+            preservedConflicts,
+          }
+        : {}),
       _hasCliTarget: hasCliTarget,
     };
   });
@@ -4018,8 +4258,8 @@ const MCP_TOOLS_MANIFEST = [
         },
         workspace: {
           type: 'string',
-          enum: ['inherit', 'share', 'branch'],
-          description: 'Workspace isolation mode; share/branch creates an isolated git worktree.',
+          enum: ['inherit', 'share', 'branch', 'auto'],
+          description: 'Workspace isolation mode; share/branch creates an isolated git worktree, auto isolates concurrent specialists.',
         },
         tasks: {
           type: 'array',
@@ -4051,6 +4291,8 @@ const MCP_TOOLS_MANIFEST = [
       properties: {
         text: { type: 'string', description: 'The message text to post.' },
         as: { type: 'string', description: 'Optional sender role identity in Mode B subagent mode.' },
+        instanceId: { type: 'string', description: 'Optional worker instance credential from subagentDispatch.' },
+        turnId: { type: 'string', description: 'Optional worker turn credential from subagentDispatch.' },
       },
       required: ['text'],
     },
@@ -4526,6 +4768,8 @@ if (isMain) {
             cwd,
             text: flags.text ?? flags.message ?? positionals.slice(1).join(' '),
             as: flags.as || '',
+            instanceId: flags['instance-id'] || flags.instanceId || '',
+            turnId: flags['turn-id'] || flags.turnId || '',
           });
         } else if (sub === 'read') {
           out = handleReadBoard({

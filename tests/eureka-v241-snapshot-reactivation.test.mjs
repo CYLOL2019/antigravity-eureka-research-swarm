@@ -9,7 +9,12 @@ import {
   readAcceptedWorkspaceState,
   verifyAndRollbackPostTurn,
 } from '../plugin/hooks/lib-worktree-guard.mjs';
+import { evaluatePrePromptSticky } from '../plugin/hooks/lib-sticky-session.mjs';
+import { checkSwarmOwnership } from '../plugin/hooks/lib-swarm-scope.mjs';
+import { recordWorkspaceWriteAttribution } from '../plugin/hooks/lib-write-attribution.mjs';
+import { evaluatePreBashGuard } from '../plugin/hooks/pre-tool-bash.mjs';
 import { initProjectWorkspace, kickoffApprove } from '../plugin/hooks/research-ledger-cli.mjs';
+import { evaluateStopContract } from '../plugin/hooks/stop-gate.mjs';
 import {
   drainReactorPendingTurns,
   handlePostMessage,
@@ -164,11 +169,19 @@ test('T205: Re-activating sleeping Mode B members refreshes pre-turn snapshots a
     const projNow = JSON.parse(fs.readFileSync(path.join(ws, `.${SLUG}`, 'project.json'), 'utf8'));
     assert.equal(projNow.kickoffApproved, true, 'project.json kickoffApproved must stay true');
 
-    // 4. Verify Zero-Trust security STILL catches genuine unauthorized edits by re-woken `@res-librarian`!
+    // 4. Verify Zero-Trust security STILL catches Ring-1 attributed unauthorized edits by re-woken `@res-librarian`,
+    //    restoring ONLY the tampered file to its latest committed content without deleting peer outputs!
     handlePostMessage({
       cwd: ws,
       as: 'res-controller',
       text: '@res-librarian [ask] Update refs.bib formatting.',
+    });
+    recordWorkspaceWriteAttribution(ws, {
+      actorRole: 'res-librarian',
+      isSubagent: true,
+      filePaths: ['work/deliverables/paper-kit/MANIFEST.md'],
+      kind: 'write',
+      allowed: false,
     });
     fs.writeFileSync(manifestPath, '# TAMPERED BY LIBRARIAN!\n', 'utf8');
     assert.throws(
@@ -183,7 +196,7 @@ test('T205: Re-activating sleeping Mode B members refreshes pre-turn snapshots a
     assert.equal(
       fs.readFileSync(manifestPath, 'utf8'),
       '# Seismic Paper-Kit Manifest\nAll reproducible scripts verified.\n',
-      'Only the tampered file is restored to its latest committed content, not deleted!'
+      'Only the confirmed tampered file is restored to its latest committed content, not deleted!'
     );
     assert.equal(fs.existsSync(expMetricsPath), true);
   } finally {
@@ -497,6 +510,419 @@ test('T208: Pre-upgrade v2.0 sleep-captured roster snapshot migration & re-activ
     assert.equal(merge2.ok, true);
     assert.deepEqual(merge2.rejectedFiles, [], 'Forward-synced mainRoot review file must not be misattributed on merge');
     assert.ok(merge2.mergedFiles.includes('work/experiments/T1/r02/raw/b1/metrics.json'));
+  } finally {
+    if (prevState === undefined) delete process.env.SWARM_STATE_ROOT;
+    else process.env.SWARM_STATE_ROOT = prevState;
+    if (prevMock === undefined) delete process.env.EUREKA_MOCK_RUNNERS_JSON;
+    else process.env.EUREKA_MOCK_RUNNERS_JSON = prevMock;
+    if (prevPluginRoot === undefined) delete process.env.PLUGIN_ROOT;
+    else process.env.PLUGIN_ROOT = prevPluginRoot;
+    rmrf(ws);
+    rmrf(stateDir);
+  }
+});
+
+test('T209: [P0 Scenario 2] Brand-new Mode B member working concurrently with other writers preserves unattributed files/dirs and reports conflicts non-destructively', () => {
+  const ws = makeTmpDir('ers-v242-t209-ws-');
+  const stateDir = makeTmpDir('ers-v242-t209-state-');
+  const prevState = process.env.SWARM_STATE_ROOT;
+  const prevMock = process.env.EUREKA_MOCK_RUNNERS_JSON;
+  const prevPluginRoot = process.env.PLUGIN_ROOT;
+  process.env.SWARM_STATE_ROOT = stateDir;
+  process.env.PLUGIN_ROOT = PLUGIN_DIR;
+  process.env.EUREKA_MOCK_RUNNERS_JSON = '{}';
+  try {
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', autoApproveKickoff: true });
+    fs.writeFileSync(
+      path.join(ws, `.${SLUG}`, 'ownership.json'),
+      JSON.stringify(
+        {
+          'res-librarian': { allow: ['work/literature/**'], deny: ['work/experiments/**', 'work/deliverables/**'] },
+          'res-specialist-1': { allow: ['work/experiments/**'], deny: ['work/reviews/**'] },
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    const preExistingDoc = path.join(ws, 'work', 'deliverables', 'summary.md');
+    fs.mkdirSync(path.dirname(preExistingDoc), { recursive: true });
+    fs.writeFileSync(preExistingDoc, '# Draft v1\n', 'utf8');
+
+    // Case A: Single brand-new Mode B member (`res-librarian`) running while user / external training script
+    // concurrently creates files in `docs/`, `work/experiments/...`, AND edits `work/deliverables/summary.md`!
+    handleSwarmAction({
+      cwd: ws,
+      action: 'add',
+      name: 'res-librarian',
+      workspace: 'inherit',
+      brief: 'Survey seismic picking literature',
+    });
+
+    const userDoc = path.join(ws, 'docs', 'swarm-mode-b-rollback.md');
+    fs.mkdirSync(path.dirname(userDoc), { recursive: true });
+    fs.writeFileSync(userDoc, '# User Analysis Doc\n', 'utf8');
+
+    const gpuWaveforms = path.join(ws, 'work', 'experiments', 'T1', 'r01', 'waveforms_ci.csv');
+    const excludedCkpt = path.join(ws, 'work', 'experiments', 'T1', 'r01', 'artifacts', 'model.pt');
+    fs.mkdirSync(path.dirname(excludedCkpt), { recursive: true });
+    fs.writeFileSync(gpuWaveforms, 'event_id,snr\nev1,14.2\n', 'utf8');
+    fs.writeFileSync(excludedCkpt, 'FAKE_PT_WEIGHTS', 'utf8');
+
+    // Concurrent external/peer writer also updates pre-existing `summary.md` via foreground write attribution
+    recordWorkspaceWriteAttribution(ws, {
+      actorRole: null,
+      isForeground: true,
+      filePaths: ['work/deliverables/summary.md'],
+      kind: 'write',
+      allowed: true,
+    });
+    fs.writeFileSync(preExistingDoc, '# Draft v2 (Updated by User/Peer)\n', 'utf8');
+
+    // `res-librarian` writes its own survey and posts
+    const litFile = path.join(ws, 'work', 'literature', 'survey.md');
+    fs.mkdirSync(path.dirname(litFile), { recursive: true });
+    fs.writeFileSync(litFile, '# Seismic Survey\n', 'utf8');
+
+    const postA = handlePostMessage({
+      cwd: ws,
+      as: 'res-librarian',
+      text: '@coordinator [done] LIT_STATUS: READY',
+    });
+    assert.equal(postA.ok, true);
+    assert.equal(postA.conflictDetected, true, 'Unattributed concurrent changes must be reported as preserved conflicts');
+    assert.equal(fs.existsSync(userDoc), true, 'User doc outside work/ must NEVER be deleted');
+    assert.equal(fs.existsSync(gpuWaveforms), true, 'Concurrent experiment file must NEVER be deleted');
+    assert.equal(fs.existsSync(excludedCkpt), true, 'Non-empty artifacts directory must NEVER be recursively deleted');
+    assert.equal(fs.readFileSync(preExistingDoc, 'utf8'), '# Draft v2 (Updated by User/Peer)\n');
+
+    // Case B: Two concurrent Mode B `inherit` members active simultaneously — unattributed modification of `summary.md`
+    // without hook stamps is ALSO preserved because concurrent shared overlap is active!
+    handlePostMessage({ cwd: ws, as: 'coordinator', text: '@res-librarian Follow-up citation check' });
+    handleSwarmAction({
+      cwd: ws,
+      action: 'add',
+      name: 'res-specialist-1',
+      workspace: 'inherit',
+      brief: 'Run concurrent R1 seismic experiment',
+    });
+    fs.writeFileSync(preExistingDoc, '# Draft v3 (Concurrent Peer Edit)\n', 'utf8');
+    const specFile = path.join(ws, 'work', 'experiments', 'T1', 'r01', 'raw', 'b1', 'metrics.json');
+    fs.mkdirSync(path.dirname(specFile), { recursive: true });
+    fs.writeFileSync(specFile, '{"f1":0.94}\n', 'utf8');
+
+    const postLibConcurrent = handlePostMessage({
+      cwd: ws,
+      as: 'res-librarian',
+      text: '@coordinator [done] LIT_STATUS: READY (checked)',
+    });
+    assert.equal(postLibConcurrent.ok, true);
+    assert.equal(fs.existsSync(specFile), true, 'Peer in-progress raw metric file must NEVER be rolled back');
+    assert.equal(fs.readFileSync(preExistingDoc, 'utf8'), '# Draft v3 (Concurrent Peer Edit)\n');
+  } finally {
+    if (prevState === undefined) delete process.env.SWARM_STATE_ROOT;
+    else process.env.SWARM_STATE_ROOT = prevState;
+    if (prevMock === undefined) delete process.env.EUREKA_MOCK_RUNNERS_JSON;
+    else process.env.EUREKA_MOCK_RUNNERS_JSON = prevMock;
+    if (prevPluginRoot === undefined) delete process.env.PLUGIN_ROOT;
+    else process.env.PLUGIN_ROOT = prevPluginRoot;
+    rmrf(ws);
+    rmrf(stateDir);
+  }
+});
+
+test('T210: [P0 Scenario 3] @res-controller resumed via swarm talk NEVER rolls back 1,800 research files written before or during controller turn', async () => {
+  const ws = makeTmpDir('ers-v242-t210-ws-');
+  const stateDir = makeTmpDir('ers-v242-t210-state-');
+  const prevState = process.env.SWARM_STATE_ROOT;
+  const prevMock = process.env.EUREKA_MOCK_RUNNERS_JSON;
+  const prevPluginRoot = process.env.PLUGIN_ROOT;
+  process.env.SWARM_STATE_ROOT = stateDir;
+  process.env.PLUGIN_ROOT = PLUGIN_DIR;
+  process.env.EUREKA_MOCK_RUNNERS_JSON = '{}';
+  try {
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield' });
+    handleSwarmAction({
+      cwd: ws,
+      action: 'dispatch',
+      title: '1800-File Seismic Incident Regression',
+      message: 'Kick off Phase 0 seismic portfolio.',
+    });
+    writeCleanPortfolio(ws);
+    handlePostMessage({
+      cwd: ws,
+      as: 'res-controller',
+      text: '@user-liaison KICKOFF_READY — CONTROLLER_STATUS: AWAITING_USER',
+    });
+    kickoffApprove({ cwd: ws, note: 'Approved' });
+
+    // Generate 900 files BEFORE `talk` wakeup
+    for (let i = 0; i < 900; i++) {
+      const p = path.join(ws, 'work', 'experiments', 'T1', `batch_pre_${Math.floor(i / 100)}`, `station_${i}.csv`);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, `idx,${i}\n`, 'utf8');
+    }
+
+    // Resume `@res-controller` via `swarm({ action: "talk", wait: false })`
+    const talkRes = await handleSwarmAction({
+      cwd: ws,
+      action: 'talk',
+      wait: false,
+      message: 'Proceed with Phase 2 and summarize seismic station results.',
+    });
+    assert.equal(talkRes.ok, true);
+
+    // Generate ANOTHER 900 files DURING `@res-controller`'s active turn (simulating concurrent specialists / scripts -> 1,800 files total!)
+    for (let i = 900; i < 1800; i++) {
+      const p = path.join(ws, 'work', 'deliverables', `batch_mid_${Math.floor(i / 100)}`, `figure_${i}.svg`);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, `<svg id="${i}"/>\n`, 'utf8');
+    }
+
+    const ctrlDone = handlePostMessage({
+      cwd: ws,
+      as: 'res-controller',
+      text: '@user-liaison [done] All 1,800 seismic outputs verified. CONTROLLER_STATUS: COMPLETED',
+    });
+    assert.equal(ctrlDone.ok, true);
+
+    // Verify ALL 1,800 files remain 100% intact!
+    assert.equal(fs.existsSync(path.join(ws, 'work', 'experiments', 'T1', 'batch_pre_0', 'station_0.csv')), true);
+    assert.equal(fs.existsSync(path.join(ws, 'work', 'experiments', 'T1', 'batch_pre_8', 'station_899.csv')), true);
+    assert.equal(fs.existsSync(path.join(ws, 'work', 'deliverables', 'batch_mid_9', 'figure_900.svg')), true);
+    assert.equal(fs.existsSync(path.join(ws, 'work', 'deliverables', 'batch_mid_17', 'figure_1799.svg')), true);
+  } finally {
+    if (prevState === undefined) delete process.env.SWARM_STATE_ROOT;
+    else process.env.SWARM_STATE_ROOT = prevState;
+    if (prevMock === undefined) delete process.env.EUREKA_MOCK_RUNNERS_JSON;
+    else process.env.EUREKA_MOCK_RUNNERS_JSON = prevMock;
+    if (prevPluginRoot === undefined) delete process.env.PLUGIN_ROOT;
+    else process.env.PLUGIN_ROOT = prevPluginRoot;
+    rmrf(ws);
+    rmrf(stateDir);
+  }
+});
+
+test('T211: [P0/P1 Scenario 4] Terminated member late post_message & re-spawned stale instanceId are rejected immediately with ZERO file rollback', () => {
+  const ws = makeTmpDir('ers-v242-t211-ws-');
+  const stateDir = makeTmpDir('ers-v242-t211-state-');
+  const prevState = process.env.SWARM_STATE_ROOT;
+  const prevMock = process.env.EUREKA_MOCK_RUNNERS_JSON;
+  const prevPluginRoot = process.env.PLUGIN_ROOT;
+  process.env.SWARM_STATE_ROOT = stateDir;
+  process.env.PLUGIN_ROOT = PLUGIN_DIR;
+  process.env.EUREKA_MOCK_RUNNERS_JSON = '{}';
+  try {
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', autoApproveKickoff: true });
+
+    const add1 = handleSwarmAction({
+      cwd: ws,
+      action: 'add',
+      name: 'res-reviewer',
+      workspace: 'inherit',
+      brief: 'Initial review turn before timeout/kill',
+    });
+    const oldInstanceId = add1.added[0].instanceId;
+    assert.ok(oldInstanceId);
+
+    // Subsequent legitimate research deliverables written after `res-reviewer` started
+    const paperDraft = path.join(ws, 'work', 'deliverables', 'paper.tex');
+    fs.mkdirSync(path.dirname(paperDraft), { recursive: true });
+    fs.writeFileSync(paperDraft, '\\section{Seismic Method}\n', 'utf8');
+
+    // Terminate `res-reviewer`
+    const killRes = handleSwarmAction({ cwd: ws, action: 'kill', name: 'res-reviewer' });
+    assert.equal(killRes.ok, true);
+    assert.equal(killRes.revokedInstanceId, oldInstanceId);
+
+    // 1. Late message from terminated `res-reviewer` MUST throw `WORKER_TERMINATED` and NEVER delete `paper.tex`!
+    assert.throws(
+      () =>
+        handlePostMessage({
+          cwd: ws,
+          as: 'res-reviewer',
+          text: '@coordinator [done] VERDICT: PASS',
+        }),
+      /WORKER_TERMINATED/
+    );
+    assert.equal(fs.existsSync(paperDraft), true, 'Terminated member late post must NEVER delete workspace files');
+
+    // 2. Re-add a fresh `res-reviewer` instance; late message carrying the OLD revoked `instanceId` is STILL rejected!
+    const add2 = handleSwarmAction({
+      cwd: ws,
+      action: 'add',
+      name: 'res-reviewer',
+      workspace: 'inherit',
+      brief: 'Fresh reviewer instance',
+    });
+    const newInstanceId = add2.added[0].instanceId;
+    assert.notEqual(newInstanceId, oldInstanceId);
+
+    assert.throws(
+      () =>
+        handlePostMessage({
+          cwd: ws,
+          as: 'res-reviewer',
+          instanceId: oldInstanceId,
+          text: '@coordinator [done] VERDICT: PASS',
+        }),
+      /WORKER_TERMINATED|STALE_WORKER_CREDENTIAL/
+    );
+    assert.equal(fs.existsSync(paperDraft), true);
+  } finally {
+    if (prevState === undefined) delete process.env.SWARM_STATE_ROOT;
+    else process.env.SWARM_STATE_ROOT = prevState;
+    if (prevMock === undefined) delete process.env.EUREKA_MOCK_RUNNERS_JSON;
+    else process.env.EUREKA_MOCK_RUNNERS_JSON = prevMock;
+    if (prevPluginRoot === undefined) delete process.env.PLUGIN_ROOT;
+    else process.env.PLUGIN_ROOT = prevPluginRoot;
+    rmrf(ws);
+    rmrf(stateDir);
+  }
+});
+
+test('T212: [P1 Codex Subagent Identity] Codex built-in subagent rollout-*.jsonl (>64KB developer preamble + source.subagent) is never misidentified as foreground liaison', () => {
+  const ws = makeTmpDir('ers-v242-t212-ws-');
+  const stateDir = makeTmpDir('ers-v242-t212-state-');
+  const prevState = process.env.SWARM_STATE_ROOT;
+  const prevMock = process.env.EUREKA_MOCK_RUNNERS_JSON;
+  const prevPluginRoot = process.env.PLUGIN_ROOT;
+  process.env.SWARM_STATE_ROOT = stateDir;
+  process.env.PLUGIN_ROOT = PLUGIN_DIR;
+  process.env.EUREKA_MOCK_RUNNERS_JSON = '{}';
+  try {
+    initProjectWorkspace({ cwd: ws, mode: 'greenfield', autoApproveKickoff: true });
+    // Activate cluster lease on `ws` (which blocks foreground liaison from writing/bashing `work/**`!)
+    handleSwarmAction({
+      cwd: ws,
+      action: 'dispatch',
+      title: 'Codex Subagent Identity Test',
+      message: 'Coordinate seismic survey.',
+    });
+
+    // Build a realistic Codex `rollout-*.jsonl` subagent transcript with >70KB developer preamble (including AGENTS.md referencing `skills/eureka-research-swarm/SKILL.md`!)
+    const rolloutPath = path.join(stateDir, 'rollout-codex-subagent.jsonl');
+    const bigDeveloperPreamble =
+      `# AGENTS.md instructions\nActivate ${SLUG} (C:/plugins/skills/${SLUG}/SKILL.md).\n` + 'x'.repeat(72_000);
+    const rolloutLines = [
+      JSON.stringify({
+        type: 'session_meta',
+        payload: {
+          session_id: '01a2-subagent-sess',
+          parent_thread_id: '01a2-parent-foreground-thread',
+          cwd: ws,
+          source: {
+            subagent: {
+              thread_spawn: {
+                parent_thread_id: '01a2-parent-foreground-thread',
+                depth: 1,
+                agent_nickname: 'Cicero',
+                agent_role: 'default',
+              },
+            },
+          },
+          agent_role: 'default',
+          agent_nickname: 'Cicero',
+        },
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: {
+          type: 'message',
+          role: 'developer',
+          content: [{ type: 'input_text', text: bigDeveloperPreamble }],
+        },
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: `<environment_context>\n  <cwd>${ws}</cwd>\n</environment_context>` }],
+        },
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: {
+          type: 'message',
+          role: 'user',
+          content: [
+            {
+              type: 'input_text',
+              text: `@res-librarian [swarm:${SLUG}] Survey earthquake phase picking SOTA and post_message({ as: "res-librarian", text: "@res-controller [done] LIT_STATUS: READY" }).`,
+            },
+          ],
+        },
+      }),
+    ];
+    fs.writeFileSync(rolloutPath, rolloutLines.join('\n') + '\n', 'utf8');
+
+    // 1. `checkSwarmOwnership` recognizes Codex subagent as `res-librarian` (NOT foreground liaison!) -> allowed to write `work/literature/survey.md` even under active cluster lease!
+    const writeLit = checkSwarmOwnership({
+      conversationId: '01a2-subagent-sess',
+      transcriptPath: rolloutPath,
+      filePath: 'work/literature/survey.md',
+      cwd: ws,
+      toolName: 'write_file',
+    });
+    assert.equal(writeLit.allowed, true, `Codex subagent must not be blocked by foreground lease: ${writeLit.reason || ''}`);
+    assert.equal(writeLit.resolvedRole, 'res-librarian');
+
+    //    ...while still enforcing Zero-Trust (`res-librarian` cannot write `work/reviews/fake.md`!)
+    const writeRev = checkSwarmOwnership({
+      conversationId: '01a2-subagent-sess',
+      transcriptPath: rolloutPath,
+      filePath: 'work/reviews/fake.md',
+      cwd: ws,
+      toolName: 'write_file',
+    });
+    assert.equal(writeRev.allowed, false);
+
+    // 2. `evaluatePreBashGuard` recognizes Codex subagent and does NOT block its shell commands with `SWARM_CLUSTER_ACTIVE_BASH_DELEGATE_REQUIRED`!
+    const bashCheck = evaluatePreBashGuard(
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        session_id: '01a2-subagent-sess',
+        transcript_path: rolloutPath,
+        cwd: ws,
+        tool_input: { command: 'python work/literature/parse_bib.py' },
+      },
+      { host: 'codex' }
+    );
+    assert.equal(bashCheck.allowed, true);
+    assert.equal(bashCheck.worker, true);
+    assert.equal(bashCheck.role, 'res-librarian');
+
+    // 3. `evaluatePrePromptSticky` skips Codex subagent (`worker: true`) and never injects foreground `@user-liaison` prompts!
+    const stickyCheck = evaluatePrePromptSticky(
+      {
+        hook_event_name: 'UserPromptSubmit',
+        session_id: '01a2-subagent-sess',
+        transcript_path: rolloutPath,
+        cwd: ws,
+        prompt: 'Continue surveying seismic literature',
+      },
+      { host: 'codex' }
+    );
+    assert.equal(stickyCheck.inject, false);
+    assert.equal(stickyCheck.worker, true);
+
+    // 4. `evaluateStopContract` enforces `res-librarian` delivery contract on Codex subagent `Stop` (missing `work/literature/*` -> `continue`),
+    //    and NEVER certifies foreground coordinator turn yield!
+    const stopCheck = evaluateStopContract(
+      {
+        hook_event_name: 'Stop',
+        session_id: '01a2-subagent-sess',
+        turn_id: 'turn-sub-1',
+        transcript_path: rolloutPath,
+        cwd: ws,
+        last_assistant_message: 'Finished looking around without LIT_STATUS token.',
+      },
+      { host: 'codex' }
+    );
+    assert.equal(stopCheck.decision, 'continue');
+    assert.match(stopCheck.reason, /LIT_STATUS: READY/);
   } finally {
     if (prevState === undefined) delete process.env.SWARM_STATE_ROOT;
     else process.env.SWARM_STATE_ROOT = prevState;

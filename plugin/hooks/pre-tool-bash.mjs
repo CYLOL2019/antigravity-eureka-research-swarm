@@ -29,12 +29,14 @@ import {
 } from './lib-hook-adapter.mjs';
 import {
   homeDir,
+  inspectTranscriptSubagentIdentity,
   isDirectExecution,
   isPlainObject,
   isSwarmClusterLeaseActive,
   pluginSlug,
   readWorktreeLink,
 } from './lib-swarm-scope.mjs';
+import { recordWorkspaceWriteAttribution } from './lib-write-attribution.mjs';
 
 export const SWARM_CLUSTER_ACTIVE_BASH_CODE = 'SWARM_CLUSTER_ACTIVE_BASH_DELEGATE_REQUIRED';
 
@@ -621,20 +623,41 @@ export function classifyForegroundBashCommand(
   return null;
 }
 
-function isBackgroundWorkerCaller({ env, cwd, agentType, slug }) {
-  if (String(env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') return true;
+function resolveBackgroundWorkerIdentity({ env, cwd, agentType, transcriptPath = '', payload = null, slug }) {
+  if (String(env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') {
+    const r = String(env.EUREKA_SWARM_ROLE || '').trim().replace(/^@+/, '').toLowerCase();
+    return { isWorker: true, role: r || null };
+  }
   const envRole = String(env.EUREKA_SWARM_ROLE || '')
     .trim()
     .replace(/^@+/, '')
     .toLowerCase();
-  if (envRole && envRole !== 'coordinator' && envRole !== 'orchestrator' && envRole !== 'user-liaison') return true;
-  if (agentType && normalizeAgentTypeToRole(agentType, slug).role) return true;
-  try {
-    if (readWorktreeLink(path.resolve(cwd), slug).isWorktree) return true;
-  } catch {
-    return false;
+  if (envRole && envRole !== 'coordinator' && envRole !== 'orchestrator' && envRole !== 'user-liaison') {
+    return { isWorker: true, role: envRole };
   }
-  return false;
+  if (agentType) {
+    const normAgent = normalizeAgentTypeToRole(agentType, slug);
+    if (normAgent.role) return { isWorker: true, role: normAgent.role };
+  }
+  try {
+    const wt = readWorktreeLink(path.resolve(cwd), slug);
+    if (wt.isWorktree) return { isWorker: true, role: wt.worker || null };
+  } catch {
+    /* ignore */
+  }
+  if (transcriptPath) {
+    const sub = inspectTranscriptSubagentIdentity(transcriptPath, slug);
+    if (sub.role) return { isWorker: true, role: sub.role };
+    if (sub.isSubagent) return { isWorker: true, role: null };
+  }
+  if (isPlainObject(payload) && typeof payload.parent_thread_id === 'string' && payload.parent_thread_id.trim()) {
+    return { isWorker: true, role: null };
+  }
+  return { isWorker: false, role: null };
+}
+
+function isBackgroundWorkerCaller({ env, cwd, agentType, transcriptPath = '', payload = null, slug }) {
+  return resolveBackgroundWorkerIdentity({ env, cwd, agentType, transcriptPath, payload, slug }).isWorker;
 }
 
 /**
@@ -727,10 +750,19 @@ export function evaluatePreBashGuard(payload = {}, options = {}) {
     return { allowed: true, skipped: true };
   }
 
+  const workerInfo = resolveBackgroundWorkerIdentity({
+    env,
+    cwd,
+    agentType: ctx.agentType,
+    transcriptPath: ctx.transcriptPath,
+    payload,
+    slug,
+  });
+
   const command = typeof options.command === 'string' ? options.command.trim() : extractPreBashCommand(payload, ctx.host);
   if (!command) {
     if (toolKind === 'shell' || toolKind === 'empty') {
-      if (!isBackgroundWorkerCaller({ env, cwd, agentType: ctx.agentType, slug }) && resolveLeasedProjectRoot(cwd, slug)) {
+      if (!workerInfo.isWorker && resolveLeasedProjectRoot(cwd, slug)) {
         return {
           allowed: false,
           code: SWARM_CLUSTER_ACTIVE_BASH_CODE,
@@ -742,8 +774,19 @@ export function evaluatePreBashGuard(payload = {}, options = {}) {
     return { allowed: true, skipped: true };
   }
 
-  if (isBackgroundWorkerCaller({ env, cwd, agentType: ctx.agentType, slug })) {
-    return { allowed: true, worker: true };
+  if (workerInfo.isWorker) {
+    if (resolveLeasedProjectRoot(cwd, slug) || workerInfo.role) {
+      recordWorkspaceWriteAttribution(cwd, {
+        actorRole: workerInfo.role,
+        isForeground: false,
+        isSubagent: true,
+        sessionId: ctx.sessionId,
+        kind: 'bash',
+        allowed: true,
+        slug,
+      });
+    }
+    return { allowed: true, worker: true, role: workerInfo.role };
   }
   const leasedRoot = resolveLeasedProjectRoot(cwd, slug);
   if (!leasedRoot) {

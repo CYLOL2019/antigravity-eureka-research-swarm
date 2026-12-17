@@ -19,6 +19,7 @@ import {
 } from './lib-hook-adapter.mjs';
 import {
   checkSwarmOwnership,
+  inspectTranscriptSubagentIdentity,
   isSwarmClusterLeaseActive,
   ownershipFilePath,
   pluginSlug,
@@ -27,6 +28,7 @@ import {
   stateRoot,
 } from './lib-swarm-scope.mjs';
 import { recordHostHookSessionStamp } from './lib-decision-gate.mjs';
+import { recordWorkspaceWriteAttribution } from './lib-write-attribution.mjs';
 
 function emitDecisionAndExit(host, decision) {
   const encoded = encodePreWriteDecision(host, decision);
@@ -103,11 +105,23 @@ process.stdin.on('end', () => {
   try {
     payload = JSON.parse(raw || '{}');
     const ctx = extractHookCommonContext(payload, process.argv.slice(2), explicitHost);
-    recordHostHookSessionStamp(ctx.cwd, {
-      host: ctx.host,
-      sessionId: ctx.sessionId,
-      transcriptPath: ctx.transcriptPath,
-    });
+    const subInfo = ctx.transcriptPath
+      ? inspectTranscriptSubagentIdentity(ctx.transcriptPath)
+      : { isSubagent: false, role: null };
+    const hasSubagentPayloadHint = Boolean(
+      subInfo.isSubagent ||
+        payload?.parent_thread_id ||
+        payload?.parent_session_id ||
+        payload?.parent_tool_use_id ||
+        ctx.agentType
+    );
+    if (!hasSubagentPayloadHint) {
+      recordHostHookSessionStamp(ctx.cwd, {
+        host: ctx.host,
+        sessionId: ctx.sessionId,
+        transcriptPath: ctx.transcriptPath,
+      });
+    }
     const targets = extractPreWriteTargets(payload, ctx.host);
 
     if (targets.length === 0) {
@@ -122,6 +136,7 @@ process.stdin.on('end', () => {
       return;
     }
 
+    let resolvedRoleForAttr = subInfo.role || null;
     for (const target of targets) {
       const res = checkSwarmOwnership({
         conversationId: ctx.sessionId,
@@ -132,10 +147,34 @@ process.stdin.on('end', () => {
         appendMode: target.appendMode,
         agentType: ctx.agentType,
       });
+      if (res.resolvedRole) resolvedRoleForAttr = res.resolvedRole;
       if (!res.allowed) {
+        if (safeHasActiveWorkspaceGuard(ctx.cwd, ctx.sessionId)) {
+          recordWorkspaceWriteAttribution(ctx.cwd, {
+            actorRole: resolvedRoleForAttr,
+            isForeground: !resolvedRoleForAttr && !hasSubagentPayloadHint,
+            isSubagent: Boolean(resolvedRoleForAttr || hasSubagentPayloadHint),
+            sessionId: ctx.sessionId,
+            filePaths: [target.filePath],
+            kind: 'write',
+            allowed: false,
+          });
+        }
         emitDecisionAndExit(ctx.host, { allowed: false, reason: res.reason });
         return;
       }
+    }
+
+    if (safeHasActiveWorkspaceGuard(ctx.cwd, ctx.sessionId)) {
+      recordWorkspaceWriteAttribution(ctx.cwd, {
+        actorRole: resolvedRoleForAttr,
+        isForeground: !resolvedRoleForAttr && !hasSubagentPayloadHint,
+        isSubagent: Boolean(resolvedRoleForAttr || hasSubagentPayloadHint),
+        sessionId: ctx.sessionId,
+        filePaths: targets.map((t) => t.filePath),
+        kind: 'write',
+        allowed: true,
+      });
     }
 
     emitDecisionAndExit(ctx.host, { allowed: true });

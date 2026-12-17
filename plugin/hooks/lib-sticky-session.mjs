@@ -26,6 +26,7 @@ import { RETRO_REPORT_REL_PATH, isRetroApprovalPending } from './lib-retro-curat
 import {
   atomicWriteJson,
   homeDir,
+  inspectTranscriptSubagentIdentity,
   isPlainObject,
   isSwarmClusterLeaseActive,
   pluginRoot,
@@ -216,7 +217,15 @@ export function detectForeignSwarmYield(prompt, slug = pluginSlug()) {
   return false;
 }
 
-export function isStickyBackgroundWorker({ env = process.env, cwd = process.cwd(), agentType = '', prompt = '', slug = pluginSlug() } = {}) {
+export function isStickyBackgroundWorker({
+  env = process.env,
+  cwd = process.cwd(),
+  agentType = '',
+  transcriptPath = '',
+  payload = null,
+  prompt = '',
+  slug = pluginSlug(),
+} = {}) {
   if (String(env?.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() === 'cli') return true;
   if (String(env?.EUREKA_SWARM_TURN_TOKEN || '').trim().length > 0) return true;
   const envRole = String(env?.EUREKA_SWARM_ROLE || '')
@@ -225,6 +234,13 @@ export function isStickyBackgroundWorker({ env = process.env, cwd = process.cwd(
     .toLowerCase();
   if (envRole && envRole !== 'coordinator' && envRole !== 'orchestrator' && envRole !== 'user-liaison') return true;
   if (agentType && normalizeAgentTypeToRole(agentType, slug).role) return true;
+  if (isPlainObject(payload) && (payload.parent_thread_id || payload.parent_session_id || payload.subagent_type)) {
+    return true;
+  }
+  if (transcriptPath) {
+    const subInfo = inspectTranscriptSubagentIdentity(transcriptPath, slug);
+    if (subInfo.isSubagent || subInfo.role) return true;
+  }
   if (prompt && isInternalOrSystemPrompt(prompt, slug)) {
     const normSlug = String(slug || 'eureka-research-swarm').trim().toLowerCase();
     if (String(prompt).toLowerCase().includes(`[swarm:${normSlug}]`)) return true;
@@ -568,7 +584,17 @@ export function evaluatePrePromptSticky(payload = {}, options = {}) {
   const sessionKeys = Array.isArray(options.sessionKeys) ? options.sessionKeys : ctx.sessionKeys;
 
   // 1. Strict background worker / subagent isolation (<0.5ms)
-  if (isStickyBackgroundWorker({ env, cwd, agentType: ctx.agentType, prompt, slug })) {
+  if (
+    isStickyBackgroundWorker({
+      env,
+      cwd,
+      agentType: ctx.agentType,
+      transcriptPath: ctx.transcriptPath,
+      payload,
+      prompt,
+      slug,
+    })
+  ) {
     return { inject: false, skipped: true, worker: true, host, hookEventName, reason: 'background-worker' };
   }
 

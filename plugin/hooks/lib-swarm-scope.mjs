@@ -1180,14 +1180,21 @@ export function globToRegExp(globPattern, baseDir = process.cwd()) {
   return new RegExp(`^${escaped}$`, 'i');
 }
 
-function readTranscriptHead(transcriptPath, maxBytes = 24576) {
+function readTranscriptHead(transcriptPath, maxBytes = 262144) {
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return '';
   try {
+    const lst = fs.lstatSync(transcriptPath);
+    if (lst.isSymbolicLink() || !lst.isFile()) return '';
+    const toRead = Math.min(maxBytes, Math.max(0, lst.size));
+    if (toRead === 0) return '';
     const fd = fs.openSync(transcriptPath, 'r');
-    const buf = Buffer.alloc(maxBytes);
-    const bytes = fs.readSync(fd, buf, 0, maxBytes, 0);
-    fs.closeSync(fd);
-    return buf.subarray(0, bytes).toString('utf8');
+    try {
+      const buf = Buffer.alloc(toRead);
+      const bytes = fs.readSync(fd, buf, 0, toRead, 0);
+      return buf.subarray(0, bytes).toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     return '';
   }
@@ -1195,6 +1202,111 @@ function readTranscriptHead(transcriptPath, maxBytes = 24576) {
 
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractMessageContentText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  const parts = [];
+  for (const item of content) {
+    if (typeof item === 'string') parts.push(item);
+    else if (isPlainObject(item)) {
+      if (typeof item.text === 'string') parts.push(item.text);
+      else if (typeof item.content === 'string') parts.push(item.content);
+    }
+  }
+  return parts.join('\n');
+}
+
+function isHostBoilerplateUserBlock(text) {
+  const t = String(text || '').trim();
+  if (!t) return true;
+  if (/^<environment_context>[\s\S]*<\/environment_context>$/i.test(t)) return true;
+  if (/^<permissions instructions>[\s\S]*<\/permissions instructions>$/i.test(t)) return true;
+  if (/^<collaboration_mode>[\s\S]*<\/collaboration_mode>$/i.test(t)) return true;
+  if (/^#\s*AGENTS\.md instructions\b/i.test(t) && !/\[swarm:[a-z0-9_-]+\]/i.test(t)) return true;
+  return false;
+}
+
+function stripLeadingHostBoilerplate(text) {
+  return String(text || '')
+    .replace(/^\s*<environment_context>[\s\S]*?<\/environment_context>\s*/gi, '')
+    .replace(/^\s*<permissions instructions>[\s\S]*?<\/permissions instructions>\s*/gi, '')
+    .trim();
+}
+
+function parseWorkerRoleFromBriefText(rawPrompt, fullHead, slug) {
+  const cleaned = stripLeadingHostBoilerplate(rawPrompt);
+  if (!cleaned) return null;
+  if (/^\s*(?:<[^>]+>\s*)*\/swarm\b/i.test(cleaned)) return null;
+
+  // Foreign Swarm Coexistence Guard: never claim workers explicitly tagged `[swarm:<other-swarm>]`!
+  const explicitSwarmTag = /\[swarm:([a-z0-9_-]+)\]/i.exec(cleaned) || /\[swarm:([a-z0-9_-]+)\]/i.exec(fullHead);
+  if (explicitSwarmTag && explicitSwarmTag[1].toLowerCase() !== String(slug || '').toLowerCase()) {
+    return null;
+  }
+
+  const escapedSlug = escapeRegExp(slug);
+  const candidates = [];
+
+  const lineMention = /(?:^|\n)\s*(?:<[^>]+>\s*)*@([a-z0-9][a-z0-9_-]{1,23})\b/i.exec(cleaned);
+  if (lineMention) candidates.push(lineMention[1].toLowerCase());
+
+  const taggedBriefMention = new RegExp(
+    `@([a-z0-9][a-z0-9_-]{1,23})\\s+\\[swarm:${escapedSlug}\\]`,
+    'i'
+  ).exec(cleaned);
+  if (taggedBriefMention) candidates.push(taggedBriefMention[1].toLowerCase());
+
+  const youAreMention = new RegExp(
+    `\\[swarm:${escapedSlug}\\][^\\n]{0,120}?\\bYou are @?([a-z0-9][a-z0-9_-]{1,23})\\b`,
+    'i'
+  ).exec(cleaned);
+  if (youAreMention) candidates.push(youAreMention[1].toLowerCase());
+
+  const postAsMention = /post_message\(\s*\{\s*as:\s*["']([a-z0-9][a-z0-9_-]{1,23})["']/i.exec(cleaned);
+  if (postAsMention) candidates.push(postAsMention[1].toLowerCase());
+
+  const boardHeaderMention = /recorded on the board as #\d+ for @([a-z0-9][a-z0-9_-]{1,23})\b/i.exec(cleaned);
+  if (boardHeaderMention) candidates.push(boardHeaderMention[1].toLowerCase());
+
+  const skillRoleMatch = new RegExp(
+    `[/\\\\]skills[/\\\\]${escapedSlug}-(controller|lead|librarian|methodologist|specialist|synthesizer|reviewer|evolver|scheduler|arch|dev|integrator|reproducer|foundry|curator)[/\\\\]SKILL\\.md`,
+    'i'
+  ).exec(cleaned);
+  if (skillRoleMatch) {
+    const map = {
+      controller: 'res-controller',
+      lead: 'res-lead',
+      librarian: 'res-librarian',
+      methodologist: 'res-methodologist',
+      specialist: 'res-specialist',
+      synthesizer: 'res-synthesizer',
+      reviewer: 'res-reviewer',
+      evolver: 'res-evolver',
+      scheduler: 'res-scheduler',
+      arch: 'fw-architect',
+      dev: 'fw-developer',
+      integrator: 'fw-integrator',
+      reproducer: 'fw-reproducer',
+      foundry: 'role-foundry',
+      curator: 'res-curator',
+    };
+    const mapped = map[skillRoleMatch[1].toLowerCase()];
+    if (mapped) candidates.push(mapped);
+  }
+
+  const looksLikeSwarm =
+    transcriptMatchesThisPlugin(cleaned, slug) ||
+    transcriptMatchesThisPlugin(fullHead, slug) ||
+    /swarm_worker|read_board|post_message|-board\b|【任务目标】|【必读技能】|You own /i.test(cleaned);
+  if (!looksLikeSwarm) return null;
+
+  const reserved = new Set(['coordinator', 'orchestrator', 'user-liaison', 'all', 'narrator', 'monitor']);
+  for (const c of candidates) {
+    if (c && !reserved.has(c)) return c;
+  }
+  return null;
 }
 
 /**
@@ -1214,57 +1326,220 @@ export function transcriptMatchesThisPlugin(head, slug = pluginSlug()) {
 
 /**
  * Checks whether a transcript belongs to the Swarm Coordinator rather than a spawned worker.
+ * Note: Codex/Claude subagent transcripts (`session_meta.payload.source.subagent` / `parent_thread_id` / `isSidechain`)
+ * often inline global `AGENTS.md` mentioning `skills/<slug>/SKILL.md` in developer messages, so subagent
+ * transcripts are NEVER classified as top-level Coordinator transcripts!
  */
 export function isCoordinatorTranscript(head, slug = pluginSlug()) {
   if (!head) return false;
+  const firstLines = head.split(/\r?\n/, 6);
+  for (const raw of firstLines) {
+    const t = raw.trim();
+    if (!t.startsWith('{')) continue;
+    try {
+      const obj = JSON.parse(t);
+      if (obj?.type === 'session_meta' && isPlainObject(obj.payload)) {
+        if (
+          (typeof obj.payload.parent_thread_id === 'string' && obj.payload.parent_thread_id.trim()) ||
+          isPlainObject(obj.payload.source?.subagent) ||
+          isPlainObject(obj.payload.thread_source?.subagent)
+        ) {
+          return false;
+        }
+      }
+      if (obj?.isSidechain === true) return false;
+    } catch {
+      /* ignore */
+    }
+  }
   const escaped = escapeRegExp(slug);
-  const orchSkillRe = new RegExp(`[/\\\\]skills[/\\\\]${escaped}[/\\\\]SKILL\\.md`, 'i');
-  if (orchSkillRe.test(head)) return true;
-  if (/# You are the swarm coordinator|[/\\\\]native_swarm[/\\\\]SKILL\.md/i.test(head)) return true;
+  const orchSkillRe = new RegExp(`(?:[/\\\\]|\\\\\\\\)+skills(?:[/\\\\]|\\\\\\\\)+${escaped}(?:[/\\\\]|\\\\\\\\)+SKILL\\.md`, 'i');
+  if (orchSkillRe.test(head)) {
+    // Only treat as coordinator when the orchestrator SKILL.md was actually loaded or in a non-Codex-developer context
+    if (!/"type"\s*:\s*"session_meta"/.test(head)) return true;
+  }
+  if (/# You are the swarm coordinator|(?:[/\\]|\\\\)+native_swarm(?:[/\\]|\\\\)+SKILL\.md/i.test(head)) return true;
   return false;
 }
 
-function extractFirstInputContent(head) {
-  const lines = head.split('\n');
+function extractCandidateUserPrompts(head) {
+  const lines = head.split(/\r?\n/);
+  const prompts = [];
   let parsedAnyJson = false;
+  let isSubagentMeta = false;
+  let parentThreadId = null;
+  let hostHint = null;
+  let codexRoleHint = '';
+
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    if (trimmed.startsWith('{')) {
-      try {
-        const obj = JSON.parse(trimmed);
-        parsedAnyJson = true;
-        if (obj?.type === 'USER_INPUT' && typeof obj.content === 'string') {
-          return obj.content;
+    if (!trimmed.startsWith('{')) {
+      prompts.push(head);
+      break;
+    }
+    try {
+      const obj = JSON.parse(trimmed);
+      parsedAnyJson = true;
+      if (obj?.type === 'session_meta' && isPlainObject(obj.payload)) {
+        hostHint = 'codex';
+        const p = obj.payload;
+        if (typeof p.parent_thread_id === 'string' && p.parent_thread_id.trim()) {
+          isSubagentMeta = true;
+          parentThreadId = p.parent_thread_id.trim();
         }
-        if (typeof obj?.content === 'string' && obj.content.trim()) {
-          return obj.content;
-        }
-      } catch {
-        // Handle >24KB first JSONL line truncated mid-string by readTranscriptHead
-        const partialContent = /"content"\s*:\s*"((?:\\.|[^"\\])*)/.exec(trimmed);
-        if (partialContent && partialContent[1]) {
-          try {
-            return JSON.parse(`"${partialContent[1]}"`);
-          } catch {
-            return partialContent[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+        if (isPlainObject(p.source?.subagent) || isPlainObject(p.thread_source?.subagent)) {
+          isSubagentMeta = true;
+          const ts = p.source?.subagent?.thread_spawn;
+          if (!parentThreadId && typeof ts?.parent_thread_id === 'string') {
+            parentThreadId = ts.parent_thread_id.trim();
           }
+        } else if (typeof p.thread_source === 'string' && p.thread_source.toLowerCase().includes('subagent')) {
+          isSubagentMeta = true;
+        }
+        if (typeof p.agent_role === 'string' && p.agent_role.trim() && p.agent_role !== 'default') {
+          codexRoleHint = p.agent_role.trim();
+        } else if (typeof p.agent_nickname === 'string' && p.agent_nickname.trim()) {
+          codexRoleHint = p.agent_nickname.trim();
+        }
+        continue;
+      }
+      if (obj?.type === 'response_item' && isPlainObject(obj.payload) && obj.payload.role === 'user') {
+        hostHint = hostHint || 'codex';
+        const txt = extractMessageContentText(obj.payload.content);
+        if (txt && !isHostBoilerplateUserBlock(txt)) {
+          prompts.push(txt);
+          if (prompts.length >= 4) break;
+        }
+        continue;
+      }
+      if (obj?.type === 'USER_INPUT' && typeof obj.content === 'string') {
+        hostHint = hostHint || 'antigravity';
+        if (!isHostBoilerplateUserBlock(obj.content)) {
+          prompts.push(obj.content);
+          break;
+        }
+        continue;
+      }
+      if (obj?.isSidechain === true || (typeof obj?.parentUuid === 'string' && obj?.agentId)) {
+        hostHint = hostHint || 'claude';
+        isSubagentMeta = true;
+      }
+      if (obj?.type === 'user' || obj?.role === 'user' || obj?.message?.role === 'user') {
+        hostHint = hostHint || 'claude';
+        const txt = extractMessageContentText(obj.message?.content ?? obj.content);
+        if (txt && !isHostBoilerplateUserBlock(txt)) {
+          prompts.push(txt);
+          if (prompts.length >= 3) break;
+        }
+        continue;
+      }
+      const upperType = String(obj?.type || '').toUpperCase();
+      const lowerRole = String(obj?.role || obj?.payload?.role || '').toLowerCase();
+      if (
+        typeof obj?.content === 'string' &&
+        obj.content.trim() &&
+        !['PLANNER_RESPONSE', 'ASSISTANT', 'TOOL_CALL', 'TOOL_RESULT', 'SYSTEM'].includes(upperType) &&
+        lowerRole !== 'assistant' &&
+        lowerRole !== 'developer' &&
+        !isHostBoilerplateUserBlock(obj.content)
+      ) {
+        prompts.push(obj.content);
+        break;
+      }
+    } catch {
+      const partialContent = /"(?:content|text)"\s*:\s*"((?:\\.|[^"\\])*)/.exec(trimmed);
+      if (partialContent && partialContent[1]) {
+        let decoded = '';
+        try {
+          decoded = JSON.parse(`"${partialContent[1]}"`);
+        } catch {
+          decoded = partialContent[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+        }
+        if (decoded && !isHostBoilerplateUserBlock(decoded)) {
+          prompts.push(decoded);
         }
       }
-    } else {
-      return head;
     }
   }
-  return parsedAnyJson ? '' : head;
+
+  return {
+    prompts: prompts.length > 0 ? prompts : parsedAnyJson ? [] : [head],
+    isSubagentMeta,
+    parentThreadId,
+    hostHint,
+    codexRoleHint,
+  };
 }
 
 /**
- * Extracts Antigravity `/swarm` worker roster name strictly from the worker's initial message
- * in `transcript.jsonl`, while guaranteeing the Swarm Coordinator is NEVER misclassified as a worker.
+ * Inspects a host transcript JSONL (`transcriptPath` / `transcript_path`) across Antigravity, Codex CLI
+ * (`rollout-*.jsonl` including >64KB developer preambles), and Claude Code CLI to accurately distinguish
+ * built-in subagents from the foreground `@user-liaison` session.
+ */
+export function inspectTranscriptSubagentIdentity(transcriptPath, slug = pluginSlug(), preloadedHead = null) {
+  const empty = {
+    isSubagent: false,
+    role: null,
+    isCoordinator: false,
+    belongsToThisPlugin: false,
+    parentThreadId: null,
+    hostHint: null,
+  };
+  if (typeof transcriptPath !== 'string' || !transcriptPath.trim()) return empty;
+  const head = preloadedHead || readTranscriptHead(transcriptPath);
+  if (!head) return empty;
+
+  const parsed = extractCandidateUserPrompts(head);
+  if (!parsed.isSubagentMeta && isCoordinatorTranscript(head, slug)) {
+    return {
+      isSubagent: false,
+      role: null,
+      isCoordinator: true,
+      belongsToThisPlugin: true,
+      parentThreadId: null,
+      hostHint: parsed.hostHint,
+    };
+  }
+
+  let detectedRole = null;
+  for (const pText of parsed.prompts) {
+    detectedRole = parseWorkerRoleFromBriefText(pText, head, slug);
+    if (detectedRole) break;
+  }
+  if (!detectedRole && parsed.isSubagentMeta && parsed.codexRoleHint) {
+    const cleanHint = parsed.codexRoleHint.trim().replace(/^@+/, '').toLowerCase();
+    if (/^(?:res-[a-z0-9_-]+|fw-[a-z0-9_-]+|role-foundry|ext-[a-z0-9_-]+)$/.test(cleanHint)) {
+      detectedRole = cleanHint;
+    }
+  }
+
+  const belongsToThisPlugin =
+    Boolean(detectedRole) ||
+    parsed.prompts.some((p) => transcriptMatchesThisPlugin(p, slug)) ||
+    (!parsed.hostHint || parsed.hostHint !== 'codex' ? transcriptMatchesThisPlugin(head, slug) : /\[swarm:[a-z0-9_-]+\]/i.test(head));
+
+  return {
+    isSubagent: Boolean(parsed.isSubagentMeta || detectedRole),
+    role: detectedRole,
+    isCoordinator: false,
+    belongsToThisPlugin,
+    parentThreadId: parsed.parentThreadId,
+    hostHint: parsed.hostHint,
+  };
+}
+
+/**
+ * Extracts worker roster name strictly from the worker's initial message in `transcriptPath`
+ * (Antigravity `transcript.jsonl`, Codex `rollout-*.jsonl`, or Claude subagent JSONL),
+ * while guaranteeing the top-level Swarm Coordinator is NEVER misclassified as a worker.
  */
 export function detectSwarmWorkerRole(conversationId, transcriptPath, preloadedHead = null) {
   if (!conversationId || !transcriptPath || !fs.existsSync(transcriptPath)) return null;
-  const head = preloadedHead ?? readTranscriptHead(transcriptPath);
+  const head =
+    typeof preloadedHead === 'string' && preloadedHead.length >= 65536
+      ? preloadedHead
+      : readTranscriptHead(transcriptPath);
   if (!head) return null;
 
   const slug = pluginSlug();
@@ -1296,9 +1571,10 @@ export function detectSwarmWorkerRole(conversationId, transcriptPath, preloadedH
   };
 
   const cacheKey = `id:${conversationId}`;
+  const info = inspectTranscriptSubagentIdentity(transcriptPath, slug, head);
 
   // Coordinator safeguard always wins
-  if (isCoordinatorTranscript(head, slug)) {
+  if (info.isCoordinator) {
     if (cache[cacheKey] !== null) {
       cache[cacheKey] = null;
       persistCache();
@@ -1306,35 +1582,13 @@ export function detectSwarmWorkerRole(conversationId, transcriptPath, preloadedH
     return null;
   }
 
-  if (Object.hasOwn(cache, cacheKey)) return cache[cacheKey];
-  if (!FORBIDDEN_OBJECT_KEYS.has(conversationId) && Object.hasOwn(cache, conversationId)) {
+  if (Object.hasOwn(cache, cacheKey) && (cache[cacheKey] !== null || !info.role)) return cache[cacheKey];
+  if (!FORBIDDEN_OBJECT_KEYS.has(conversationId) && Object.hasOwn(cache, conversationId) && (cache[conversationId] !== null || !info.role)) {
     return cache[conversationId];
   }
 
-  const firstContent = extractFirstInputContent(head);
-  if (/^\s*(?:<[^>]+>\s*)*\/swarm\b/i.test(firstContent)) {
-    cache[cacheKey] = null;
-    persistCache();
-    return null;
-  }
-
-  let detected = null;
-  const lineMention = /(?:^|\n)\s*(?:<[^>]+>\s*)*@([a-z0-9][a-z0-9_-]{1,23})\b/i.exec(firstContent);
-  const boardHeaderMention = /recorded on the board as #\d+ for @([a-z0-9][a-z0-9_-]{1,23})\b/i.exec(firstContent);
-  const m = lineMention || boardHeaderMention;
-  if (m) {
-    const candidate = m[1].toLowerCase();
-    if (!['coordinator', 'all', 'narrator', 'monitor'].includes(candidate)) {
-      const looksLikeSwarm =
-        transcriptMatchesThisPlugin(head, slug) ||
-        /swarm_worker|read_board|post_message|【任务目标】|【必读技能】|You own /i.test(head);
-      if (looksLikeSwarm) {
-        detected = candidate;
-      }
-    }
-  }
-
-  if (detected !== null || head.length >= 4096) {
+  const detected = info.role;
+  if (detected !== null || head.length >= 65536) {
     cache[cacheKey] = detected;
     try {
       const keys = Object.keys(cache);
@@ -2232,16 +2486,21 @@ export function checkSwarmOwnership({
       : readProjectConfig(baseDir, slug);
   const hasOwnershipFile = _preTurnOwnershipMap !== undefined ? Boolean(_preTurnOwnershipMap) : fs.existsSync(repoOwnership);
   const head = transcriptPath ? readTranscriptHead(transcriptPath) : '';
-  const inThisTranscript = !inPortableSwarm ? transcriptMatchesThisPlugin(head, slug) : false;
+  const transcriptIdentity = transcriptPath
+    ? inspectTranscriptSubagentIdentity(transcriptPath, slug, head)
+    : { isSubagent: false, role: null };
+  const inThisTranscript = !inPortableSwarm
+    ? Boolean(transcriptIdentity.role) || transcriptMatchesThisPlugin(head, slug)
+    : false;
 
   if (!hasOwnershipFile && !projState.exists && !inThisTranscript && !inPortableSwarm) {
     // v2.3 Dynamic Swarm-Lease Guard still applies to the foreground liaison before project-init
-    if (explicitRole === undefined) {
+    if (explicitRole === undefined && !transcriptIdentity.isSubagent) {
       const leaseBlock = enforceForegroundSwarmLease(normFile, filePath, canonicalBaseDir, slug);
       if (leaseBlock) return leaseBlock;
     }
     // Fast-path exit: unrelated chat or a different Swarm plugin is running
-    return { allowed: true, skipped: true };
+    return { allowed: true, skipped: true, resolvedRole: null, isSubagent: Boolean(transcriptIdentity.isSubagent) };
   }
 
   if (hasAdsStream) {
@@ -2262,9 +2521,11 @@ export function checkSwarmOwnership({
   // Role resolution hierarchy (C7):
   //   1. Trusted explicit/env `EUREKA_SWARM_ROLE`
   //   2. Bound isolated worktree owner (`worktreeInfo.worker` — cannot be spoofed or omitted by GUI hosts!)
-  //   3. Trusted Antigravity `transcriptPath` worker detection (cannot be overridden by stdin `agent_type`!)
+  //   3. Trusted host `transcriptPath` worker detection (Antigravity, Codex `rollout-*.jsonl`, Claude subagent JSONL)
   //   4. Normalized subagent `agent_type` (never grants coordinator privileges)
-  const transcriptRole = transcriptPath ? detectSwarmWorkerRole(conversationId, transcriptPath, head) : null;
+  const transcriptRole = transcriptPath
+    ? detectSwarmWorkerRole(conversationId || transcriptPath, transcriptPath, head)
+    : null;
   let role = null;
   if (parsedExplicit.matched) {
     role = parsedExplicit.isCoordinator ? null : parsedExplicit.role;
@@ -2276,6 +2537,7 @@ export function checkSwarmOwnership({
     role = parsedAgentType.role;
   }
   const baseRole = role ? baseShardRole(role) : '';
+  const isSubagentCaller = Boolean(role || worktreeInfo.isWorktree || transcriptIdentity.isSubagent);
 
   // Dynamic Project Locks (`mountedReadOnlyPaths`, `baselineLocked`, `sealedPaths`, `experiments/**/raw/**`)
   // execute BEFORE `ownership.json` and hold unconditionally across roles and sessions
@@ -2293,17 +2555,17 @@ export function checkSwarmOwnership({
       baseRole,
       skipDiskRawExistCheck: _skipDiskRawExistCheck,
     });
-    if (dynViolation) return dynViolation;
+    if (dynViolation) return { ...dynViolation, resolvedRole: role, isSubagent: isSubagentCaller };
   }
 
   if (!role) {
-    // v2.3 Dynamic Swarm-Lease Guard: top-level foreground liaison session (not an authenticated worker or
-    // worktree). Internal TCB/merge evaluations pass `explicitRole` and are never subject to the lease.
-    if (explicitRole === undefined && !worktreeInfo.isWorktree) {
+    // v2.3 Dynamic Swarm-Lease Guard: top-level foreground liaison session (not an authenticated worker,
+    // subagent transcript, or worktree). Internal TCB/merge evaluations pass `explicitRole` and are exempt.
+    if (explicitRole === undefined && !worktreeInfo.isWorktree && !transcriptIdentity.isSubagent) {
       const leaseBlock = enforceForegroundSwarmLease(normFile, filePath, canonicalBaseDir, slug);
       if (leaseBlock) return leaseBlock;
     }
-    return { allowed: true };
+    return { allowed: true, resolvedRole: null, isSubagent: isSubagentCaller };
   }
 
   // Hard Host & CI Config Lock (`C5`): active workers can NEVER create, modify, or delete `.claude`, `.codex`,
@@ -2352,7 +2614,7 @@ export function checkSwarmOwnership({
     appendMode,
     skipDiskRawExistCheck: _skipDiskRawExistCheck,
   });
-  if (hardViolation) return hardViolation;
+  if (hardViolation) return { ...hardViolation, resolvedRole: role, isSubagent: isSubagentCaller };
 
   // 5. Declarative project-level ownership matrix (`.<slug>/ownership.json`)
   const isExtRole = role.startsWith('ext-') || baseRole.startsWith('ext-');
@@ -2364,6 +2626,8 @@ export function checkSwarmOwnership({
       } catch {
         return {
           allowed: false,
+          resolvedRole: role,
+          isSubagent: isSubagentCaller,
           reason: `[${slug}-lock] Corrupt ownership manifest ${repoOwnership} (fail closed).`,
         };
       }
@@ -2371,6 +2635,8 @@ export function checkSwarmOwnership({
     if (!isPlainObject(map)) {
       return {
         allowed: false,
+        resolvedRole: role,
+        isSubagent: isSubagentCaller,
         reason: `[${slug}-lock] Corrupt ownership manifest ${repoOwnership}: root must be a JSON object (fail closed).`,
       };
     }
@@ -2389,19 +2655,24 @@ export function checkSwarmOwnership({
       if (!isPlainObject(roleRule)) {
         return {
           allowed: false,
+          resolvedRole: role,
+          isSubagent: isSubagentCaller,
           reason: `[${slug}-lock] Corrupt ownership rule for "${matchedKey}" in ${repoOwnership} (fail closed).`,
         };
       }
       if (isExtRole && (!Array.isArray(roleRule.allow) || roleRule.allow.length === 0)) {
         return {
           allowed: false,
+          resolvedRole: role,
+          isSubagent: isSubagentCaller,
           reason: `[${slug}-lock] Zero-Trust Extension Guard: Dynamic role "@${role}" is unregistered in ownership.json or outside its sandbox (missing explicit allow list).`,
         };
       }
-      return applyRule(roleRule, role, normFile, filePath, baseDir, slug, {
+      const ruleRes = applyRule(roleRule, role, normFile, filePath, baseDir, slug, {
         trustRuleCwd: false,
         enforceInsideBase: true,
       });
+      return { ...ruleRes, resolvedRole: role, isSubagent: isSubagentCaller };
     }
   }
 
@@ -2409,9 +2680,11 @@ export function checkSwarmOwnership({
   if (isExtRole) {
     return {
       allowed: false,
+      resolvedRole: role,
+      isSubagent: isSubagentCaller,
       reason: `[${slug}-lock] Zero-Trust Extension Guard: Dynamic role "@${role}" is unregistered in ownership.json or outside its sandbox. Ask @role-foundry to register it via forge-agent-cli.mjs.`,
     };
   }
 
-  return { allowed: true };
+  return { allowed: true, resolvedRole: role, isSubagent: isSubagentCaller };
 }
