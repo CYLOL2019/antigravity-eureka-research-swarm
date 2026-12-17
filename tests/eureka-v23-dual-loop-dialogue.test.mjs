@@ -1104,6 +1104,7 @@ test('T191. MCP manifest & CLI expose dispatch/talk/handover + milestone_only, l
       'dispatch',
       'talk',
       'handover',
+      'report_bug',
     ]);
     for (const prop of ['message', 'wait', 'timeout_sec', 'active', 'note']) assert.ok(swarmTool.inputSchema.properties[prop], prop);
     assert.equal(tools.find((t) => t.name === 'swarm_wait').inputSchema.properties.milestone_only.type, 'boolean');

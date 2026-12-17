@@ -49,6 +49,7 @@ import {
   queryPathWriteAttribution,
   readWorkspaceWriteAttribution,
 } from './lib-write-attribution.mjs';
+import { recordSwarmDiagnosticIncident } from './lib-swarm-diagnostics.mjs';
 
 export { clearReadOnlyAttributes, readWorktreeLink, resolveCanonicalProjectRoot };
 
@@ -187,6 +188,9 @@ function shouldSkipRelativePath(relPosix, slug) {
     return true;
   }
   if (relPosix === `${ctrlPrefix}/worktrees` || relPosix.startsWith(`${ctrlPrefix}/worktrees/`)) {
+    return true;
+  }
+  if (relPosix === `${ctrlPrefix}/diagnostics` || relPosix.startsWith(`${ctrlPrefix}/diagnostics/`)) {
     return true;
   }
   if (relPosix === `${ctrlPrefix}/decision.lock` || relPosix.startsWith(`${ctrlPrefix}/decision.lock/`)) {
@@ -2006,6 +2010,17 @@ export function verifyAndRollbackPostTurn({
       cwd: resolvedCwd,
       protectedFiles: protectedStalePaths,
     });
+    recordSwarmDiagnosticIncident(canonicalRoot, {
+      dimension: 'D1',
+      severity: 'P1',
+      code: 'STALE_SNAPSHOT_ROLLBACK_PREVENTED',
+      role: effectiveRole || 'coordinator',
+      module: 'plugin/hooks/lib-worktree-guard.mjs:verifyAndRollbackPostTurn',
+      humanSummary: `拦截到陈旧快照试图回滚新近已提交的 ${protectedStalePaths.length} 个文件 (${protectedStalePaths.slice(0, 3).join(', ')})。`,
+      detail: `snapshotId=${snap.snapshotId} protectedFiles=[${protectedStalePaths.join(', ')}]`,
+      autoProtectionTaken: '已阻止旧快照覆盖磁盘最新科研产物',
+      slug,
+    });
   }
   if (preservedConflicts.length > 0) {
     appendSecurityAuditEvent(canonicalRoot, slug, {
@@ -2015,6 +2030,17 @@ export function verifyAndRollbackPostTurn({
       cwd: resolvedCwd,
       preservedConflictFiles,
       preservedConflicts,
+    });
+    recordSwarmDiagnosticIncident(canonicalRoot, {
+      dimension: 'D1',
+      severity: 'P1',
+      code: 'AMBIGUOUS_ATTRIBUTION_PRESERVED',
+      role: effectiveRole || 'coordinator',
+      module: 'plugin/hooks/lib-worktree-guard.mjs:verifyAndRollbackPostTurn',
+      humanSummary: `共享工作区检测到归属不明的文件变更 (${preservedConflictFiles.slice(0, 3).join(', ')})，已原样保留科研文件未做破坏性回滚。`,
+      detail: JSON.stringify(preservedConflicts.slice(0, 5)),
+      autoProtectionTaken: '已保留磁盘冲突文件并跳过回滚，防止误删并发成果',
+      slug,
     });
   }
 
@@ -2046,6 +2072,17 @@ export function verifyAndRollbackPostTurn({
   }
 
   if (unrecoveredErrors.length > 0) {
+    recordSwarmDiagnosticIncident(canonicalRoot, {
+      dimension: 'D1',
+      severity: 'P0',
+      code: 'ROLLBACK_RESTORE_FAILED',
+      role: effectiveRole || 'coordinator',
+      module: 'plugin/hooks/lib-worktree-guard.mjs:verifyAndRollbackPostTurn',
+      humanSummary: `TCB 快照回滚恢复失败（${unrecoveredErrors.length} 个受保护路径无法恢复原字节）。`,
+      detail: unrecoveredErrors.join('; '),
+      autoProtectionTaken: '已抛出 ROLLBACK_RESTORE_FAILED 中止当前回合，阻断脏状态扩散',
+      slug,
+    });
     const err = new Error(
       `ROLLBACK_RESTORE_FAILED: TCB guard failed to restore ${unrecoveredErrors.length} tampered path(s): ${unrecoveredErrors.join('; ')}`
     );

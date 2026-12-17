@@ -72,6 +72,16 @@ import {
   verifyKernelControlPlanePostTurn,
 } from './lib-worktree-guard.mjs';
 import { evaluateStopContract } from './stop-gate.mjs';
+import {
+  auditSwarmPostTurnInvariants,
+  consumeUnreadDiagnosticsForLiaison,
+  extractInlineSwarmBugReports,
+  recordGateFriction,
+  recordSwarmDiagnosticIncident,
+  recordSwarmWaitOutcome,
+  recordUnexpectedCliException,
+  runDiagnosticsCliAction,
+} from './lib-swarm-diagnostics.mjs';
 
 const SUPPORTED_CLI_RUNNERS = ['claude', 'codex', 'gemini'];
 const RESERVED_WORKER_NAMES = new Set(['all', 'coordinator', 'narrator', 'monitor', 'user-liaison']);
@@ -190,6 +200,7 @@ export function withBoardLock(boardDir, fn, timeoutMs = 8000) {
   const ownerFile = path.join(lockDir, 'owner.json');
   const deadline = Date.now() + timeoutMs;
   let delay = 6;
+  let brokeStaleLockDetail = '';
 
   while (true) {
     try {
@@ -208,12 +219,15 @@ export function withBoardLock(boardDir, fn, timeoutMs = 8000) {
           const age = Date.now() - Number(owner?.ts || 0);
           const ownerDead = Boolean(owner?.pid && !isPidAlive(owner.pid));
           if (ownerDead || age > 60_000) {
+            brokeStaleLockDetail = `ownerPid=${owner?.pid ?? 'unknown'} ownerDead=${ownerDead} ageMs=${age}`;
             fs.rmSync(lockDir, { recursive: true, force: true });
             continue;
           }
         } else {
           const st = fs.statSync(lockDir);
-          if (Date.now() - st.mtimeMs > 60_000) {
+          const age = Date.now() - st.mtimeMs;
+          if (age > 60_000) {
+            brokeStaleLockDetail = `ownerFile=missing ageMs=${Math.round(age)}`;
             fs.rmSync(lockDir, { recursive: true, force: true });
             continue;
           }
@@ -227,6 +241,20 @@ export function withBoardLock(boardDir, fn, timeoutMs = 8000) {
       sleepSyncMs(delay);
       delay = Math.min(60, Math.ceil(delay * 1.6));
     }
+  }
+
+  if (brokeStaleLockDetail) {
+    const inferredMainRoot = path.dirname(path.dirname(path.resolve(boardDir)));
+    recordSwarmDiagnosticIncident(inferredMainRoot, {
+      dimension: 'D5',
+      severity: 'P2',
+      code: 'STALE_BOARD_LOCK_BROKEN',
+      role: 'system',
+      module: 'plugin/hooks/swarm-mcp-server.mjs:withBoardLock',
+      humanSummary: '检测到看板互斥锁 (.lock) 持有进程已消亡或超过 60s 残留，已自动强拆恢复并发可用性。',
+      detail: brokeStaleLockDetail,
+      autoProtectionTaken: '已自动清理残留看板互斥锁并继续执行当前看板事务',
+    });
   }
 
   try {
@@ -718,6 +746,7 @@ function ensureGitExcludeEntries(mainRoot, slug) {
   const needed = [
     `.${slug}/board/`,
     `.${slug}/worktrees/`,
+    `.${slug}/diagnostics/`,
     'work/experiments/**/artifacts/',
   ];
   const toAppend = needed.filter((line) => !existing.includes(line));
@@ -1236,12 +1265,34 @@ export function mergeWorktreeToMain({
       throw makeError('UNKNOWN_WORKER', `Worker "${workerName}" is not registered on the swarm board.`);
     }
     if (member.state === 'killed') {
+      recordSwarmDiagnosticIncident(mainRoot, {
+        dimension: 'D4',
+        severity: 'P1',
+        code: 'LATE_POST_FROM_TERMINATED_WORKER',
+        role: workerName,
+        module: 'plugin/hooks/swarm-mcp-server.mjs:mergeWorktreeToMain',
+        humanSummary: `已终止成员 @${workerName} 的工作树被迟到请求合入，已被安全拦截。`,
+        detail: `caller=${effectiveCaller} worker=${workerName} state=killed`,
+        autoProtectionTaken: '已拒绝已终止实例的迟到工作树合入操作',
+        slug,
+      });
       throw makeError(
         'WORKER_TERMINATED',
         `Worker "${workerName}" has already been terminated; late or post-kill merge is forbidden.`
       );
     }
     if (!isCoordinatorCaller && roster.members[effectiveCaller]?.state === 'killed') {
+      recordSwarmDiagnosticIncident(mainRoot, {
+        dimension: 'D4',
+        severity: 'P1',
+        code: 'LATE_POST_FROM_TERMINATED_WORKER',
+        role: effectiveCaller,
+        module: 'plugin/hooks/swarm-mcp-server.mjs:mergeWorktreeToMain',
+        humanSummary: `已终止调用方 @${effectiveCaller} 试图执行迟到工作树合入，凭据已吊销。`,
+        detail: `caller=${effectiveCaller} worker=${workerName}`,
+        autoProtectionTaken: '已吊销已终止成员凭据并拦截合入请求',
+        slug,
+      });
       throw makeError(
         'WORKER_TERMINATED',
         `Caller "@${effectiveCaller}" has been terminated and its credentials are revoked.`
@@ -1346,7 +1397,13 @@ export function mergeWorktreeToMain({
     const allCandidates = new Set([...Object.keys(baseFiles), ...Object.keys(curFiles)]);
     for (const relPosix of [...allCandidates].sort()) {
       if (FORBIDDEN_OBJECT_KEYS.has(relPosix)) continue;
-      if (relPosix === `.${slug}/worktree-link.json` || relPosix.startsWith(`.${slug}/board/`)) continue;
+      if (
+        relPosix === `.${slug}/worktree-link.json` ||
+        relPosix.startsWith(`.${slug}/board/`) ||
+        relPosix.startsWith(`.${slug}/diagnostics/`)
+      ) {
+        continue;
+      }
 
       const baseEntry = Object.hasOwn(baseFiles, relPosix) ? baseFiles[relPosix] : null;
       const curEntry = Object.hasOwn(curFiles, relPosix) ? curFiles[relPosix] : null;
@@ -1479,6 +1536,19 @@ export function mergeWorktreeToMain({
         }) + '\n',
         'utf8'
       );
+    }
+    if (rejectedFiles.length > 0) {
+      recordSwarmDiagnosticIncident(mainRoot, {
+        dimension: 'D1',
+        severity: 'P1',
+        code: 'WORKTREE_MERGE_REJECTED',
+        role: workerName,
+        module: 'plugin/hooks/swarm-mcp-server.mjs:mergeWorktreeToMain',
+        humanSummary: `@${workerName} 独立工作树合入主目录时有 ${rejectedFiles.length} 个越权文件被过滤拦截 (${rejectedFiles.slice(0, 3).join(', ')})。`,
+        detail: JSON.stringify(rejectionDetails.length > 0 ? rejectionDetails.slice(0, 5) : rejectedFiles.slice(0, 10)),
+        autoProtectionTaken: '仅合入符合角色归属契约的合法文件，越权变更已安全拒止',
+        slug,
+      });
     }
 
     if (cleanup) {
@@ -2321,6 +2391,17 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
         }
       }
 
+      if (guardRes.rolledBackFiles.length > 0) {
+        recordGateFriction(claimed.member.cwd, {
+          role: workerName,
+          gateCode: 'OWNERSHIP_VIOLATION_ROLLED_BACK',
+          turnMarker: `cli-wake-${claimed.member.wakeCount}`,
+          detail: guardRes.rolledBackFiles.join(', '),
+          module: 'plugin/hooks/swarm-mcp-server.mjs:executeSingleWorkerTurnIfPending',
+          slug,
+        });
+      }
+
       const stopRes = evaluateStopContract(
         {
           cwd: claimed.member.cwd,
@@ -2331,6 +2412,7 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
           cwd: claimed.member.cwd,
           assistantText: runRes.assistantText,
           turnId: `w${claimed.member.wakeCount}-a${attempt}`,
+          frictionTurnMarker: `cli-wake-${claimed.member.wakeCount}`,
           stateless: true,
         }
       );
@@ -2373,7 +2455,7 @@ async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
 
     // Explicit Subprocess Error Surfacing: a non-zero CLI exit with no board post is never silently swallowed
     if (lastRunRes && lastRunRes.exitCode !== 0 && !lastRunRes.aborted) {
-      surfaceWorkerTurnError({ boardDir, workerName, headAtClaim: claimed.headAtClaim, runRes: lastRunRes });
+      surfaceWorkerTurnError({ mainRoot, boardDir, workerName, headAtClaim: claimed.headAtClaim, runRes: lastRunRes });
     }
   } finally {
     withBoardLock(boardDir, () => {
@@ -2413,7 +2495,7 @@ export function sanitizeStderrTail(rawStderr, maxLen = 200) {
   return s;
 }
 
-function surfaceWorkerTurnError({ boardDir, workerName, headAtClaim, runRes }) {
+function surfaceWorkerTurnError({ mainRoot = '', boardDir, workerName, headAtClaim, runRes }) {
   try {
     withBoardLock(boardDir, () => {
       const msgs = readAllMessages(boardDir);
@@ -2430,6 +2512,16 @@ function surfaceWorkerTurnError({ boardDir, workerName, headAtClaim, runRes }) {
         agent: workerName,
         text: `@${target} [WORKER_TURN_ERROR] Worker "${workerName}" CLI turn exited with code ${runRes.exitCode}${reasonTag} without posting to the board. stderr tail: ${tail}`,
         kind: 'post',
+      });
+      recordSwarmDiagnosticIncident(mainRoot || path.dirname(path.dirname(path.resolve(boardDir))), {
+        dimension: 'D4',
+        severity: 'P1',
+        code: 'WORKER_CLI_TURN_ERROR',
+        role: workerName,
+        module: 'plugin/hooks/swarm-mcp-server.mjs:surfaceWorkerTurnError',
+        humanSummary: `后台成员 @${workerName} CLI 子进程异常退出 (exit=${runRes.exitCode}${reasonTag}) 且未向看板发帖汇报。`,
+        detail: `exitCode=${runRes.exitCode}${reasonTag} stderr=${tail}`,
+        autoProtectionTaken: '已在看板补发 [WORKER_TURN_ERROR] 唤醒主控接管，并自动回收子进程状态',
       });
     });
   } catch {
@@ -2538,7 +2630,7 @@ function queueControllerConvergenceNudge(boardDir) {
   });
 }
 
-function tripConvergenceBreaker(boardDir) {
+function tripConvergenceBreaker(boardDir, mainRoot = '') {
   withBoardLock(boardDir, () => {
     const meta = readBoardMeta(boardDir);
     const now = new Date().toISOString();
@@ -2551,6 +2643,16 @@ function tripConvergenceBreaker(boardDir) {
       text: `${CONVERGENCE_REQUIRED_TEXT}${ccCoordinator}`,
       kind: 'post',
     });
+  });
+  recordSwarmDiagnosticIncident(mainRoot || path.dirname(path.dirname(path.resolve(boardDir))), {
+    dimension: 'D4',
+    severity: 'P1',
+    code: 'INNER_LOOP_CONVERGENCE_BREAKER',
+    role: CLUSTER_CONTROLLER_NAME,
+    module: 'plugin/hooks/swarm-mcp-server.mjs:tripConvergenceBreaker',
+    humanSummary: '内环连续 8 波纯对话讨论未产生新实验产物或里程碑，已触发防空谈熔断暂停调度器。',
+    detail: CONVERGENCE_REQUIRED_TEXT,
+    autoProtectionTaken: '已设置 reactorPaused=true 并向 @user-liaison 上报 [CONVERGENCE_REQUIRED] 等待指导',
   });
 }
 
@@ -2650,7 +2752,7 @@ export async function drainReactorPendingTurns({ cwd = process.cwd() } = {}) {
           queueControllerConvergenceNudge(boardDir);
         }
         if (pureChatterStreak >= CONVERGENCE_BREAKER_STREAK) {
-          tripConvergenceBreaker(boardDir);
+          tripConvergenceBreaker(boardDir, mainRoot);
           breakerTripped = true;
           break;
         }
@@ -2956,7 +3058,14 @@ async function handleSwarmTalk({ mainRoot, boardDir, slug, message, title, runne
   const shouldWait = !(wait === false || /^(?:false|0|no)$/i.test(String(wait ?? 'true')));
   if (!shouldWait || posted.executionMode !== 'cli') {
     if (posted.executionMode === 'cli') triggerReactorForMainRoot(mainRoot, spawnReactorInProcess);
-    return { ...base, head: posted.head, waited: false };
+    auditSwarmPostTurnInvariants({ mainRoot, slug });
+    const diag = consumeUnreadDiagnosticsForLiaison(mainRoot, { markSurfaced: true, slug });
+    return {
+      ...base,
+      head: posted.head,
+      waited: false,
+      ...(diag ? { swarmDiagnostics: diag } : {}),
+    };
   }
   const waitRes = await handleSwarmWait({
     cwd: mainRoot,
@@ -2966,7 +3075,16 @@ async function handleSwarmTalk({ mainRoot, boardDir, slug, message, title, runne
     timeout_sec,
     spawnReactorInProcess: true,
   });
-  return { ...waitRes, ...base, head: waitRes.head ?? posted.head, waited: true };
+  const extraDiag = !waitRes.swarmDiagnostics
+    ? consumeUnreadDiagnosticsForLiaison(mainRoot, { markSurfaced: true, slug })
+    : null;
+  return {
+    ...waitRes,
+    ...base,
+    head: waitRes.head ?? posted.head,
+    waited: true,
+    ...(extraDiag ? { swarmDiagnostics: extraDiag } : {}),
+  };
 }
 
 export function handleSwarmAction({
@@ -2992,6 +3110,7 @@ export function handleSwarmAction({
   timeout_sec = undefined,
   active = false,
   note = '',
+  severity = 'P1',
 } = {}) {
   const slug = pluginSlug();
   const mainRoot = resolveCanonicalProjectRoot(cwd, slug);
@@ -3003,6 +3122,36 @@ export function handleSwarmAction({
 
   if (isCoordinatorCaller && (act === 'dispatch' || act === 'talk' || act === 'title' || act === 'add')) {
     promoteRecentWorkspaceStickySession(mainRoot, { source: `swarm:${act}`, slug });
+  }
+
+  if (act === 'report_bug') {
+    const bugSummary = String(message || '').trim() || String(brief || '').trim() || String(note || '').trim();
+    if (!bugSummary) {
+      throw makeError('MISSING_BUG_MESSAGE', 'swarm "report_bug" requires a non-empty "message" (or "brief").');
+    }
+    const reporter = String(name || effectiveCaller || USER_LIAISON_NAME)
+      .trim()
+      .replace(/^@+/, '')
+      .toLowerCase();
+    const rec = recordSwarmDiagnosticIncident(mainRoot, {
+      dimension: 'D8',
+      severity: String(severity || 'P1').trim().toUpperCase(),
+      code: 'AGENT_REPORTED_SWARM_BUG',
+      role: reporter,
+      module: 'swarm:report_bug',
+      humanSummary: bugSummary,
+      detail: bugSummary,
+      autoProtectionTaken: '已登记 Agent 主动上报的 Swarm 架构异常并生成双端脱敏修复工单',
+      forceCreateLocal: true,
+      slug,
+    });
+    return {
+      ok: true,
+      action: 'report_bug',
+      incident: rec?.incident || null,
+      projectReportPath: rec?.projectReportPath || null,
+      globalReportPath: rec?.globalReportPath || null,
+    };
   }
 
   if (act === 'dispatch') {
@@ -3019,6 +3168,8 @@ export function handleSwarmAction({
       executionMode,
     });
     if (posted.executionMode === 'cli') triggerReactorForMainRoot(mainRoot, spawnReactorInProcess);
+    auditSwarmPostTurnInvariants({ mainRoot, slug });
+    const diag = consumeUnreadDiagnosticsForLiaison(mainRoot, { markSurfaced: true, slug });
     return {
       ok: true,
       action: 'dispatch',
@@ -3036,6 +3187,7 @@ export function handleSwarmAction({
               'No external CLI runner active (Mode B subagent mode): invoke your host native Subagent/Task tool for @res-controller.',
           }
         : {}),
+      ...(diag ? { swarmDiagnostics: diag } : {}),
     };
   }
 
@@ -3120,7 +3272,12 @@ export function handleSwarmAction({
   }
 
   if (act === 'status') {
-    return withBoardLock(boardDir, () => {
+    const isOuterStatusCaller =
+      isCoordinatorCaller || (!callerCtx.hasWorkerBoundarySignal && isOuterIdentityName(effectiveCaller));
+    if (isOuterStatusCaller) {
+      auditSwarmPostTurnInvariants({ mainRoot, slug });
+    }
+    const statusObj = withBoardLock(boardDir, () => {
       const meta = readBoardMeta(boardDir);
       const roster = readBoardRoster(boardDir);
       const runners = detectAvailableRunners();
@@ -3170,6 +3327,10 @@ export function handleSwarmAction({
         members,
       };
     });
+    const diag = isOuterStatusCaller
+      ? consumeUnreadDiagnosticsForLiaison(mainRoot, { markSurfaced: false, slug })
+      : null;
+    return diag ? { ...statusObj, swarmDiagnostics: diag } : statusObj;
   }
 
   if (act === 'merge') {
@@ -3406,6 +3567,17 @@ export function handleSwarmAction({
       const roster = readBoardRoster(boardDir);
       migrateBoardStateUnlocked({ mainRoot, boardDir, meta, roster, slug });
       if (!isCoordinatorCaller && roster.members[effectiveCaller]?.state === 'killed') {
+        recordSwarmDiagnosticIncident(mainRoot, {
+          dimension: 'D4',
+          severity: 'P1',
+          code: 'LATE_POST_FROM_TERMINATED_WORKER',
+          role: effectiveCaller,
+          module: 'plugin/hooks/swarm-mcp-server.mjs:handleSwarmAction(add)',
+          humanSummary: `已终止成员 @${effectiveCaller} 试图迟到拉起新子成员，已被拦截。`,
+          detail: `caller=${effectiveCaller} action=add target=${baseName}`,
+          autoProtectionTaken: '已拒绝已终止实例拉起新成员的请求',
+          slug,
+        });
         throw makeError(
           'WORKER_TERMINATED',
           `Caller "@${effectiveCaller}" has been terminated and cannot spawn new workers.`
@@ -3574,7 +3746,7 @@ export function handleSwarmAction({
 
   throw makeError(
     'UNKNOWN_SWARM_ACTION',
-    `Unknown swarm action "${action}" (expected title, status, models, add, model, kill, merge, dispatch, talk, or handover).`
+    `Unknown swarm action "${action}" (expected title, status, models, add, model, kill, merge, dispatch, talk, handover, or report_bug).`
   );
 }
 
@@ -3627,37 +3799,49 @@ export function handlePostMessage({
 
     // P1 Terminated & Stale Credential Gate: immediately reject late posts from killed/stopped/revoked members
     // BEFORE running any snapshot rollback or modifying the board!
-    if (reqInstanceId && revokedIds.includes(reqInstanceId)) {
+    const rejectLateWorkerPost = (rejCode, rejError) => {
+      recordSwarmDiagnosticIncident(mainRoot, {
+        dimension: 'D4',
+        severity: 'P1',
+        code: 'LATE_POST_FROM_TERMINATED_WORKER',
+        role: sender,
+        module: 'plugin/hooks/swarm-mcp-server.mjs:handlePostMessage',
+        humanSummary: `已终止或凭据过期的成员 @${sender} 试图发迟到消息 (${rejCode})，已被安全拒止。`,
+        detail: rejError,
+        autoProtectionTaken: '已拦截迟到发帖并跳过快照回滚，保护当前工作区最新状态',
+        slug,
+      });
       return {
         ok: false,
-        code: 'WORKER_TERMINATED',
+        code: rejCode,
         sender,
-        error: `WORKER_TERMINATED: Worker instance "${reqInstanceId}" ("@${sender}") was terminated and its credentials are revoked.`,
+        error: rejError,
       };
+    };
+
+    if (reqInstanceId && revokedIds.includes(reqInstanceId)) {
+      return rejectLateWorkerPost(
+        'WORKER_TERMINATED',
+        `WORKER_TERMINATED: Worker instance "${reqInstanceId}" ("@${sender}") was terminated and its credentials are revoked.`
+      );
     }
     if (member && (member.state === 'killed' || member.state === 'stopped' || Boolean(member.credentialRevokedAt))) {
-      return {
-        ok: false,
-        code: 'WORKER_TERMINATED',
-        sender,
-        error: `WORKER_TERMINATED: Worker "@${sender}" is ${member.state} and cannot post late messages or trigger workspace rollbacks.`,
-      };
+      return rejectLateWorkerPost(
+        'WORKER_TERMINATED',
+        `WORKER_TERMINATED: Worker "@${sender}" is ${member.state} and cannot post late messages or trigger workspace rollbacks.`
+      );
     }
     if (reqInstanceId && member && member.instanceId && reqInstanceId !== member.instanceId) {
-      return {
-        ok: false,
-        code: 'STALE_WORKER_CREDENTIAL',
-        sender,
-        error: `STALE_WORKER_CREDENTIAL: Worker "@${sender}" instanceId "${reqInstanceId}" does not match active instance "${member.instanceId}".`,
-      };
+      return rejectLateWorkerPost(
+        'STALE_WORKER_CREDENTIAL',
+        `STALE_WORKER_CREDENTIAL: Worker "@${sender}" instanceId "${reqInstanceId}" does not match active instance "${member.instanceId}".`
+      );
     }
     if (reqTurnId && member && member.activeTurnId && reqTurnId !== member.activeTurnId) {
-      return {
-        ok: false,
-        code: 'STALE_WORKER_CREDENTIAL',
-        sender,
-        error: `STALE_WORKER_CREDENTIAL: Worker "@${sender}" turnId "${reqTurnId}" does not match active turn "${member.activeTurnId}".`,
-      };
+      return rejectLateWorkerPost(
+        'STALE_WORKER_CREDENTIAL',
+        `STALE_WORKER_CREDENTIAL: Worker "@${sender}" turnId "${reqTurnId}" does not match active turn "${member.activeTurnId}".`
+      );
     }
 
     let preservedConflictFiles = [];
@@ -3705,6 +3889,14 @@ export function handlePostMessage({
       preservedConflicts = Array.isArray(guardRes.preservedConflicts) ? guardRes.preservedConflicts : [];
 
       if (guardRes.rolledBackFiles.length > 0) {
+        recordGateFriction(workerCwd, {
+          role: sender,
+          gateCode: 'OWNERSHIP_VIOLATION_ROLLED_BACK',
+          turnMarker: `subagent-post-${meta.headSeq || 0}`,
+          detail: guardRes.rolledBackFiles.join(', '),
+          module: 'plugin/hooks/swarm-mcp-server.mjs:handlePostMessage',
+          slug,
+        });
         // Turn rejected mid-turn: capture a fresh retry snapshot so the worker's immediate retry remains guarded.
         refreshSubagentWakeSnapshotUnlocked({
           member,
@@ -3768,6 +3960,22 @@ export function handlePostMessage({
       text: msgText,
       kind: 'post',
     });
+
+    const inlineBugReports = extractInlineSwarmBugReports(msgText);
+    for (const bugSummary of inlineBugReports) {
+      recordSwarmDiagnosticIncident(mainRoot, {
+        dimension: 'D8',
+        severity: 'P1',
+        code: 'AGENT_REPORTED_SWARM_BUG',
+        role: sender,
+        module: 'post_message:inline-tag',
+        humanSummary: bugSummary,
+        detail: `seq=#${msg.seq} sender=@${sender} summary=${bugSummary}`,
+        autoProtectionTaken: '已从看板消息自动提取 [swarm-bug] 吹哨标签并生成修复工单，原消息正常投递',
+        forceCreateLocal: true,
+        slug,
+      });
+    }
 
     let rosterDirty = false;
     if (member && member.executionMode === 'subagent') {
@@ -3942,6 +4150,21 @@ export async function handleSwarmWait({
     .trim()
     .replace(/^@+/, '')
     .toLowerCase();
+  const isOuterWaitCaller =
+    isOuterIdentityName(caller) && String(process.env.EUREKA_SWARM_WORKER_MODE || '').trim().toLowerCase() !== 'cli';
+  const finalizeWaitPayload = (payload, { timedOut = false, hasActiveMembers = false } = {}) => {
+    if (!isOuterWaitCaller) return payload;
+    recordSwarmWaitOutcome(mainRoot, {
+      caller,
+      woke: !timedOut && Boolean(payload?.woke),
+      headSeq: Number(payload?.head || 0),
+      hasActiveMembers,
+      slug,
+    });
+    auditSwarmPostTurnInvariants({ mainRoot, slug });
+    const diag = consumeUnreadDiagnosticsForLiaison(mainRoot, { markSurfaced: true, slug });
+    return diag ? { ...payload, swarmDiagnostics: diag } : payload;
+  };
   const milestoneMode =
     milestone_only === true || /^(?:true|1|yes)$/i.test(String(milestone_only ?? '')) || caller === USER_LIAISON_NAME;
   const visibleMessages = (msgs) => (milestoneMode ? msgs.filter(isLiaisonMilestoneMessage) : msgs);
@@ -4059,23 +4282,23 @@ export async function handleSwarmWait({
   // Step 1: 0ms synchronous fast-check BEFORE registering watchers (prevents sleeping through arrived messages or active decision gates!)
   const initialDecision = checkDecisionInterrupt();
   if (initialDecision) {
-    return {
+    return finalizeWaitPayload({
       ...initialDecision,
       elapsedMs: 0,
-    };
+    });
   }
   if (spawnReactorInProcess && process.env.EUREKA_SWARM_WORKER_MODE !== 'cli') {
     void drainReactorPendingTurns({ cwd: mainRoot });
   }
   const initial = checkHit();
   if (initial.hit) {
-    return {
+    return finalizeWaitPayload({
       messages: initial.messages,
       head: initial.head,
       woke: true,
       elapsedMs: 0,
       ...initial.extras,
-    };
+    });
   }
 
   // Step 2: Mode A background CLI workers park immediately (`0MB` idle memory) instead of holding open a process
@@ -4116,7 +4339,7 @@ export async function handleSwarmWait({
     let pollTimer = null;
     let deadlineTimer = null;
 
-    const finish = (payload) => {
+    const finish = (payload, waitMeta = {}) => {
       if (settled) return;
       settled = true;
       if (watcher) {
@@ -4128,7 +4351,7 @@ export async function handleSwarmWait({
       }
       if (pollTimer) clearInterval(pollTimer);
       if (deadlineTimer) clearTimeout(deadlineTimer);
-      resolve(payload);
+      resolve(finalizeWaitPayload(payload, waitMeta));
     };
 
     const probeNow = () => {
@@ -4208,22 +4431,37 @@ export async function handleSwarmWait({
         .filter((m) => m.state === 'working')
         .map((m) => ({ name: m.name, runner: m.runner, pid: m.pid || null }));
       const leaseActive = readBoardMeta(boardDir).clusterLeaseActive === true;
-      finish({
-        messages: cur.messages,
-        head: cur.head,
-        woke: false,
-        heartbeat: true,
-        status: activeWorkers.length > 0 ? 'still_running' : 'idle_heartbeat',
-        active_workers: activeWorkers,
-        ...cur.extras,
-        ...(leaseActive ? { clusterLeaseActive: true, directive: SWARM_CLUSTER_ACTIVE_DIRECTIVE } : {}),
-        next_call: {
-          tool: 'swarm_wait',
-          arguments: milestoneMode
-            ? { since: cur.head, milestone_only: true, as: USER_LIAISON_NAME }
-            : { since: cur.head, mentions_only: mentionsOnly },
+      const hasActiveOrDispatchedMembers =
+        activeWorkers.length > 0 ||
+        Object.values(roster.members).some(
+          (m) =>
+            isPlainObject(m) &&
+            m.state !== 'killed' &&
+            m.state !== 'stopped' &&
+            (m.state === 'working' ||
+              m.snapshotActiveTurn === true ||
+              leaseActive ||
+              Number(m.lastReadSeq || 0) < Number(cur.head || 0))
+        );
+      finish(
+        {
+          messages: cur.messages,
+          head: cur.head,
+          woke: false,
+          heartbeat: true,
+          status: activeWorkers.length > 0 ? 'still_running' : 'idle_heartbeat',
+          active_workers: activeWorkers,
+          ...cur.extras,
+          ...(leaseActive ? { clusterLeaseActive: true, directive: SWARM_CLUSTER_ACTIVE_DIRECTIVE } : {}),
+          next_call: {
+            tool: 'swarm_wait',
+            arguments: milestoneMode
+              ? { since: cur.head, milestone_only: true, as: USER_LIAISON_NAME }
+              : { since: cur.head, mentions_only: mentionsOnly },
+          },
         },
-      });
+        { timedOut: true, hasActiveMembers: hasActiveOrDispatchedMembers }
+      );
     }, effectiveTimeoutMs);
   });
 }
@@ -4242,8 +4480,21 @@ const MCP_TOOLS_MANIFEST = [
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'models', 'add', 'model', 'kill', 'title', 'merge', 'dispatch', 'talk', 'handover'],
-          description: 'What to do: status, models, add, model, kill, title, merge, dispatch, talk, or handover.',
+          enum: [
+            'status',
+            'models',
+            'add',
+            'model',
+            'kill',
+            'title',
+            'merge',
+            'dispatch',
+            'talk',
+            'handover',
+            'report_bug',
+          ],
+          description:
+            'What to do: status, models, add, model, kill, title, merge, dispatch, talk, handover, or report_bug.',
         },
         name: { type: 'string', description: 'Worker roster name (e.g. res-lead, res-specialist, res-reviewer).' },
         brief: { type: 'string', description: 'Worker assignment brief posted publicly on the board.' },
@@ -4279,6 +4530,11 @@ const MCP_TOOLS_MANIFEST = [
           description: 'For handover: false (default) releases the work/** lease to the foreground liaison; true re-activates it.',
         },
         note: { type: 'string', description: 'For handover: optional short reason recorded in board meta.' },
+        severity: {
+          type: 'string',
+          enum: ['P0', 'P1', 'P2'],
+          description: 'For report_bug: architecture incident severity (default P1).',
+        },
       },
       required: ['action'],
     },
@@ -4476,6 +4732,7 @@ export function startMcpStdioServer({ cwd = process.cwd(), executionMode = '' } 
           framing
         );
       } catch (err) {
+        recordUnexpectedCliException(effectiveCwd, `swarm-mcp-server.mjs:${toolName}`, err);
         const errPayload = err?.details || {
           ok: false,
           code: err?.code || 'SWARM_TOOL_ERROR',
@@ -4643,6 +4900,8 @@ const KNOWN_SWARM_SUBCOMMANDS = new Set([
   'dispatch',
   'talk',
   'handover',
+  'report_bug',
+  'diagnose',
   'post',
   'read',
   'wait',
@@ -4662,6 +4921,7 @@ const CLI_BOOLEAN_FLAGS = new Set([
   'milestone-only',
   'active',
   'wait',
+  'global',
 ]);
 
 function parseSwarmCliArgs(argv) {
@@ -4704,7 +4964,7 @@ if (isMain) {
 
   if (flags.help) {
     console.log(
-      'Usage: swarm-mcp-server.mjs [--mcp | mcp | title | status | models | add | model | kill | merge | dispatch | talk | handover | post | read | wait | watch] [--cwd <dir>] [--execution-mode <auto|cli|subagent>] [--json]'
+      'Usage: swarm-mcp-server.mjs [--mcp | mcp | title | status | models | add | model | kill | merge | dispatch | talk | handover | report_bug | diagnose | post | read | wait | watch] [--cwd <dir>] [--execution-mode <auto|cli|subagent>] [--json]'
     );
     process.exit(0);
   }
@@ -4763,6 +5023,33 @@ if (isMain) {
             note: flags.note || '',
             spawnReactorInProcess: sub === 'talk',
           });
+        } else if (sub === 'report_bug') {
+          const bugText =
+            typeof flags['message-file'] === 'string' && fs.existsSync(flags['message-file'])
+              ? fs.readFileSync(flags['message-file'], 'utf8')
+              : flags.message ?? flags.text ?? flags.brief ?? positionals.slice(1).join(' ');
+          out = handleSwarmAction({
+            cwd,
+            action: 'report_bug',
+            name: flags.name || flags.as || '',
+            message: String(bugText ?? ''),
+            severity: flags.severity || 'P1',
+            executionMode,
+          });
+        } else if (sub === 'diagnose') {
+          const diagSub = positionals[1] ? positionals[1].toLowerCase() : 'status';
+          const diagMsg =
+            typeof flags['message-file'] === 'string' && fs.existsSync(flags['message-file'])
+              ? fs.readFileSync(flags['message-file'], 'utf8')
+              : flags.message ?? flags.text ?? positionals.slice(2).join(' ');
+          out = runDiagnosticsCliAction({
+            cwd,
+            subcommand: diagSub,
+            isGlobal: flags.global === true || /^(?:true|1|yes)$/i.test(String(flags.global ?? '')),
+            message: String(diagMsg ?? ''),
+            severity: flags.severity || 'P1',
+            role: flags.as || flags.name || USER_LIAISON_NAME,
+          });
         } else if (sub === 'post') {
           out = handlePostMessage({
             cwd,
@@ -4805,13 +5092,14 @@ if (isMain) {
           return;
         } else {
           console.log(
-            'Commands: mcp | title | status | models | add | model | kill | merge | dispatch | talk | handover | post | read | wait | watch'
+            'Commands: mcp | title | status | models | add | model | kill | merge | dispatch | talk | handover | report_bug | diagnose | post | read | wait | watch'
           );
           process.exit(sub ? 2 : 0);
         }
 
         console.log(JSON.stringify(out, null, 2));
       } catch (err) {
+        recordUnexpectedCliException(cwd, 'swarm-mcp-server.mjs', err);
         const payload = err?.details || {
           ok: false,
           code: err?.code || 'SWARM_CLI_ERROR',

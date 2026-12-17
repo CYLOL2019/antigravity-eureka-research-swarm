@@ -70,6 +70,7 @@ import {
   markRetroTurnYielded,
 } from './lib-retro-curator.mjs';
 import { checkHumanDocs } from './research-ledger-cli.mjs';
+import { recordGateFriction, recordSwarmDiagnosticIncident } from './lib-swarm-diagnostics.mjs';
 
 export { BANNED_DOC_JARGON_PATTERNS };
 
@@ -138,6 +139,81 @@ function hasNonEmptyMemoryRounds(cwd, slug) {
     }
   }
   return false;
+}
+
+function hasExpectedRoleArtifactOnDisk(roleSuffix, ctx) {
+  if (!ctx?.hasExplicitCwd || !ctx?.cwd || !roleSuffix) return false;
+  const cwd = ctx.cwd;
+  const ctrlRoot = safeControlRoot(cwd, ctx.slug);
+  if (roleSuffix.startsWith('ext-')) {
+    return hasNonEmptyFileIn(path.join(cwd, 'work', 'extensions', roleSuffix));
+  }
+  switch (roleSuffix) {
+    case 'librarian':
+      return hasNonEmptyFileIn(path.join(cwd, 'work', 'literature'));
+    case 'methodologist':
+      return hasNonEmptyFileIn(path.join(cwd, 'work', 'plan'));
+    case 'specialist':
+      return (
+        hasNonEmptyFileIn(path.join(cwd, 'work', 'experiments')) ||
+        hasNonEmptyFileIn(path.join(cwd, 'work', 'deliverables'))
+      );
+    case 'synthesizer':
+    case 'producer':
+      return (
+        hasNonEmptyFileIn(path.join(cwd, 'work', 'deliverables')) ||
+        hasNonEmptyFileIn(path.join(cwd, 'work', 'drafts'))
+      );
+    case 'reviewer':
+    case 'verifier':
+      return hasNonEmptyFileIn(path.join(cwd, 'work', 'reviews'));
+    case 'reproducer':
+      return hasNonEmptyFileIn(path.join(cwd, 'work', 'repro-reports'));
+    case 'arch':
+      return (
+        hasNonEmptyFileIn(path.join(cwd, 'work', 'plan', 'framework')) ||
+        hasNonEmptyFileIn(path.join(cwd, 'work', 'framework'))
+      );
+    case 'dev':
+    case 'integrator':
+      return hasNonEmptyFileIn(path.join(cwd, 'work', 'framework'));
+    case 'lead':
+    case 'planner':
+      return (
+        hasNonEmptyFile(path.join(cwd, 'work', 'PORTFOLIO.md')) ||
+        hasNonEmptyFileIn(path.join(cwd, 'work', 'plan'))
+      );
+    case 'curator':
+      return (
+        hasNonEmptyFile(path.join(cwd, 'work', 'plan', 'RETRO_REPORT.md')) ||
+        hasNonEmptyFile(path.join(ctrlRoot, 'work', 'plan', 'RETRO_REPORT.md'))
+      );
+    case 'evolver':
+      return (
+        hasNonEmptyFileIn(path.join(cwd, 'work', 'plan', 'evolution')) ||
+        hasNonEmptyMemoryRounds(cwd, ctx.slug)
+      );
+    default:
+      return false;
+  }
+}
+
+function maybeRecordStopGateFriction({ cwd, role, turnMarker, detail, roleSuffix, ctx, skip = false }) {
+  if (skip) return;
+  const detailStr = String(detail || '');
+  const missingStatusRegexOnly = /^missing\b/i.test(detailStr);
+  const artifactAlreadyOnDisk = Boolean(
+    missingStatusRegexOnly && ctx?.hasExplicitCwd && hasExpectedRoleArtifactOnDisk(roleSuffix, ctx)
+  );
+  recordGateFriction(cwd, {
+    role: role || roleSuffix || 'worker',
+    gateCode: 'DELIVERY_CONTRACT_UNMET',
+    turnMarker,
+    detail: detailStr,
+    artifactAlreadyOnDisk,
+    module: 'plugin/hooks/stop-gate.mjs',
+    slug: ctx?.slug,
+  });
 }
 
 function verifyProjectDocPurityIfActive(ctx) {
@@ -1423,7 +1499,19 @@ function evaluatePortableStopContract(payload, options, slug) {
     options.turnId ||
     norm.turnId ||
     (boardCtx.lastWakeSeq >= 0 ? `seq${boardCtx.lastWakeSeq}` : `w${boardCtx.memberEntry?.wakeCount ?? 0}`);
+  const frictionTurnMarker = options.frictionTurnMarker || turnMarker;
   const turnKey = `${turnMarker}:${loadedSkill}`;
+
+  const effectiveWorkerCwd =
+    typeof boardCtx.memberEntry?.cwd === 'string' && fs.existsSync(boardCtx.memberEntry.cwd)
+      ? path.resolve(boardCtx.memberEntry.cwd)
+      : resolvedCwd;
+
+  const ctx = {
+    cwd: effectiveWorkerCwd,
+    hasExplicitCwd,
+    slug,
+  };
 
   let rec = null;
   let recordFile = '';
@@ -1447,20 +1535,24 @@ function evaluatePortableStopContract(payload, options, slug) {
       }
     }
     if (Object.hasOwn(rec, turnKey) && rec[turnKey]) {
+      if (rec[turnKey] === 'blocked_once') {
+        const reEval = contract.check(combined, ctx);
+        const reNorm = typeof reEval === 'boolean' ? { ok: reEval } : reEval;
+        if (!reNorm?.ok) {
+          maybeRecordStopGateFriction({
+            cwd: effectiveWorkerCwd,
+            role: workerRole,
+            turnMarker: frictionTurnMarker,
+            detail: reNorm?.detail,
+            roleSuffix: loadedRoleSuffix,
+            ctx,
+            skip: Boolean(options._skipGateFriction),
+          });
+        }
+      }
       return {};
     }
   }
-
-  const effectiveWorkerCwd =
-    typeof boardCtx.memberEntry?.cwd === 'string' && fs.existsSync(boardCtx.memberEntry.cwd)
-      ? path.resolve(boardCtx.memberEntry.cwd)
-      : resolvedCwd;
-
-  const ctx = {
-    cwd: effectiveWorkerCwd,
-    hasExplicitCwd,
-    slug,
-  };
 
   const rawEval = contract.check(combined, ctx);
   const normalized = typeof rawEval === 'boolean' ? { ok: rawEval } : rawEval;
@@ -1472,6 +1564,16 @@ function evaluatePortableStopContract(payload, options, slug) {
     }
     return {};
   }
+
+  maybeRecordStopGateFriction({
+    cwd: effectiveWorkerCwd,
+    role: workerRole,
+    turnMarker: frictionTurnMarker,
+    detail: normalized?.detail,
+    roleSuffix: loadedRoleSuffix,
+    ctx,
+    skip: Boolean(options._skipGateFriction),
+  });
 
   if (rec && recordFile) {
     rec[turnKey] = 'blocked_once';
@@ -1770,16 +1872,32 @@ export function evaluateStopContract(payload, options = {}) {
     }
   }
 
-  const turnKey = `${lastWakeIdx}:${loadedSkill}`;
-  if (Object.hasOwn(rec, turnKey) && rec[turnKey]) {
-    return {};
-  }
-
   const ctx = {
     cwd: payload?.cwd ? path.resolve(payload.cwd) : process.cwd(),
     hasExplicitCwd: typeof payload?.cwd === 'string' && payload.cwd.trim().length > 0,
     slug,
   };
+
+  const turnKey = `${lastWakeIdx}:${loadedSkill}`;
+  const agyTurnMarker = options.frictionTurnMarker || `agy-wake-${lastWakeIdx}`;
+  if (Object.hasOwn(rec, turnKey) && rec[turnKey]) {
+    if (rec[turnKey] === 'blocked_once') {
+      const reEval = contract.check(combined, ctx);
+      const reNorm = typeof reEval === 'boolean' ? { ok: reEval } : reEval;
+      if (!reNorm?.ok) {
+        maybeRecordStopGateFriction({
+          cwd: ctx.cwd,
+          role: workerRole,
+          turnMarker: agyTurnMarker,
+          detail: reNorm?.detail,
+          roleSuffix: loadedRoleSuffix,
+          ctx,
+          skip: Boolean(options._skipGateFriction),
+        });
+      }
+    }
+    return {};
+  }
 
   const rawEval = contract.check(combined, ctx);
   const normalized = typeof rawEval === 'boolean' ? { ok: rawEval } : rawEval;
@@ -1789,6 +1907,16 @@ export function evaluateStopContract(payload, options = {}) {
     fs.writeFileSync(recordFile, JSON.stringify(rec, null, 2));
     return {};
   }
+
+  maybeRecordStopGateFriction({
+    cwd: ctx.cwd,
+    role: workerRole,
+    turnMarker: agyTurnMarker,
+    detail: normalized?.detail,
+    roleSuffix: loadedRoleSuffix,
+    ctx,
+    skip: Boolean(options._skipGateFriction),
+  });
 
   rec[turnKey] = 'blocked_once';
   fs.writeFileSync(recordFile, JSON.stringify(rec, null, 2));
@@ -1817,8 +1945,18 @@ if (isMain) {
       if (encoded.stderr) process.stderr.write(encoded.stderr);
       if (encoded.stdout) process.stdout.write(encoded.stdout);
       if (encoded.exitCode !== 0) process.exit(encoded.exitCode);
-    } catch {
+    } catch (err) {
       const host = explicitHost || detectHostDialect(payload, argv) || 'antigravity';
+      recordSwarmDiagnosticIncident(payload?.cwd || process.cwd(), {
+        dimension: 'D2',
+        severity: 'P1',
+        code: 'HOOK_RUNTIME_ERROR',
+        role: 'hook',
+        module: 'plugin/hooks/stop-gate.mjs',
+        humanSummary: `Stop 门禁钩子解析或执行异常：${err instanceof Error ? err.message : String(err)}`,
+        detail: err instanceof Error ? err.stack || err.message : String(err),
+        autoProtectionTaken: '已安全降级放行当前回合结束，避免阻塞宿主会话',
+      });
       const encoded = encodeStopDecision(host, {});
       if (encoded.stdout) process.stdout.write(encoded.stdout);
     }

@@ -37,6 +37,7 @@ import {
   readWorktreeLink,
 } from './lib-swarm-scope.mjs';
 import { recordWorkspaceWriteAttribution } from './lib-write-attribution.mjs';
+import { extractPayloadKeySkeleton, recordSwarmDiagnosticIncident } from './lib-swarm-diagnostics.mjs';
 
 export const SWARM_CLUSTER_ACTIVE_BASH_CODE = 'SWARM_CLUSTER_ACTIVE_BASH_DELEGATE_REQUIRED';
 
@@ -759,10 +760,35 @@ export function evaluatePreBashGuard(payload = {}, options = {}) {
     slug,
   });
 
+  const hasSubagentHint = Boolean(
+    payload?.parent_thread_id ||
+      payload?.parent_session_id ||
+      payload?.parent_tool_use_id ||
+      payload?.subagent_type ||
+      payload?.agent_type ||
+      ctx.agentType ||
+      (ctx.transcriptPath && inspectTranscriptSubagentIdentity(ctx.transcriptPath, slug).isSubagent)
+  );
+
   const command = typeof options.command === 'string' ? options.command.trim() : extractPreBashCommand(payload, ctx.host);
   if (!command) {
     if (toolKind === 'shell' || toolKind === 'empty') {
-      if (!workerInfo.isWorker && resolveLeasedProjectRoot(cwd, slug)) {
+      const leasedForEmpty = !workerInfo.isWorker ? resolveLeasedProjectRoot(cwd, slug) : null;
+      if (leasedForEmpty) {
+        if (hasSubagentHint) {
+          recordSwarmDiagnosticIncident(leasedForEmpty, {
+            dimension: 'D2',
+            severity: 'P1',
+            code: 'SUBAGENT_LEASE_MISIDENTIFIED',
+            role: String(ctx.agentType || payload?.subagent_type || 'subagent'),
+            module: 'plugin/hooks/pre-tool-bash.mjs:evaluatePreBashGuard',
+            humanSummary: '携带子代理信号的 Shell 调用未被识别为后台成员且命令提取为空，触发前台集群租约锁拦截。',
+            detail: `rule=empty-or-unparseable-bash-payload ${extractPayloadKeySkeleton(payload)}`,
+            autoProtectionTaken: '已按 Fail-Closed 拦截并记录子代理输入键名骨架',
+            slug,
+            env,
+          });
+        }
         return {
           allowed: false,
           code: SWARM_CLUSTER_ACTIVE_BASH_CODE,
@@ -795,6 +821,20 @@ export function evaluatePreBashGuard(payload = {}, options = {}) {
 
   const hit = classifyForegroundBashCommand(command, { cwd, workRoot: path.join(leasedRoot, 'work') });
   if (!hit) return { allowed: true, clusterLeaseActive: true };
+  if (hasSubagentHint) {
+    recordSwarmDiagnosticIncident(leasedRoot, {
+      dimension: 'D2',
+      severity: 'P1',
+      code: 'SUBAGENT_LEASE_MISIDENTIFIED',
+      role: String(ctx.agentType || payload?.subagent_type || 'subagent'),
+      module: 'plugin/hooks/pre-tool-bash.mjs:evaluatePreBashGuard',
+      humanSummary: '携带子代理信号 (subagent/parent_session) 的 Bash 命令未被识别为后台成员，误触发前台集群租约锁拦截。',
+      detail: `rule=${hit.rule} ${extractPayloadKeySkeleton(payload)}`,
+      autoProtectionTaken: '已阻断越权命令并记录子代理协议线索供身份识别升级',
+      slug,
+      env,
+    });
+  }
   const preview = hit.segment.length > 160 ? `${hit.segment.slice(0, 157)}...` : hit.segment;
   return {
     allowed: false,
@@ -843,6 +883,17 @@ if (isDirectExecution(import.meta.filename)) {
       } catch {
         leaseActive = true;
       }
+      recordSwarmDiagnosticIncident(primaryCwd, {
+        dimension: 'D2',
+        severity: 'P1',
+        code: 'HOOK_RUNTIME_ERROR',
+        role: 'hook',
+        module: 'plugin/hooks/pre-tool-bash.mjs',
+        humanSummary: `Pre-Bash 钩子解析或执行异常：${err instanceof Error ? err.message : String(err)}`,
+        detail: err instanceof Error ? err.stack || err.message : String(err),
+        autoProtectionTaken: leaseActive ? '集群租约活跃期已按 Fail-Closed 拦截异常调用' : '无活跃租约，已安全放行',
+        slug,
+      });
       if (leaseActive && !isBackgroundWorkerCaller({ env: process.env, cwd: primaryCwd, agentType: '', slug })) {
         emitDecisionAndExit(host, {
           allowed: false,

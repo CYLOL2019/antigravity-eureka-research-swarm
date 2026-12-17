@@ -113,6 +113,7 @@ import {
   writeRetroGovernanceSeal,
 } from './lib-retro-curator.mjs';
 import { promoteRecentWorkspaceStickySession } from './lib-sticky-session.mjs';
+import { recordUnexpectedCliException } from './lib-swarm-diagnostics.mjs';
 
 export {
   applyRetro,
@@ -6757,6 +6758,7 @@ if (isMain) {
       process.exit(cmd ? 2 : 0);
     }
   } catch (err) {
+    recordUnexpectedCliException(cwd, 'research-ledger-cli.mjs', err);
     const code = err?.code || 'LEDGER_ERROR';
     const message = err instanceof Error ? err.message : String(err);
     if (asJson) {

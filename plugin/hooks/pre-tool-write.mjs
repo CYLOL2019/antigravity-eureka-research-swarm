@@ -20,6 +20,7 @@ import {
 import {
   checkSwarmOwnership,
   inspectTranscriptSubagentIdentity,
+  isPlainObject,
   isSwarmClusterLeaseActive,
   ownershipFilePath,
   pluginSlug,
@@ -29,6 +30,7 @@ import {
 } from './lib-swarm-scope.mjs';
 import { recordHostHookSessionStamp } from './lib-decision-gate.mjs';
 import { recordWorkspaceWriteAttribution } from './lib-write-attribution.mjs';
+import { extractPayloadKeySkeleton, recordSwarmDiagnosticIncident } from './lib-swarm-diagnostics.mjs';
 
 function emitDecisionAndExit(host, decision) {
   const encoded = encodePreWriteDecision(host, decision);
@@ -113,6 +115,8 @@ process.stdin.on('end', () => {
         payload?.parent_thread_id ||
         payload?.parent_session_id ||
         payload?.parent_tool_use_id ||
+        payload?.subagent_type ||
+        payload?.agent_type ||
         ctx.agentType
     );
     if (!hasSubagentPayloadHint) {
@@ -125,7 +129,22 @@ process.stdin.on('end', () => {
     const targets = extractPreWriteTargets(payload, ctx.host);
 
     if (targets.length === 0) {
-      if (isWriteOrPatchToolPayload(payload) && safeHasActiveWorkspaceGuard(ctx.cwd, ctx.sessionId)) {
+      const hasGuard = safeHasActiveWorkspaceGuard(ctx.cwd, ctx.sessionId);
+      if (isPlainObject(payload) && Object.keys(payload).length > 0 && isWriteOrPatchToolPayload(payload)) {
+        recordSwarmDiagnosticIncident(ctx.cwd, {
+          dimension: 'D7',
+          severity: 'P2',
+          code: 'HOST_WRITE_PAYLOAD_SCHEMA_DRIFT',
+          role: subInfo.role || 'foreground',
+          module: 'plugin/hooks/pre-tool-write.mjs',
+          humanSummary: `宿主 (${ctx.host}) 触发了写文件钩子，但未能提取出目标路径字段（宿主工具输入协议可能发生字段漂移）。`,
+          detail: `host=${ctx.host} ${extractPayloadKeySkeleton(payload)}`,
+          autoProtectionTaken: hasGuard
+            ? '活跃守护下已按 Fail-Closed 安全拒止该未知结构写入'
+            : '非受控目录已安全放行，仅记录键名骨架（不含任何代码或提示词正文）',
+        });
+      }
+      if (isWriteOrPatchToolPayload(payload) && hasGuard) {
         emitDecisionAndExit(ctx.host, {
           allowed: false,
           reason: `[${pluginSlug()}-lock] Malformed or unparseable write/patch payload rejected while active guard is present (fail closed).`,
@@ -149,6 +168,22 @@ process.stdin.on('end', () => {
       });
       if (res.resolvedRole) resolvedRoleForAttr = res.resolvedRole;
       if (!res.allowed) {
+        if (
+          hasSubagentPayloadHint &&
+          (res.code === 'SWARM_CLUSTER_ACTIVE_DELEGATE_VIA_CONTROLLER' ||
+            String(res.reason || '').includes('SWARM_CLUSTER_ACTIVE_'))
+        ) {
+          recordSwarmDiagnosticIncident(ctx.cwd, {
+            dimension: 'D2',
+            severity: 'P1',
+            code: 'SUBAGENT_LEASE_MISIDENTIFIED',
+            role: resolvedRoleForAttr || String(ctx.agentType || payload?.subagent_type || 'subagent'),
+            module: 'plugin/hooks/pre-tool-write.mjs',
+            humanSummary: '携带子代理信号的写文件请求未被识别为后台成员，误触发前台集群租约锁拦截。',
+            detail: `host=${ctx.host} target=${target.filePath} ${extractPayloadKeySkeleton(payload)}`,
+            autoProtectionTaken: '已阻断未认证写入并记录子代理协议字段线索供身份适配器升级',
+          });
+        }
         if (safeHasActiveWorkspaceGuard(ctx.cwd, ctx.sessionId)) {
           recordWorkspaceWriteAttribution(ctx.cwd, {
             actorRole: resolvedRoleForAttr,
@@ -182,7 +217,18 @@ process.stdin.on('end', () => {
     const fallbackHost = explicitHost || detectHostDialect(payload, process.argv.slice(2)) || 'antigravity';
     const cwd = payload?.cwd || process.cwd();
     const convId = String(payload?.conversationId || payload?.session_id || payload?.conversation_id || '');
-    if (safeHasActiveWorkspaceGuard(cwd, convId)) {
+    const hasGuard = safeHasActiveWorkspaceGuard(cwd, convId);
+    recordSwarmDiagnosticIncident(cwd, {
+      dimension: 'D2',
+      severity: 'P1',
+      code: 'HOOK_RUNTIME_ERROR',
+      role: 'hook',
+      module: 'plugin/hooks/pre-tool-write.mjs',
+      humanSummary: `Pre-Write 钩子执行出现运行时或输入解析异常：${err instanceof Error ? err.message : String(err)}`,
+      detail: err instanceof Error ? err.stack || err.message : String(err),
+      autoProtectionTaken: hasGuard ? '活跃守护下已按 Fail-Closed 拦截该次写入' : '非受控目录已安全放行',
+    });
+    if (hasGuard) {
       emitDecisionAndExit(fallbackHost, {
         allowed: false,
         reason: `[swarm-hook] Hook error while active guard is present (fail closed): ${err instanceof Error ? err.message : String(err)}`,

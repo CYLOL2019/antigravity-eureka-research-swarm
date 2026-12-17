@@ -551,7 +551,7 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
   assert.equal(val.warnings.length, 0, val.warnings.join('; '));
 
   const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8'));
-  assert.equal(manifest.version, '2.4.2');
+  assert.equal(manifest.version, '2.5.0');
 
   const agentsMd = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
   assert.equal(agentsMd.trimStart().startsWith('---'), false);
@@ -671,15 +671,133 @@ test('T140b. [v2.2 Wisdom Hub Survival] <home>/.eureka-research-swarm/wisdom/ is
     assert.equal(dryPurgeOut.removedPaths.includes(path.resolve(wisdomDir)), true);
     assert.equal(fs.existsSync(userCardPath), true);
 
-    // 4. Explicit --purge-wisdom deletes wisdom/ and includes it in removedPaths
+    // 4. Explicit --purge-wisdom deletes wisdom/ and includes it in removedPaths (preserving diagnostics/ until --purge-diagnostics)
     const realPurge = runNodeScript(UNINSTALL_CLI, ['--home', tmpHome, '--purge-wisdom', '--json']);
     assert.equal(realPurge.status, 0, realPurge.stderr);
     const realPurgeOut = JSON.parse(realPurge.stdout);
     assert.equal(realPurgeOut.purgeWisdom, true);
+    assert.equal(realPurgeOut.purgeDiagnostics, false);
     assert.equal(realPurgeOut.removedPaths.includes(path.resolve(wisdomDir)), true);
     assert.equal(fs.existsSync(wisdomDir), false);
-    assert.equal(fs.existsSync(hubRoot), false);
+    assert.equal(fs.existsSync(path.join(hubRoot, 'diagnostics')), true);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('T140c. [v2.5 Diagnostics Blackbox Survival & Doctor Version Alignment] install creates diagnostics/reports, --doctor checks diagnostics-hub-ready & host version drift, normal uninstall preserves diagnostics/latest.md, and --purge-diagnostics deletes it', () => {
+  const tmpHome = makeTmpDir('eureka-t140c-home-');
+  const tmpHomeCli = makeTmpDir('eureka-t140c-cli-home-');
+  try {
+    const inst = installEurekaSwarm({
+      homeDir: tmpHome,
+      targets: 'antigravity,claude,codex,gemini',
+      skipTests: true,
+    });
+    assert.equal(inst.ok, true);
+
+    const hubRoot = path.join(tmpHome, `.${SLUG}`);
+    const diagnosticsDir = path.join(hubRoot, 'diagnostics');
+    const reportsDir = path.join(diagnosticsDir, 'reports');
+    const receiptPath = path.join(hubRoot, 'install-receipt.json');
+    assert.equal(fs.existsSync(diagnosticsDir), true);
+    assert.equal(fs.existsSync(reportsDir), true);
+
+    // 1. diagnostics/ must NEVER be listed in install-receipt.json ownedPaths
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    assert.equal(
+      receipt.ownedPaths.some((entry) => path.resolve(entry.path).startsWith(path.resolve(diagnosticsDir))),
+      false,
+      'diagnostics/ must never be recorded as an installer-owned path'
+    );
+
+    // 2. Seed mock diagnostics/latest.md + index.jsonl + reports/INC-001.md and verify --doctor reports [PASS] diagnostics-hub-ready with incident count
+    const latestReportPath = path.join(diagnosticsDir, 'latest.md');
+    const archivedReportPath = path.join(reportsDir, 'INC-001.md');
+    const indexJsonlPath = path.join(diagnosticsDir, 'index.jsonl');
+    const mockReport = '# SWARM BUG REPORT\n- Code: UNMERGED_DONE_WORKTREE\n- Token: [REDACTED]\n';
+    fs.writeFileSync(latestReportPath, mockReport, 'utf8');
+    fs.writeFileSync(archivedReportPath, mockReport, 'utf8');
+    fs.writeFileSync(
+      indexJsonlPath,
+      `${JSON.stringify({ fingerprint: 'abc123456789', code: 'UNMERGED_DONE_WORKTREE' })}\n${JSON.stringify({ fingerprint: 'def987654321', code: 'HOOK_SCHEMA_DRIFT' })}\n`,
+      'utf8'
+    );
+
+    const docTextCli = runNodeScript(INSTALL_CLI, ['--home', tmpHome, '--doctor']);
+    assert.equal(docTextCli.status, 0, docTextCli.stderr || docTextCli.stdout);
+    assert.match(docTextCli.stdout, /\[PASS\] diagnostics-hub-ready: .*2 recorded incident\(s\)/);
+
+    // 3. Doctor flags half-upgraded host version drift (e.g. Antigravity or Gemini manifest out of sync with runtime/plugin.json)
+    const agyManifestPath = path.join(tmpHome, '.gemini', 'config', 'plugins', SLUG, 'plugin.json');
+    const origAgyManifest = fs.readFileSync(agyManifestPath, 'utf8');
+    const driftedAgy = { ...JSON.parse(origAgyManifest), version: '2.4.2' };
+    fs.writeFileSync(agyManifestPath, JSON.stringify(driftedAgy, null, 2) + '\n', 'utf8');
+
+    const driftedDoc = runEurekaDoctor({ homeDir: tmpHome });
+    assert.equal(driftedDoc.ok, false);
+    const runtimeCheck = driftedDoc.checks.find((c) => c.check === 'central-runtime-hub');
+    assert.equal(runtimeCheck.ok, false);
+    assert.match(runtimeCheck.detail, /Version drift detected: .*antigravity\(2\.4\.2\) != runtime\(2\.5\.0\)/);
+
+    fs.writeFileSync(agyManifestPath, origAgyManifest, 'utf8');
+    assert.equal(runEurekaDoctor({ homeDir: tmpHome }).ok, true);
+
+    // 3b. Doctor central-runtime-hub also verifies runtime/hooks/lib-swarm-diagnostics.mjs & lib-write-attribution.mjs exist
+    for (const requiredLib of ['lib-swarm-diagnostics.mjs', 'lib-write-attribution.mjs']) {
+      const libPath = path.join(hubRoot, 'runtime', 'hooks', requiredLib);
+      const savedLib = fs.readFileSync(libPath, 'utf8');
+      fs.unlinkSync(libPath);
+      const missingLibDoc = runEurekaDoctor({ homeDir: tmpHome });
+      assert.equal(missingLibDoc.ok, false);
+      assert.equal(missingLibDoc.checks.find((c) => c.check === 'central-runtime-hub').ok, false);
+      fs.writeFileSync(libPath, savedLib, 'utf8');
+      assert.equal(runEurekaDoctor({ homeDir: tmpHome }).ok, true);
+    }
+
+    // 4. Re-install (upgrade) and normal uninstall both preserve diagnostics/latest.md byte-for-byte
+    installEurekaSwarm({ homeDir: tmpHome, targets: 'antigravity,claude', skipTests: true });
+    assert.equal(fs.readFileSync(latestReportPath, 'utf8'), mockReport);
+
+    const normalUn = uninstallEurekaSwarm({ homeDir: tmpHome });
+    assert.equal(normalUn.ok, true);
+    assert.equal(normalUn.purgeDiagnostics, false);
+    assert.equal(normalUn.removedPaths.includes(path.resolve(diagnosticsDir)), false);
+    assert.equal(fs.existsSync(path.join(hubRoot, 'runtime')), false);
+    assert.equal(fs.existsSync(latestReportPath), true);
+    assert.equal(fs.readFileSync(latestReportPath, 'utf8'), mockReport);
+    assert.equal(fs.existsSync(archivedReportPath), true);
+
+    // 5. --dry-run --purge-diagnostics previews deletion without mutating disk
+    const dryPurge = runNodeScript(UNINSTALL_CLI, ['--home', tmpHome, '--purge-diagnostics', '--dry-run', '--json']);
+    assert.equal(dryPurge.status, 0, dryPurge.stderr);
+    const dryPurgeOut = JSON.parse(dryPurge.stdout);
+    assert.equal(dryPurgeOut.purgeDiagnostics, true);
+    assert.equal(dryPurgeOut.removedPaths.includes(path.resolve(diagnosticsDir)), true);
+    assert.equal(fs.existsSync(latestReportPath), true);
+
+    // 6. Programmatic uninstallEurekaSwarm({ purgeDiagnostics: true }) deletes diagnostics/ while preserving wisdom/
+    const progPurge = uninstallEurekaSwarm({ homeDir: tmpHome, purgeDiagnostics: true });
+    assert.equal(progPurge.ok, true);
+    assert.equal(progPurge.purgeDiagnostics, true);
+    assert.equal(progPurge.removedPaths.includes(path.resolve(diagnosticsDir)), true);
+    assert.equal(fs.existsSync(diagnosticsDir), false);
+    assert.equal(fs.existsSync(path.join(hubRoot, 'wisdom')), true);
+
+    // 7. CLI --purge-diagnostics + --purge-wisdom deletes both persistent hubs and cleans up empty hubRoot
+    installEurekaSwarm({ homeDir: tmpHomeCli, targets: 'antigravity', skipTests: true });
+    const cliDiagFile = path.join(tmpHomeCli, `.${SLUG}`, 'diagnostics', 'latest.md');
+    fs.writeFileSync(cliDiagFile, mockReport, 'utf8');
+    const cliPurge = runNodeScript(UNINSTALL_CLI, ['--home', tmpHomeCli, '--purge-wisdom', '--purge-diagnostics', '--json']);
+    assert.equal(cliPurge.status, 0, cliPurge.stderr);
+    const cliPurgeOut = JSON.parse(cliPurge.stdout);
+    assert.equal(cliPurgeOut.ok, true);
+    assert.equal(cliPurgeOut.purgeWisdom, true);
+    assert.equal(cliPurgeOut.purgeDiagnostics, true);
+    assert.equal(fs.existsSync(cliDiagFile), false);
+    assert.equal(fs.existsSync(path.join(tmpHomeCli, `.${SLUG}`)), false);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpHomeCli, { recursive: true, force: true });
   }
 });

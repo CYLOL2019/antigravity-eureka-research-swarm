@@ -50,6 +50,7 @@ import {
   releaseSlot,
 } from './research-ledger-cli.mjs';
 import { cleanupSessionState } from './swarm-lock-cli.mjs';
+import { recordUnexpectedCliException } from './lib-swarm-diagnostics.mjs';
 
 export const VALID_ALLOC_DECISIONS = new Set([
   'WAIT_CPU_RAM',
@@ -3159,6 +3160,7 @@ if (isMain) {
         process.exit(cmd ? 2 : 0);
       }
     } catch (err) {
+      recordUnexpectedCliException(cwd, 'resource-steward-cli.mjs', err);
       const code = err?.code || 'RESOURCE_STEWARD_ERROR';
       const message = err instanceof Error ? err.message : String(err);
       if (asJson) {

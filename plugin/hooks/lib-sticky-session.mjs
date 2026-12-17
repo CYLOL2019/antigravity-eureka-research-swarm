@@ -35,6 +35,7 @@ import {
   readWorktreeLink,
   stateRoot,
 } from './lib-swarm-scope.mjs';
+import { peekUnreadDiagnosticsSummary } from './lib-swarm-diagnostics.mjs';
 
 export const STICKY_RECENT_CWD_TTL_MS = 15 * 60 * 1000;
 export const STICKY_SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -563,6 +564,14 @@ export function buildStickyAutoRecallMessage({
       break;
   }
 
+  const unreadDiag = wsState?.projectRoot ? peekUnreadDiagnosticsSummary(wsState.projectRoot, { slug }) : null;
+  if (unreadDiag && unreadDiag.hasHighPriority) {
+    const mcpCliPath = `${rootPosix}/hooks/swarm-mcp-server.mjs`;
+    lines.push(
+      `- SWARM SELF-DIAGNOSTICS [${unreadDiag.highestSeverity} x${unreadDiag.unreadCount}]: Unread framework bug report at "${unreadDiag.projectReportRelPath}" (${unreadDiag.codes.join(', ')}). Mention its summary card at the end of your reply and run: node "${mcpCliPath}" diagnose ack --cwd "${projDir}" --json.`
+    );
+  }
+
   return lines.join('\n');
 }
 
@@ -664,6 +673,8 @@ export function evaluatePrePromptSticky(payload = {}, options = {}) {
 
   const wsState = inspectWorkspaceResearchState(cwd, slug);
   const isSessionStickyActive = isExplicit || Boolean(existing?.active === true);
+  const unreadHighDiag = wsState.hasProject ? peekUnreadDiagnosticsSummary(wsState.projectRoot, { slug }) : null;
+  const hasUnreadHighDiag = Boolean(unreadHighDiag && unreadHighDiag.hasHighPriority);
 
   // If user explicitly opted out earlier in this session and did not re-invoke $eureka-research-swarm, stay silent
   if (wasExplicitlyOptedOut && !isExplicit) {
@@ -677,8 +688,8 @@ export function evaluatePrePromptSticky(payload = {}, options = {}) {
     };
   }
 
-  // Ordinary non-research session with no open gate/lease -> <1ms silent exit
-  if (!isSessionStickyActive && !wsState.hasActiveGateOrLease) {
+  // Ordinary non-research session with no open gate/lease/unread-P0-P1 -> <1ms silent exit
+  if (!isSessionStickyActive && !wsState.hasActiveGateOrLease && !hasUnreadHighDiag) {
     return {
       inject: false,
       stickyActive: false,
@@ -708,9 +719,9 @@ export function evaluatePrePromptSticky(payload = {}, options = {}) {
     }
   }
 
-  // On Turn 1 when user already typed $eureka-research-swarm and no pre-existing gate/lease is open,
+  // On Turn 1 when user already typed $eureka-research-swarm and no pre-existing gate/lease/unread-P0-P1 is open,
   // stamp is saved for Turn 2..N without duplicating the skill prompt on Turn 1.
-  if (isExplicit && !wsState.hasActiveGateOrLease && hookEventName !== 'SessionStart') {
+  if (isExplicit && !wsState.hasActiveGateOrLease && !hasUnreadHighDiag && hookEventName !== 'SessionStart') {
     return {
       inject: false,
       action: 'activated',

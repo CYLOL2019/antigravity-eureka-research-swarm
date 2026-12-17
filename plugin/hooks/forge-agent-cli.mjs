@@ -33,6 +33,7 @@ import {
   findUnconsumedDecisionToken,
   requestOrRecordDecision,
 } from './lib-decision-gate.mjs';
+import { recordUnexpectedCliException } from './lib-swarm-diagnostics.mjs';
 
 const COLLISION_PREFIX_RE = /^(pm-|qa-|reviewer|coordinator|all|narrator|monitor|res-|fw-|role-foundry)/i;
 const EXT_COLLISION_RE = /^ext-(?:pm|qa|reviewer|coordinator)(?:$|-)/i;
@@ -746,6 +747,7 @@ if (isMain) {
       process.exit(cmd ? 2 : 0);
     }
   } catch (err) {
+    recordUnexpectedCliException(flags.cwd || process.cwd(), 'forge-agent-cli.mjs', err);
     const code = err?.code || 'FOUNDRY_ERROR';
     const message = err instanceof Error ? err.message : String(err);
     if (asJson) {

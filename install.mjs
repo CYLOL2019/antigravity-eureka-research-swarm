@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.3.0).
+ * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.5.0).
  *
  * Usage:
  *   node install.mjs                                   # Auto-detects installed CLIs/IDEs and configures all
@@ -485,6 +485,7 @@ export function installEurekaSwarm({
   const runtimeDir = path.join(hubRoot, 'runtime');
   const runtimeHooksDir = path.join(runtimeDir, 'hooks');
   const wisdomDir = path.join(hubRoot, 'wisdom');
+  const diagnosticsDir = path.join(hubRoot, 'diagnostics');
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
   const receipt = readExistingReceipt(receiptPath, meta);
   receipt.version = meta.version;
@@ -526,6 +527,29 @@ export function installEurekaSwarm({
           `Wisdom Hub initialization failed (exit ${initRes.status}):\n${initRes.stderr || initRes.stdout || 'unknown error'}`
         );
       }
+    }
+
+    // Non-destructively initialize persistent Swarm Self-Diagnostics Blackbox (<home>/.<slug>/diagnostics/reports) on global install.
+    // CRITICAL: NEVER pass diagnosticsDir to recordOwnedPath(receipt, ...), so diagnostics/ survives upgrades & normal uninstalls!
+    if (!hasWorkspace) {
+      const diagnosticsReportsDir = path.join(diagnosticsDir, 'reports');
+      let diagIsSymlink = false;
+      try {
+        diagIsSymlink = fs.lstatSync(diagnosticsDir).isSymbolicLink();
+      } catch {
+        diagIsSymlink = false;
+      }
+      if (!diagIsSymlink) {
+        try {
+          diagIsSymlink = fs.lstatSync(diagnosticsReportsDir).isSymbolicLink();
+        } catch {
+          diagIsSymlink = false;
+        }
+      }
+      if (diagIsSymlink) {
+        throw new Error(`Refusing symlinked diagnostics directory: ${diagnosticsDir}`);
+      }
+      fs.mkdirSync(diagnosticsReportsDir, { recursive: true });
     }
   }
 
@@ -1045,10 +1069,191 @@ export function installEurekaSwarm({
     workspaceDir: resolvedWorkspace || null,
     runtimeDir,
     wisdomDir,
+    diagnosticsDir,
     receiptPath,
     installedTargets: selectedTargets,
     deployed: deployedSummary,
     testsPassed,
+  };
+}
+
+function inspectDiagnosticsHubHealth(hubRoot) {
+  const diagnosticsDir = path.join(hubRoot, 'diagnostics');
+  const reportsDir = path.join(diagnosticsDir, 'reports');
+  const indexPath = path.join(diagnosticsDir, 'index.jsonl');
+  try {
+    let diagStat = null;
+    try {
+      diagStat = fs.lstatSync(diagnosticsDir);
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') throw err;
+    }
+
+    if (!diagStat) {
+      if (fs.existsSync(hubRoot)) {
+        const hubStat = fs.lstatSync(hubRoot);
+        if (hubStat.isSymbolicLink() || !hubStat.isDirectory()) {
+          return {
+            ok: false,
+            incidentCount: 0,
+            detail: `Diagnostics hub parent is invalid or symlinked at ${hubRoot}`,
+          };
+        }
+      }
+      return {
+        ok: true,
+        incidentCount: 0,
+        detail: `Swarm Diagnostics Hub creatable at ${diagnosticsDir} (0 recorded incidents)`,
+      };
+    }
+
+    if (diagStat.isSymbolicLink() || !diagStat.isDirectory()) {
+      return {
+        ok: false,
+        incidentCount: 0,
+        detail: `Invalid or symlinked diagnostics directory at ${diagnosticsDir}`,
+      };
+    }
+
+    let reportsStat = null;
+    try {
+      reportsStat = fs.lstatSync(reportsDir);
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') throw err;
+    }
+    if (reportsStat && (reportsStat.isSymbolicLink() || !reportsStat.isDirectory())) {
+      return {
+        ok: false,
+        incidentCount: 0,
+        detail: `Invalid or symlinked diagnostics reports directory at ${reportsDir}`,
+      };
+    }
+
+    let incidentCount = 0;
+    let indexStat = null;
+    try {
+      indexStat = fs.lstatSync(indexPath);
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') throw err;
+    }
+    if (indexStat) {
+      if (indexStat.isSymbolicLink() || !indexStat.isFile()) {
+        return {
+          ok: false,
+          incidentCount: 0,
+          detail: `Invalid or symlinked diagnostics index at ${indexPath}`,
+        };
+      }
+      const rawLines = fs
+        .readFileSync(indexPath, 'utf8')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      incidentCount = rawLines.length;
+    }
+
+    return {
+      ok: true,
+      incidentCount,
+      detail: `Swarm Diagnostics Hub ready at ${diagnosticsDir} (${incidentCount} recorded incident(s))`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      incidentCount: 0,
+      detail: `Diagnostics hub check failed at ${diagnosticsDir}: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+function inspectInstalledVersionAlignment({ meta, hubRoot, runtimeDir, resolvedHome, resolvedWorkspace }) {
+  const runtimeManifestPath = path.join(runtimeDir, 'plugin.json');
+  if (!fs.existsSync(runtimeManifestPath)) {
+    return {
+      ok: false,
+      runtimeVersion: null,
+      detail: `Missing runtime plugin manifest at ${runtimeManifestPath}`,
+    };
+  }
+
+  let runtimeVersion = '';
+  try {
+    const parsed = sanitizePlainObject(JSON.parse(fs.readFileSync(runtimeManifestPath, 'utf8')));
+    runtimeVersion = typeof parsed.version === 'string' ? parsed.version.trim() : '';
+  } catch (err) {
+    return {
+      ok: false,
+      runtimeVersion: null,
+      detail: `Corrupt runtime plugin.json at ${runtimeManifestPath}: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (!runtimeVersion) {
+    return {
+      ok: false,
+      runtimeVersion: null,
+      detail: `Missing "version" in ${runtimeManifestPath}`,
+    };
+  }
+
+  const mismatches = [];
+  const aligned = [];
+  if (runtimeVersion !== meta.version) {
+    mismatches.push(`source(${meta.version}) != runtime(${runtimeVersion})`);
+  } else {
+    aligned.push('source');
+  }
+
+  const candidateManifests = [
+    {
+      label: 'antigravity',
+      filePath: path.join(resolvedHome, '.gemini', 'config', 'plugins', meta.slug, 'plugin.json'),
+    },
+    {
+      label: 'claude',
+      filePath: path.join(hubRoot, 'hosts', 'claude', '.claude-plugin', 'plugin.json'),
+    },
+    {
+      label: 'codex',
+      filePath: path.join(hubRoot, 'hosts', 'codex', 'plugin.json'),
+    },
+    {
+      label: 'gemini',
+      filePath: path.join(resolvedHome, '.gemini', 'extensions', meta.slug, 'gemini-extension.json'),
+    },
+  ];
+  if (resolvedWorkspace) {
+    candidateManifests.push({
+      label: 'antigravity-workspace',
+      filePath: path.join(resolvedWorkspace, '.agents', 'plugins', meta.slug, 'plugin.json'),
+    });
+  }
+
+  for (const cand of candidateManifests) {
+    if (!fs.existsSync(cand.filePath)) continue;
+    try {
+      const parsed = sanitizePlainObject(JSON.parse(fs.readFileSync(cand.filePath, 'utf8')));
+      const hostVer = typeof parsed.version === 'string' ? parsed.version.trim() : '';
+      if (hostVer !== runtimeVersion) {
+        mismatches.push(`${cand.label}(${hostVer || 'missing'}) != runtime(${runtimeVersion})`);
+      } else {
+        aligned.push(cand.label);
+      }
+    } catch (err) {
+      mismatches.push(`${cand.label}(corrupt: ${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+
+  if (mismatches.length > 0) {
+    return {
+      ok: false,
+      runtimeVersion,
+      detail: `Version drift detected: ${mismatches.join('; ')}`,
+    };
+  }
+  return {
+    ok: true,
+    runtimeVersion,
+    detail: `version v${runtimeVersion} aligned across [${aligned.join(', ')}]`,
   };
 }
 
@@ -1081,23 +1286,37 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
   const hubRoot = path.join(resolvedHome, `.${meta.slug}`);
   const runtimeDir = path.join(hubRoot, 'runtime');
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
+  const portableBoardMcpReady = fs.existsSync(path.join(runtimeDir, 'hooks', 'swarm-mcp-server.mjs'));
   const runtimeInstalled =
+    fs.existsSync(path.join(runtimeDir, 'plugin.json')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-prompt-sticky.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-sticky-session.mjs')) &&
+    fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-swarm-diagnostics.mjs')) &&
+    fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-write-attribution.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-tool-write.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-tool-bash.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'stop-gate.mjs')) &&
+    portableBoardMcpReady &&
     fs.existsSync(path.join(runtimeDir, 'skills', meta.slug, 'SKILL.md'));
-  const portableBoardMcpReady = fs.existsSync(path.join(runtimeDir, 'hooks', 'swarm-mcp-server.mjs'));
 
   const receiptExists = fs.existsSync(receiptPath);
   if (receiptExists) {
+    const versionAlignment = inspectInstalledVersionAlignment({
+      meta,
+      hubRoot,
+      runtimeDir,
+      resolvedHome,
+      resolvedWorkspace,
+    });
+    const centralHubOk = runtimeInstalled && versionAlignment.ok;
     checks.push({
       check: 'central-runtime-hub',
-      ok: runtimeInstalled,
-      detail: runtimeInstalled
-        ? `Runtime ready at ${runtimeDir} (portable MCP script present: ${portableBoardMcpReady})`
-        : `Missing core hooks/skills in ${runtimeDir}`,
+      ok: centralHubOk,
+      detail: !runtimeInstalled
+        ? `Missing core hooks/skills (incl. swarm-mcp-server.mjs, lib-swarm-diagnostics.mjs, lib-write-attribution.mjs, or plugin.json) in ${runtimeDir}`
+        : !versionAlignment.ok
+          ? versionAlignment.detail
+          : `Runtime ready at ${runtimeDir} (portable MCP script present: ${portableBoardMcpReady}; ${versionAlignment.detail})`,
     });
 
     if (fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-retro-curator.mjs'))) {
@@ -1133,6 +1352,13 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
       });
     }
 
+    const diagHealth = inspectDiagnosticsHubHealth(hubRoot);
+    checks.push({
+      check: 'diagnostics-hub-ready',
+      ok: diagHealth.ok,
+      detail: diagHealth.detail,
+    });
+
     const receipt = readExistingReceipt(receiptPath, meta);
     for (const m of receipt.mergedConfigs) {
       if (resolvedWorkspace && m.scope === 'workspace' && path.resolve(m.workspace || '') !== resolvedWorkspace) {
@@ -1145,6 +1371,13 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
         detail: exists ? `Verified ${m.path}` : `Missing expected config ${m.path}`,
       });
     }
+  } else {
+    const diagHealth = inspectDiagnosticsHubHealth(hubRoot);
+    checks.push({
+      check: 'diagnostics-hub-ready',
+      ok: diagHealth.ok,
+      detail: diagHealth.detail,
+    });
   }
 
   // Verify Gemini settings.json isolation invariant
@@ -1183,8 +1416,10 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
   };
 }
 
+export const runDoctor = runEurekaDoctor;
+
 function printHelp() {
-  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.3.0)
+  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.5.0)
 
 Usage:
   node install.mjs [options]

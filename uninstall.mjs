@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Lossless Receipt-Driven Uninstaller for Eureka Research Swarm (v2.3.0).
+ * Lossless Receipt-Driven Uninstaller for Eureka Research Swarm (v2.5.0).
  *
  * Reads `<home>/.<slug>/install-receipt.json` to surgically strip ONLY Eureka's managed keys,
  * sections, hooks, custom modes, and shell directories while preserving 100% of user settings
- * (both pre-install and post-install edits) and `<home>/.<slug>/wisdom/` unless `--purge-wisdom`
- * is explicitly passed.
+ * (both pre-install and post-install edits), `<home>/.<slug>/wisdom/`, and `<home>/.<slug>/diagnostics/`
+ * unless `--purge-wisdom` or `--purge-diagnostics` is explicitly passed.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -126,6 +126,7 @@ export function uninstallEurekaSwarm({
   targets: rawTargets,
   dryRun = false,
   purgeWisdom = false,
+  purgeDiagnostics = false,
 } = {}) {
   const resolvedHome = path.resolve(homeDir || os.homedir());
   const resolvedWorkspace = workspaceDir ? path.resolve(workspaceDir) : '';
@@ -136,6 +137,7 @@ export function uninstallEurekaSwarm({
 
   const hubRoot = path.join(resolvedHome, `.${meta.slug}`);
   const wisdomDir = path.resolve(hubRoot, 'wisdom');
+  const diagnosticsDir = path.resolve(hubRoot, 'diagnostics');
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
 
   const removedPaths = [];
@@ -185,6 +187,10 @@ export function uninstallEurekaSwarm({
       if (remainingPathSet.has(absPath)) continue;
       // Protect persistent Two-Layer Scientist Wisdom Hub unless --purge-wisdom is explicitly passed
       if (!purgeWisdom && (absPath === wisdomDir || absPath.startsWith(`${wisdomDir}${path.sep}`))) {
+        continue;
+      }
+      // Protect persistent Swarm Self-Diagnostics Blackbox unless --purge-diagnostics is explicitly passed
+      if (!purgeDiagnostics && (absPath === diagnosticsDir || absPath.startsWith(`${diagnosticsDir}${path.sep}`))) {
         continue;
       }
       if (fs.existsSync(absPath) || (() => { try { fs.lstatSync(absPath); return true; } catch { return false; } })()) {
@@ -264,10 +270,42 @@ export function uninstallEurekaSwarm({
     }
   }
 
+  // Only remove <home>/.<slug>/diagnostics when --purge-diagnostics is explicitly passed
+  if (purgeDiagnostics) {
+    const diagnosticsExists =
+      fs.existsSync(diagnosticsDir) ||
+      (() => {
+        try {
+          fs.lstatSync(diagnosticsDir);
+          return true;
+        } catch {
+          return false;
+        }
+      })();
+    if (diagnosticsExists) {
+      if (!dryRun) {
+        removePathForce(diagnosticsDir);
+        try {
+          if (fs.existsSync(hubRoot) && fs.readdirSync(hubRoot).length === 0) {
+            fs.rmdirSync(hubRoot);
+          }
+        } catch (err) {
+          if (!err || !['ENOTEMPTY', 'ENOENT', 'EBUSY', 'EPERM', 'EACCES'].includes(err.code)) {
+            throw err;
+          }
+        }
+      }
+      if (!removedPaths.includes(diagnosticsDir)) {
+        removedPaths.push(diagnosticsDir);
+      }
+    }
+  }
+
   return {
     ok: true,
     dryRun,
     purgeWisdom: Boolean(purgeWisdom),
+    purgeDiagnostics: Boolean(purgeDiagnostics),
     slug: meta.slug,
     scope: hasWorkspace ? 'workspace' : 'global',
     homeDir: resolvedHome,
@@ -278,7 +316,7 @@ export function uninstallEurekaSwarm({
 }
 
 function printHelp() {
-  console.log(`Eureka Research Swarm Lossless Uninstaller (v2.3.0)
+  console.log(`Eureka Research Swarm Lossless Uninstaller (v2.5.0)
 
 Usage:
   node uninstall.mjs [options]
@@ -288,6 +326,7 @@ Options:
   --workspace <dir>       Uninstall workspace-scoped configs from <dir>
   --home <dir>            Override $HOME directory (for isolated testing/sandboxes)
   --purge-wisdom          Also delete persistent Two-Layer Scientist Wisdom Hub (<home>/.<slug>/wisdom)
+  --purge-diagnostics     Also delete persistent Swarm Self-Diagnostics Blackbox (<home>/.<slug>/diagnostics)
   --dry-run               Preview removals without mutating disk
   --json                  Emit structured JSON output
   --help, -h              Show this help message`);
@@ -318,6 +357,7 @@ if (isMain) {
       targets: args.target,
       dryRun: Boolean(args['dry-run']),
       purgeWisdom: Boolean(args['purge-wisdom']),
+      purgeDiagnostics: Boolean(args['purge-diagnostics']),
     });
     if (args.json) {
       console.log(JSON.stringify(res, null, 2));

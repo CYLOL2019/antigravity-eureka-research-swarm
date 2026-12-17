@@ -480,8 +480,26 @@ function assertNoPathTraversalOrAds(rawInput, label = 'path') {
   }
 }
 
+const verifiedSymlinkFreeChains = new Map();
+
 function assertNoSymlinkChain(absTarget) {
   const resolved = path.resolve(absTarget);
+  const cacheKey = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const expectedNative = verifiedSymlinkFreeChains.get(cacheKey);
+  if (expectedNative !== undefined) {
+    try {
+      const currentNative = fs.realpathSync.native(resolved);
+      const matches =
+        process.platform === 'win32'
+          ? currentNative.toLowerCase() === expectedNative.toLowerCase()
+          : currentNative === expectedNative;
+      if (matches) return;
+    } catch {
+      // Fall through to full segment-by-segment lstat verification (e.g. ENOENT or ELOOP).
+    }
+    verifiedSymlinkFreeChains.delete(cacheKey);
+  }
+
   const parsed = path.parse(resolved);
   const relPart = resolved.slice(parsed.root.length);
   const segs = relPart.split(path.sep).filter(Boolean);
@@ -490,12 +508,31 @@ function assertNoSymlinkChain(absTarget) {
   if (rootSt && rootSt.isSymbolicLink()) {
     throw makeError('SYMLINK_FORBIDDEN_IN_WISDOM', `Root "${cur}" cannot be a symbolic link.`);
   }
+  let allExist = Boolean(rootSt);
   for (const seg of segs) {
     cur = path.join(cur, seg);
     const st = safeLstat(cur);
-    if (!st) break;
+    if (!st) {
+      allExist = false;
+      break;
+    }
     if (st.isSymbolicLink()) {
       throw makeError('SYMLINK_FORBIDDEN_IN_WISDOM', `Symbolic link "${cur}" is forbidden inside or above Wisdom Hub.`);
+    }
+  }
+  if (allExist) {
+    try {
+      const nativeReal = fs.realpathSync.native(resolved);
+      const exactSegmentMatch =
+        process.platform === 'win32'
+          ? nativeReal.toLowerCase() === resolved.toLowerCase()
+          : nativeReal === resolved;
+      if (exactSegmentMatch) {
+        if (verifiedSymlinkFreeChains.size >= 256) verifiedSymlinkFreeChains.clear();
+        verifiedSymlinkFreeChains.set(cacheKey, nativeReal);
+      }
+    } catch {
+      // Non-fatal: skip caching if path disappeared concurrently.
     }
   }
 }
