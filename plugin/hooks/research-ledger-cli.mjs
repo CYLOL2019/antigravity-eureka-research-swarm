@@ -112,6 +112,7 @@ import {
   voteWisdom,
   writeRetroGovernanceSeal,
 } from './lib-retro-curator.mjs';
+import { promoteRecentWorkspaceStickySession } from './lib-sticky-session.mjs';
 
 export {
   applyRetro,
@@ -6059,6 +6060,7 @@ if (isMain) {
         retroMode: flags['retro-mode'] || '',
         force: parseStrictBoolean(flags.force, 'force', false),
       });
+      promoteRecentWorkspaceStickySession(cwd, { source: 'ledger:project-init' });
       console.log(
         asJson
           ? JSON.stringify(res, null, 2)

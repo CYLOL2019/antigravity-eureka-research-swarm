@@ -277,6 +277,7 @@ export function readPluginMetadata(pluginDir) {
 export function buildHookCommands(hooksDir, hostDialect) {
   const posixHooks = toPosixPath(hooksDir);
   return {
+    prePromptCmd: `node "${posixHooks}/pre-prompt-sticky.mjs" --host ${hostDialect}`,
     preWriteCmd: `node "${posixHooks}/pre-tool-write.mjs" --host ${hostDialect}`,
     preBashCmd: `node "${posixHooks}/pre-tool-bash.mjs" --host ${hostDialect}`,
     stopGateCmd: `node "${posixHooks}/stop-gate.mjs" --host ${hostDialect}`,
@@ -349,8 +350,19 @@ export function buildClaudeShellSpecs({ meta, claudeHostDir }) {
     },
   };
   const hooksJson = {
-    description: `${meta.displayName} zero-trust ownership & delivery contract gates`,
+    description: `${meta.displayName} zero-trust ownership, session-sticky auto-recall & delivery contract gates`,
     hooks: {
+      UserPromptSubmit: [
+        {
+          hooks: [{ type: 'command', command: cmds.prePromptCmd, timeout: 10 }],
+        },
+      ],
+      SessionStart: [
+        {
+          matcher: 'resume|compact',
+          hooks: [{ type: 'command', command: cmds.prePromptCmd, timeout: 10 }],
+        },
+      ],
       PreToolUse: [
         {
           matcher: 'Write|Edit|MultiEdit|NotebookEdit',
@@ -414,7 +426,7 @@ export function buildClaudeShellSpecs({ meta, claudeHostDir }) {
     commandSwarmMd,
     agents,
     settingsPatch,
-    hookCommands: [cmds.preWriteCmd, cmds.preBashCmd, cmds.stopGateCmd],
+    hookCommands: [cmds.prePromptCmd, cmds.preWriteCmd, cmds.preBashCmd, cmds.stopGateCmd],
   };
 }
 
@@ -468,6 +480,31 @@ export function buildCodexShellSpecs({ meta, hooksDir }) {
   };
   const hooksJson = {
     hooks: {
+      UserPromptSubmit: [
+        {
+          hooks: [
+            {
+              type: 'command',
+              command: cmds.prePromptCmd,
+              commandWindows: cmds.prePromptCmd,
+              timeout: 10,
+            },
+          ],
+        },
+      ],
+      SessionStart: [
+        {
+          matcher: 'resume|compact',
+          hooks: [
+            {
+              type: 'command',
+              command: cmds.prePromptCmd,
+              commandWindows: cmds.prePromptCmd,
+              timeout: 10,
+            },
+          ],
+        },
+      ],
       PreToolUse: [
         {
           matcher: 'apply_patch|Edit|Write',
@@ -529,7 +566,7 @@ export function buildCodexShellSpecs({ meta, hooksDir }) {
     hooksJson,
     openAiYamls,
     tomlBlock,
-    hookCommands: [cmds.preWriteCmd, cmds.preBashCmd, cmds.stopGateCmd],
+    hookCommands: [cmds.prePromptCmd, cmds.preWriteCmd, cmds.preBashCmd, cmds.stopGateCmd],
   };
 }
 
@@ -682,6 +719,19 @@ export function buildGeminiExtensionSpecs({ meta, extDir }) {
   ].join('\n');
   const hooksJson = {
     hooks: {
+      BeforeAgent: [
+        {
+          matcher: '*',
+          hooks: [
+            {
+              name: `${meta.slug}-sticky-recall`,
+              type: 'command',
+              command: cmds.prePromptCmd,
+              timeout: 15000,
+            },
+          ],
+        },
+      ],
       BeforeTool: [
         {
           matcher: 'write_file|replace',
@@ -727,7 +777,7 @@ export function buildGeminiExtensionSpecs({ meta, extDir }) {
     hooksJson,
     geminiMd,
     agents,
-    hookCommands: [cmds.preWriteCmd, cmds.stopGateCmd],
+    hookCommands: [cmds.prePromptCmd, cmds.preWriteCmd, cmds.stopGateCmd],
   };
 }
 
@@ -741,6 +791,18 @@ export function buildCursorSpecs({ meta, hooksDir }) {
   const hooksJson = {
     version: 1,
     hooks: {
+      beforeSubmitPrompt: [
+        {
+          command: cmds.prePromptCmd,
+          timeout: 10,
+        },
+      ],
+      sessionStart: [
+        {
+          command: cmds.prePromptCmd,
+          timeout: 10,
+        },
+      ],
       preToolUse: [
         {
           command: cmds.preWriteCmd,
@@ -779,7 +841,7 @@ export function buildCursorSpecs({ meta, hooksDir }) {
     hooksJson,
     commandMd,
     agents,
-    hookCommands: [cmds.preWriteCmd, cmds.stopGateCmd],
+    hookCommands: [cmds.prePromptCmd, cmds.preWriteCmd, cmds.stopGateCmd],
   };
 }
 
@@ -795,6 +857,18 @@ export function buildVscodeSpecs({ meta, hooksDir }) {
   };
   const hooksJson = {
     hooks: {
+      UserPromptSubmit: [
+        {
+          hooks: [
+            {
+              type: 'command',
+              command: cmds.prePromptCmd,
+              windows: cmds.prePromptCmd,
+              timeout: 10,
+            },
+          ],
+        },
+      ],
       PreToolUse: [
         {
           matcher: 'edit_file|create_file|replace_string_in_file|multi_replace_string_in_file|Write|Edit|MultiEdit',
@@ -847,7 +921,7 @@ export function buildVscodeSpecs({ meta, hooksDir }) {
     mcpJson,
     hooksJson,
     promptMd,
-    hookCommands: [cmds.preWriteCmd, cmds.stopGateCmd],
+    hookCommands: [cmds.prePromptCmd, cmds.preWriteCmd, cmds.stopGateCmd],
   };
 }
 

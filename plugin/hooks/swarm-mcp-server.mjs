@@ -59,6 +59,7 @@ import {
   isRetroApprovalPending,
   resolveEffectiveRetroMode,
 } from './lib-retro-curator.mjs';
+import { promoteRecentWorkspaceStickySession } from './lib-sticky-session.mjs';
 import {
   capturePreTurnSnapshot,
   clearReadOnlyAttributes,
@@ -2652,6 +2653,10 @@ export function handleSwarmAction({
 
   const callerCtx = resolveSwarmCallerContext({ cwd, mainRoot, slug, requestedCaller: callerRole });
   const { effectiveCaller, isCoordinatorCaller } = callerCtx;
+
+  if (isCoordinatorCaller && (act === 'dispatch' || act === 'talk' || act === 'title' || act === 'add')) {
+    promoteRecentWorkspaceStickySession(mainRoot, { source: `swarm:${act}`, slug });
+  }
 
   if (act === 'dispatch') {
     assertLiaisonActionAuthority(act, callerCtx);

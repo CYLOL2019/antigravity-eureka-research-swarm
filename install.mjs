@@ -1082,6 +1082,8 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
   const runtimeDir = path.join(hubRoot, 'runtime');
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
   const runtimeInstalled =
+    fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-prompt-sticky.mjs')) &&
+    fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-sticky-session.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-tool-write.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-tool-bash.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'stop-gate.mjs')) &&

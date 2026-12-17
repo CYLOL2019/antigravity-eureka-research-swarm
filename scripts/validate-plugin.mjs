@@ -92,6 +92,14 @@ export function validateHostAdaptersContract(pluginDir, errors = [], _warnings =
   if (!claudeMcp || claudeMcp.command !== 'node' || !claudeMcp.args?.includes('--mcp')) {
     errors.push(`host-adapters contract error: Claude .mcp.json missing valid "${srv}" --mcp command.`);
   }
+  const claudePrompt = cfg.claude.hooksJson?.hooks?.UserPromptSubmit?.[0]?.hooks?.[0];
+  const claudeSession = cfg.claude.hooksJson?.hooks?.SessionStart?.[0];
+  if (!/pre-prompt-sticky\.mjs"/.test(claudePrompt?.command || '') || claudePrompt?.timeout !== 10) {
+    errors.push('host-adapters contract error: Claude hooks/hooks.json UserPromptSubmit must run pre-prompt-sticky.mjs (timeout 10).');
+  }
+  if (claudeSession?.matcher !== 'resume|compact' || !/pre-prompt-sticky\.mjs"/.test(claudeSession?.hooks?.[0]?.command || '')) {
+    errors.push('host-adapters contract error: Claude hooks/hooks.json SessionStart must match "resume|compact" running pre-prompt-sticky.mjs.');
+  }
   if (cfg.claude.hooksJson?.hooks?.PreToolUse?.[0]?.hooks?.[0]?.timeout !== 10) {
     errors.push('host-adapters contract error: Claude hooks/hooks.json PreToolUse timeout must be 10 (seconds).');
   }
@@ -106,6 +114,14 @@ export function validateHostAdaptersContract(pluginDir, errors = [], _warnings =
   }
   if (!/^tool_timeout_sec = 1800$/m.test(cfg.codex.tomlBlock)) {
     errors.push('host-adapters contract error: Codex config.toml block must set tool_timeout_sec = 1800 for multi-turn --resume board calls.');
+  }
+  const codexPrompt = cfg.codex.hooksJson?.hooks?.UserPromptSubmit?.[0]?.hooks?.[0];
+  const codexSession = cfg.codex.hooksJson?.hooks?.SessionStart?.[0];
+  if (!/pre-prompt-sticky\.mjs"/.test(codexPrompt?.commandWindows || '') || codexPrompt?.timeout !== 10) {
+    errors.push('host-adapters contract error: Codex hooks.json UserPromptSubmit must run pre-prompt-sticky.mjs (with commandWindows, timeout 10).');
+  }
+  if (codexSession?.matcher !== 'resume|compact' || !/pre-prompt-sticky\.mjs"/.test(codexSession?.hooks?.[0]?.commandWindows || '')) {
+    errors.push('host-adapters contract error: Codex hooks.json SessionStart must match "resume|compact" running pre-prompt-sticky.mjs (with commandWindows).');
   }
   if (!cfg.codex.hooksJson?.hooks?.PreToolUse?.[0]?.hooks?.[0]?.commandWindows) {
     errors.push('host-adapters contract error: Codex hooks.json missing commandWindows entry.');
@@ -122,11 +138,12 @@ export function validateHostAdaptersContract(pluginDir, errors = [], _warnings =
     }
   }
 
-  // Gemini CLI contract (15000ms timeout, BeforeTool + AfterAgent)
+  // Gemini CLI contract (15000ms timeout, BeforeAgent + BeforeTool + AfterAgent)
+  const gemBeforeAgent = cfg.gemini.hooksJson?.hooks?.BeforeAgent?.[0]?.hooks?.[0];
   const gemPre = cfg.gemini.hooksJson?.hooks?.BeforeTool?.[0]?.hooks?.[0];
   const gemAfter = cfg.gemini.hooksJson?.hooks?.AfterAgent?.[0]?.hooks?.[0];
-  if (gemPre?.timeout !== 15000 || gemAfter?.timeout !== 15000) {
-    errors.push('host-adapters contract error: Gemini CLI hooks/hooks.json timeout must strictly be 15000 (milliseconds).');
+  if (gemBeforeAgent?.timeout !== 15000 || !/pre-prompt-sticky\.mjs"/.test(gemBeforeAgent?.command || '') || gemPre?.timeout !== 15000 || gemAfter?.timeout !== 15000) {
+    errors.push('host-adapters contract error: Gemini CLI hooks/hooks.json BeforeAgent/BeforeTool/AfterAgent timeout must strictly be 15000 (milliseconds).');
   }
 
   // Cursor contract

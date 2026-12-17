@@ -1,4 +1,14 @@
 {
+  "eureka-research-swarm-sticky-recall": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/pre-prompt-sticky.mjs",
+        "timeout": 5
+      }
+    ]
+  },
   "eureka-research-swarm-ownership-guard": {
     "enabled": true,
     "PreToolUse": [

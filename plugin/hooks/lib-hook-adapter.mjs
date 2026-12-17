@@ -106,8 +106,9 @@ export function detectHostDialect(payload = {}, argv = process.argv.slice(2), ex
     return 'opencode';
   }
 
-  // 4. Google Gemini CLI (`BeforeTool` / `AfterAgent` / `prompt_response`)
+  // 4. Google Gemini CLI (`BeforeAgent` / `BeforeTool` / `AfterAgent` / `prompt_response`)
   if (
+    payload.hook_event_name === 'BeforeAgent' ||
     payload.hook_event_name === 'BeforeTool' ||
     payload.hook_event_name === 'AfterAgent' ||
     typeof payload.prompt_response === 'string'
@@ -115,8 +116,10 @@ export function detectHostDialect(payload = {}, argv = process.argv.slice(2), ex
     return 'gemini';
   }
 
-  // 5. Cursor IDE (`preToolUse` / `beforeFileEdit` / `stop` / `subagentStop` / `workspace_roots` / `loop_count`)
+  // 5. Cursor IDE (`beforeSubmitPrompt` / `sessionStart` / `preToolUse` / `beforeFileEdit` / `stop` / `subagentStop` / `workspace_roots` / `loop_count`)
   if (
+    payload.hook_event_name === 'beforeSubmitPrompt' ||
+    payload.hook_event_name === 'sessionStart' ||
     payload.hook_event_name === 'preToolUse' ||
     payload.hook_event_name === 'beforeFileEdit' ||
     payload.hook_event_name === 'stop' ||
@@ -127,16 +130,19 @@ export function detectHostDialect(payload = {}, argv = process.argv.slice(2), ex
     return 'cursor';
   }
 
-  // 6. OpenAI Codex CLI (`apply_patch` or `turn_id` on snake_case hook payload)
+  // 6. OpenAI Codex CLI (`apply_patch` or `turn_id` / `thread_id` on snake_case hook payload)
   if (
     payload.tool_name === 'apply_patch' ||
-    (typeof payload.turn_id === 'string' && typeof payload.hook_event_name === 'string')
+    ((typeof payload.turn_id === 'string' || typeof payload.thread_id === 'string') &&
+      typeof payload.hook_event_name === 'string')
   ) {
     return 'codex';
   }
 
-  // 7. Claude Code / VS Code Copilot (`PreToolUse` / `Stop` / `SubagentStop` / `tool_input`)
+  // 7. Claude Code / VS Code Copilot (`UserPromptSubmit` / `SessionStart` / `PreToolUse` / `Stop` / `SubagentStop` / `tool_input`)
   if (
+    payload.hook_event_name === 'UserPromptSubmit' ||
+    payload.hook_event_name === 'SessionStart' ||
     payload.hook_event_name === 'PreToolUse' ||
     payload.hook_event_name === 'Stop' ||
     payload.hook_event_name === 'SubagentStop' ||
@@ -754,9 +760,11 @@ export function extractHookCommonContext(payload = {}, argv = process.argv.slice
     (Array.isArray(payload?.workspacePaths) && typeof payload.workspacePaths[0] === 'string' && payload.workspacePaths[0].trim()) ||
     process.cwd();
 
+  const threadId = typeof payload?.thread_id === 'string' ? payload.thread_id.trim() : '';
   const sessionId = String(
     payload?.conversationId ||
       payload?.session_id ||
+      threadId ||
       payload?.conversation_id ||
       payload?.sessionID ||
       payload?.trajectory_id ||
@@ -770,6 +778,7 @@ export function extractHookCommonContext(payload = {}, argv = process.argv.slice
     host,
     cwd: rawCwd,
     sessionId,
+    threadId,
     transcriptPath,
     agentType,
   };
@@ -933,6 +942,145 @@ export function encodeStopDecision(host, evalResult = {}) {
     default:
       return {
         stdout: JSON.stringify({ decision: 'continue', reason }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+  }
+}
+
+function coercePromptValue(raw) {
+  if (typeof raw === 'string') return raw;
+  if (Array.isArray(raw)) {
+    const parts = [];
+    for (const item of raw) {
+      if (typeof item === 'string' && item) {
+        parts.push(item);
+      } else if (isPlainObject(item)) {
+        const txt = typeof item.text === 'string' ? item.text : typeof item.content === 'string' ? item.content : '';
+        if (txt) parts.push(txt);
+      }
+    }
+    return parts.join('\n');
+  }
+  return '';
+}
+
+/**
+ * Extracts normalized Pre-Prompt / SessionStart / PreInvocation / BeforeAgent context across all hosts.
+ */
+export function extractPromptHookContext(payload = {}, argv = process.argv.slice(2), explicitHost = null) {
+  const ctx = extractHookCommonContext(payload, argv, explicitHost);
+  const prompt = (
+    coercePromptValue(payload?.prompt) ||
+    coercePromptValue(payload?.lastUserInput) ||
+    coercePromptValue(payload?.user_message) ||
+    coercePromptValue(payload?.message) ||
+    coercePromptValue(payload?.input) ||
+    ''
+  ).trim();
+
+  const rawEvent = String(payload?.hook_event_name || payload?.hookEventName || '').trim();
+  let hookEventName = rawEvent;
+  if (!hookEventName) {
+    if (ctx.host === 'antigravity') hookEventName = 'PreInvocation';
+    else if (ctx.host === 'gemini') hookEventName = 'BeforeAgent';
+    else if (ctx.host === 'cursor') hookEventName = 'beforeSubmitPrompt';
+    else hookEventName = 'UserPromptSubmit';
+  }
+
+  const candidateKeys = [
+    ctx.threadId,
+    typeof payload?.conversationId === 'string' ? payload.conversationId : '',
+    typeof payload?.session_id === 'string' ? payload.session_id : '',
+    typeof payload?.conversation_id === 'string' ? payload.conversation_id : '',
+    typeof payload?.sessionID === 'string' ? payload.sessionID : '',
+    typeof payload?.trajectory_id === 'string' ? payload.trajectory_id : '',
+    ctx.sessionId,
+  ]
+    .map((x) => String(x || '').trim())
+    .filter((x) => x.length > 0 && x.length <= 256);
+
+  return {
+    ...ctx,
+    prompt,
+    hookEventName,
+    sessionKeys: [...new Set(candidateKeys)],
+  };
+}
+
+/**
+ * Encodes Pre-Prompt / SessionStart / PreInvocation / BeforeAgent context injection into each host's wire schema.
+ * Verified against Codex CLI (`codex.exe` strict `additionalProperties: false` schema), Claude Code CLI,
+ * Antigravity `PreInvocation`, Gemini CLI `BeforeAgent`, Cursor IDE, and VS Code Copilot.
+ */
+export function encodePromptContextInjection(host, { inject = false, context = '', hookEventName = '' } = {}) {
+  const dialect = normalizeHostDialect(host) || 'antigravity';
+  const msg = typeof context === 'string' ? context.trim() : '';
+
+  if (!inject || !msg) {
+    switch (dialect) {
+      case 'claude':
+      case 'codex':
+      case 'vscode':
+      case 'windsurf':
+        return { stdout: '', stderr: '', exitCode: 0 };
+      case 'cursor':
+        return { stdout: '{"continue":true}\n', stderr: '', exitCode: 0 };
+      case 'gemini':
+      case 'opencode':
+      case 'antigravity':
+      default:
+        return { stdout: '{}\n', stderr: '', exitCode: 0 };
+    }
+  }
+
+  switch (dialect) {
+    case 'claude':
+    case 'codex':
+    case 'vscode': {
+      const wireEvent = hookEventName === 'SessionStart' ? 'SessionStart' : 'UserPromptSubmit';
+      return {
+        stdout:
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: wireEvent,
+              additionalContext: msg,
+            },
+          }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+    }
+    case 'gemini': {
+      const wireEvent = hookEventName === 'SessionStart' ? 'SessionStart' : 'BeforeAgent';
+      return {
+        stdout:
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: wireEvent,
+              additionalContext: msg,
+            },
+          }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+    }
+    case 'cursor':
+      return {
+        stdout: JSON.stringify({ continue: true, additional_context: msg }) + '\n',
+        stderr: '',
+        exitCode: 0,
+      };
+    case 'windsurf':
+      return { stdout: '', stderr: '', exitCode: 0 };
+    case 'opencode':
+    case 'antigravity':
+    default:
+      return {
+        stdout:
+          JSON.stringify({
+            injectSteps: [{ systemMessage: { systemMessage: msg } }],
+          }) + '\n',
         stderr: '',
         exitCode: 0,
       };
