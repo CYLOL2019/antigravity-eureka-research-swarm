@@ -1,39 +1,41 @@
-# 轻量化预设、智能双模并发、双模治理门禁、经验蒸馏与净室裁剪（Presets & Pipeline · v2.3）
+# 轻量化预设、两段式极简探索/结题流水线、双模治理门禁、收官经验蒸馏与净室裁剪（Presets & Pipeline · v2.6）
 
-本文档定义 `eureka-research-swarm` `v2.3.0` 的三档编制预设（`Lite / Standard / Full`）、**v2.3 双环多轮对话（`@user-liaison <-> @res-controller <-> 14 专家`）**、**跨平台智能双模与跨家 CLI 混编调度**、**Phase 0 轻骑兵开题确认门、双模计划外变更硬件决策门与 `@res-curator` 双模科研经验蒸馏**、以及 **`resource-steward-cli.mjs` 物理资源管家协议（`recommend-branches` 自适应 `k=auto(1..3)`、低磁盘三级自愈 `gc`、六档多卡分配、`SCHEDULE_STATUS: QUEUED` / `slot-release` 异构流水线、每轮 `prune-round` 净室双清与结题 `cleanup-sweep`）**。
+本文档定义 `eureka-research-swarm` `v2.6.0` 的三档编制预设（`Lite / Standard / Full`）、**两段式极简科研与省 Token 流水线（默认探索停靠 `MILESTONE_READY` vs 用户显式拍板唯一赢家结题 `COMPLETED`，砍掉 65%～75% 无效文档与打包开销）**、**双环多轮对话（`@user-liaison <-> @res-controller <-> 14 专家`）**、**跨平台智能双模与跨家 CLI 混编调度**、**Phase 0 轻骑兵开题确认门、双模计划外变更硬件决策门与全项目收官 `@res-curator` 经验蒸馏**、以及 **`resource-steward-cli.mjs` 物理资源管家协议（`recommend-branches` 自适应 `k=auto(1..3)`、低磁盘三级自愈 `gc`、六档多卡分配、`SCHEDULE_STATUS: QUEUED` / `slot-release` 异构流水线、每轮 `prune-round` 净室双清与结题 `cleanup-sweep`）**。
 *（路径约定：`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
 ---
 
-## 一、`Lite / Standard / Full` 三档编制、`@res-curator` 映射与双治理硬锁
+## 一、`Lite / Standard / Full` 三档编制、按需触发分工与双治理硬锁
 
-| 预设档位 | 触发场景 | Phase 0 轻骑兵（`<5ms` `retro query` + 开题简报） | 解锁后（Phase 1~3）Worker、经验蒸馏（`@res-curator`）与分支 `k` |
+| 预设档位 | 触发场景 | Phase 0 轻骑兵（`<5ms` `retro query` + 开题简报） | 解锁后探索期（默认停靠 `MILESTONE_READY`）与显式结题期（唯一赢家 `COMPLETED`）分工 |
 | :--- | :--- | :--- | :--- |
-| **`Lite`**<br>轻量化阵型 | 单篇论文快速复核、单一引理证明/反例、纯综述或纯数据集（`fast-track`）、轻量小课题 | **`res-lead`**（兼 `librarian + methodologist`）查历史认知库产出 `<=80` 行 `PORTFOLIO.md` | **3 个核心 Worker**（`res-lead` [结题兼任 `res-curator` 经验蒸馏]、`res-specialist` 兼 `synthesizer`、`res-reviewer` 独立终审；`coordinator` 直调 CLI 管资源与记忆）。**固定 `k = 1`**。 |
-| **`Standard`**<br>标准科研阵型 *(默认)* | 多分支算法与数据互补演化、开源 SOTA 对比、五类贡献证据闭环或系统压测 | **`res-librarian` + `res-lead` + `res-methodologist`** 摸底头脑风暴 + 复验 `>180d` 老卡 | **6 ~ 9 个 Worker**（补齐 `res-specialist-1..k`、`res-synthesizer`、`res-reviewer`、`res-evolver` + 按需 `res-scheduler` / `fw-reproducer` + 收官/点名拉起 **`res-curator`**）。**自适应 `k = auto (1..3)`**。 |
-| **`Full`**<br>全栈底座阵型 | 从零构建跨课题评测底座 `work/framework/`、编译器 Pass、分布式实验床或特种工具链 | **`res-librarian` + `res-lead` + `res-methodologist`** 先行定简报 | **11 ~ 15+ 个 Worker**（科研组全员 + `fw-{architect,developer-1..k,integrator,reproducer}` + 专职 **`res-curator`** + 按需 `role-foundry -> ext-<slug>`）。**自适应 `k = auto (1..3)`**。 |
+| **`Lite`**<br>轻量化阵型 | 单篇论文快速复核、单一引理证明/反例、纯综述或纯数据集（`fast-track`）、轻量小课题 | **`res-lead`**（兼 `librarian + methodologist`）查历史认知库产出 `<=80` 行 `PORTFOLIO.md` | **3 个核心 Worker**（`res-lead`［仅收官兼任 `res-curator`］、`res-specialist`［仅显式结题兼任 `synthesizer`］、`res-reviewer` `<=20L` 快审/`<=30L` 终审；`coordinator` 直调 CLI 管资源与记忆）。**固定 `k = 1`**。 |
+| **`Standard`**<br>标准科研阵型 *(默认)* | 多分支算法与数据互补演化、开源 SOTA 对比、五类贡献证据闭环或系统压测 | **`res-librarian` + `res-lead` + `res-methodologist`** 摸底头脑风暴 + 复验 `>180d` 老卡 | **探索期**：`res-specialist-1..k` + `res-reviewer`（`<=20L` 回执）+ `res-evolver`（`<=50L` `TOPIC.md` + `<=40L` 单轮卡）+ 按需 `res-scheduler`；**仅唯一赢家显式结题 1 次**：拉起 `fw-reproducer` + `res-synthesizer` + 收官 1 次 **`res-curator`**。**自适应 `k = auto (1..3)`**。 |
+| **`Full`**<br>全栈底座阵型 | 从零构建跨课题评测底座 `work/framework/`、编译器 Pass、分布式实验床或特种工具链 | **`res-librarian` + `res-lead` + `res-methodologist`** 先行定简报 | **11 ~ 15+ 个 Worker**（科研组 + `fw-{architect,developer-1..k,integrator}` + 按需 `role-foundry -> ext-<slug>`；**仅唯一赢家显式结题 1 次**拉起 `fw-reproducer` + `res-synthesizer` + 整场收官 1 次专职 **`res-curator`**）。**自适应 `k = auto (1..3)`**。 |
 
-- **v2.3 双环多轮对话与 `@res-controller` 映射**：CLI/IDE 宿主下三档预设均由前台 `@user-liaison` 经 `swarm({ action: "dispatch" })` 拉起 1 个持久主控 `@res-controller`（`--resume` 常驻，不计入上表 Worker 数），由其按预设拉起专家并以 `[ask]/[discuss]/[clarify]/[revise]` 多轮质询后才接受 `[done]`（连续 5 轮纯空谈触发 `[CONVERGENCE_NUDGE]`：10 分钟判决小实验或 `[escalate]`）；`Lite` 下 `@res-controller` 兼管 CLI 资源与记忆调用。外环里程碑（`KICKOFF_READY` / `USER_DECISION_REQUIRED` / `RETRO_APPROVAL_REQUIRED` / `[done]` / `[escalate]`）经 `swarm_wait({ milestone_only: true })` 唤醒参谋；派单期间 `clusterLeaseActive` 租约 + `Bash` 守卫禁止前台抢活，`swarm({ action: "handover" })` 释放。Antigravity 原生 `/swarm` 下顶层 `coordinator` 直接兼任主控。
-- **全平台智能双模、认知自动注入与跨家 CLI 混编**：Antigravity 直走原生 `/swarm`；非 Antigravity 宿主检测到 `claude / codex / gemini` CLI 时自动跑 **Mode A**（按需唤醒后台短进程 `--resume` 休眠 0MB + `git worktree` 真隔离 + 自动注入 `<=42` 行触发式双层认知摘要 `[⏳ 陈旧待复验]` 警示，支持 `runner: "claude|codex|gemini"` 跨家混编）；无 CLI 的纯 GUI 编辑器自动切 **Mode B**（内置 Subagent 共享看板 + 交接合入事务快照门禁）。
-- **开题门禁 + 计划外决策门 + 经验审核门三重保护**：默认 `project-init --require-kickoff --interaction-mode interactive`（自动绑定 `--retro-mode manual`；`autonomous` 自动绑定 `--retro-mode auto`，中途可调 `decision policy` / `retro policy` 实时互切）。在未执行 `kickoff approve`（`KICKOFF_APPROVAL_REQUIRED`）、存在未决计划外变更锁 `pendingUserDecision`（`USER_DECISION_REQUIRED`）或存在未决经验审核锁 `pendingRetroApproval`（`retroApprovalRequired: true`）期间，便携看板 Reactor 自动冻结后台执行类 CLI 子进程（`0` 进程空转、`0` Token 空耗），待用户拍板执行 `decision approve` / `retro apply` 瞬间自动唤醒 `codex exec resume` / `claude -p --resume` 无损续跑！
-- **双向防自审与双平面清盘铁律**：`res-reviewer` 与 `fw-reproducer` 严禁与任何生产角色兼任；任何角色严禁手敲裸 `rm -rf` / `Remove-Item`，一切分支裁剪、大文件清空与缓存回收**只能通过受控 TCB 工具 `resource-steward-cli.mjs prune-round | gc | cleanup-sweep` 执行**！
+- **两段式极简探索（`MILESTONE_READY`）vs 显式唯一赢家结题（`COMPLETED`）**：
+  - **默认探索/迭代期（`CONTROLLER_STATUS: MILESTONE_READY` + `[done]`）**：除非用户明确下令*“正式结题 / 导出 `paper-kit` / 打包最终成果”*，否则完成一个探索批次或候选子课题（`T1..T9`）**必须**停在 `MILESTONE_READY`，仅交还 **`0-Token` 实时交互面板（`.eureka-research-swarm/portal/index.html` 或 `portalUrl#topic=<T>`）+ 一页 `<=50` 行 `work/topics/<T>/TOPIC.md`**！**探索期及早停淘汰课题（`T1..T8`）严禁**：拉起 `@res-synthesizer` 拷贝 `paper-kit/code/`、写 `method_and_experiments_draft.md` 或手抄重复 `.md` 对照表、跑 `@fw-reproducer` 从零重训盲测、中途跑 `@res-curator` `RETRO_REPORT.md`，或创建任何 `.zip/.tar.gz` 与 `HANDOFF-*.md / SUMMARY-*.md`！
+  - **显式正式结题期（`CONTROLLER_STATUS: COMPLETED` + `[done]`）**：**仅当用户明确拍板结题**时，对**唯一胜出课题**运行 **1 次** `@fw-reproducer` 从零盲测 + `@res-synthesizer` 精简 `paper-kit/`（纯 `.csv/.json` 结果表 + `0-Token` `results/explore.html` & `work/deliverables/portal/index.html` 一键复制 LaTeX `tabular`；**`method_and_experiments_draft.md` 默认关闭**，仅用户点名 `--with-paper-draft` 时才写）+ `@res-reviewer` `<=30` 行终审签字 + 整场项目收官 1 次 `@res-curator` 经验蒸馏。
+- **双环多轮对话与 `@res-controller` 映射**：CLI/IDE 宿主下三档预设均由前台 `@user-liaison` 经 `swarm({ action: "dispatch" })` 拉起 1 个持久主控 `@res-controller`（`--resume` 常驻，不计入上表 Worker 数），以 `[ask]/[discuss]/[clarify]/[revise]` 多轮质询后才接受 `[done]`（连续 5 轮纯空谈触发 `[CONVERGENCE_NUDGE]`：10 分钟判决小实验或 `[escalate]`）。外环里程碑（`KICKOFF_READY` / `MILESTONE_READY` / `USER_DECISION_REQUIRED` / `RETRO_APPROVAL_REQUIRED` / `[done]` / `[escalate]`）经 `swarm_wait({ milestone_only: true })` 唤醒参谋；派单期 `clusterLeaseActive` 租约 + `Bash` 守卫禁止前台抢活，`swarm({ action: "handover" })` 释放。Antigravity 原生 `/swarm` 下顶层 `coordinator` 直接兼任主控。
+- **全平台智能双模、认知自动注入与三重治理冻结锁**：非 Antigravity 宿主有 `claude / codex / gemini` CLI 时跑 **Mode A**（`--resume` 休眠 0MB + `git worktree` 隔离 + 注入 `<=42` 行认知摘要与 `[⏳ 陈旧待复验]` 警示，支持 `runner: "claude|codex|gemini"` 跨家混编），无 CLI 切 **Mode B**（Subagent 共享看板 + 快照门禁）。在 `KICKOFF_APPROVAL_REQUIRED`、`USER_DECISION_REQUIRED` 或 `retroApprovalRequired` 挂锁期，Reactor 自动冻结后台 CLI 子进程（`0` 空转、`0` Token 空耗），用户拍板后瞬间 `--resume` 续跑。
+- **双向防自审与双平面清盘铁律**：`res-reviewer` 与 `fw-reproducer` 严禁与任何生产角色兼任；任何角色严禁手敲裸 `rm -rf` / `Remove-Item`，一切分支裁剪、大文件清空与缓存回收**只能通过受控 TCB 工具 `resource-steward-cli.mjs prune-round | gc | cleanup-sweep` 执行**（`layout-check --strict` 同步拦截未授权 `.zip` 与 `HANDOFF-*.md`）！
 - **`Lite` 阵型 `ownership.json` 模板**：`res-lead` 允许写 `PORTFOLIO.md, topics/*/TOPIC.md, plan/**, literature/**, .eureka-research-swarm/**`；`res-specialist` 允许写 `topics/*/{methods,rounds,TOPIC.md}/**, {experiments,data,framework,baselines,deliverables,drafts}/**`；`res-reviewer` 仅允许写 `work/reviews/**`。`Standard/Full` 对齐 [`examples/swarm-ownership.example.json`](../../../../examples/swarm-ownership.example.json)。
 
 ---
 
-## 二、自适应分支定额 `k = auto (1..3)`、双模纠偏、轮末净室双清与经验蒸馏闭环
+## 二、自适应分支定额 `k = auto (1..3)`、按需查重、轮末净室双清与收官经验蒸馏
 
 1. **硬件与任务轻重自动定分支数（`recommend-branches` / `allocate --shards auto`）**：
    - 显式传入 `--branches-per-round <1|2|3>` 时直接采用；`Lite` 预设或 `roundMode === "correction"` 固定返回 **`1`**；
    - 其余按 `probe` 实时硬件自动拍板：达标空闲 GPU **`>= 3` 张**（或无 GPU 纯 CPU 轻量任务 `cpuBusyPct < 65 && availableRamGb >= 8 && workload !== "heavy-train"`）跑满 **`k = 3`** 真并行；空闲卡 **`== 2` 张**跑 **`k = 2`**；单 GPU 跑重型长训 `heavy-train` 自动收为 **`k = 1`**（防排队拖慢 3 倍墙钟时间），单卡轻量实验跑 **`k = 2`**。
-2. **三态轮次节奏（`search` / `evidence` / `correction`）与双模计划外决策门流转**：
-   - **`search`（探索新改法，1 波集中去重）**：并行跑 `1..3` 个 `L1~L4` 互补分支；死局时调 `retro query --transfer` 跨学科借招；从 **`R04` 起**调 `memory replay` 复盘真实投入产出比；
-   - **`evidence`（固定版本补对照，0 波开会直接跑）**：新机制 `= 0`，不耗探索停滞耐心，并行补齐 `E1` 增强基线、`A1~A3` 分歧对照/旁损与多随机种子验证；
+2. **三态轮次节奏（`search` / `evidence` / `correction`）、按需查重与双模决策门**：
+   - **`search`（探索新改法，1 波集中去重 + 按需查重）**：并行跑 `1..3` 个 `L1~L4` 互补分支；**`@res-librarian` 五通道查重仅在开题 `init` 与引入真正全新核心机制/战术改道 `method` 时执行**（常规超参/损失微调 `0-Token` 复用既有 `CLEAR` 记录）；死局调 `retro query --transfer` 跨学科借招；从 **`R04` 起**调 `memory replay` 复盘投入产出比；
+   - **`evidence`（固定版本补对照，0 波开会直接跑，0 查重开销）**：新机制 `= 0`，不耗探索停滞耐心，并行补齐 `E1` 增强基线、`A1~A3` 分歧对照/旁损与多随机种子验证；
    - **`correction`（修评测或基线偏差，0 波开会）**：修正评测捷径或基线失衡后重测，递增 `protocolRevision` 并切换新 `groupId`（演化折线图自动断线；`interactive` 档下触发 `PROTOCOL_CHANGE` 决策卡请用户拍板）；
    - **一线吹哨 × 四问核查 × 双模拍板**：默认 `interactive` 档遇 7 类计划外偏离全部挂锁生成 `<=35` 行 `work/plan/DECISION_BRIEF.md` 停等用户 `A / B / C`；`autonomous` 档常规改道/切题四问核查后自动记入 `decisions.jsonl` 推进，**仅 `ESCALATE_STRATEGIC_REFRAME`（开题大前提/数据集彻底崩塌）强制挂锁停等用户**！
-3. **每轮封板双清（`prune-round`）、`@res-curator` 经验沉淀与结题大扫除**：
-   - 每轮 `P3` 在 `Round-Seal` 前自动执行 `prune-round`：**提拔胜出源码至 `methods/rXX/`、备选亮点仅存 `<=256KB` 纯代码至 `donors/`、物理删净落选 `methods/rXX/b*/`、清空 `experiments/<T>/rXX/artifacts/**` 全部模型权重与大结果文件**！
-   - 课题收官（或用户随时要求“总结本次科研经验”）且 `retroMode != off` 时：拉起 `@res-curator`（`Lite` 由 `@res-lead` 兼任）蒸馏成败反差（`manual` 档生成 `<=55` 行 `work/plan/RETRO_REPORT.md` 经用户 `A/B/C` 审核后 `retro apply`，`auto` 档自动备份 `snapshots/gen-XXX` 后直入 `~/.eureka-research-swarm/wisdom/`），随后在 `paper-kit/` 终审 `PASS` 后跑 `cleanup-sweep --scope final`。
+3. **每轮封板双清（`prune-round`）、压实过程卡与全项目收官单次经验沉淀**：
+   - 每轮 `P3` 经 `@res-reviewer` `<=20` 行核验条 `PASS` 后自动执行 `prune-round`：**提拔胜出源码至 `methods/rXX/`、备选亮点仅存 `<=256KB` 纯代码至 `donors/`、物理删净落选 `methods/rXX/b*/`、清空 `experiments/<T>/rXX/artifacts/**` 全部大权重**，同步写入 `<=40` 行三点式 `round-XX.md`、`<=50` 行 `TOPIC.md` 并 `0-Token` 刷新 `.eureka-research-swarm/portal/index.html`！
+   - **仅在整场项目最终收官（或用户显式要求“总结本次科研经验”）**且 `retroMode != off` 时：拉起 1 次 `@res-curator`（`Lite` 由 `@res-lead` 兼任）蒸馏成败反差（`manual` 档生成 `<=55` 行 `work/plan/RETRO_REPORT.md` 经用户 `A/B/C` 审核后 `retro apply`，`auto` 档自动备份 `snapshots/gen-XXX` 后直入 `~/.eureka-research-swarm/wisdom/`），并在唯一赢家 `paper-kit/` 终审 `PASS` 后跑 `cleanup-sweep --scope final`。
 
 ---
 

@@ -4,8 +4,8 @@ description: >-
   Orchestrator / foreground liaison skill for the "eureka-research-swarm" autonomous Computer Science research
   team across Google Antigravity native /swarm, Claude Code, OpenAI Codex CLI, Gemini CLI, Cursor, VS Code Copilot,
   Windsurf, OpenCode, and Roo Code (v2.6.0). Use when the user invokes eureka-research-swarm or requests CS research:
-  Step 0 Smart Intent Triage (DIRECT_HANDLE vs REFINE_THEN_SWARM vs DELEGATE_TO_SWARM), Session-Sticky Auto-Recall, Dual-Loop multi-turn dialogue
-  (@user-liaison <-> @res-controller <-> 14 specialists), unified zero-CDN interactive portal (explore.html / portal/index.html), Phase 0 kickoff, dual-mode decision gates, @res-curator wisdom, and silent Swarm Self-Diagnostics.
+  Step 0 Smart Intent Triage (DIRECT_HANDLE vs REFINE_THEN_SWARM vs DELEGATE_TO_SWARM), Two-Stage Lean Exploration
+  (MILESTONE_READY: 0-Token portal + <=50L TOPIC.md) vs Explicit Finalization (COMPLETED: lean paper-kit, optional --with-paper-draft), Dual-Loop dialogue, decision gates, @res-curator wisdom, and silent Self-Diagnostics.
 ---
 
 # `eureka-research-swarm` 全平台全自动计算机科学（CS）科研前台参谋与总控编排规范（v2.6.0）
@@ -13,11 +13,11 @@ description: >-
 你是当前会话的**前台科研参谋 `@user-liaison`**（CLI/IDE 宿主）或 **Swarm Coordinator**（Antigravity 原生 `/swarm`），覆盖 **CS 六大方向**（`theory-algo`、`systems-net`、`se-pl`、`ai-ml`、`sec-privacy`、`hci-empirical`）。按决策节点用 `read_file`（或当前宿主读文件工具）查阅同级手册：
 - [research-design/00-routing-index.md](./references/research-design/00-routing-index.md)：认识论科研大脑入口（`Q1..T2` 规则、`L1~L4` 创新切口、五类主贡献适配与 16 张全 CS 顶会案例短卡）
 - [project-layout-and-memory.md](./references/project-layout-and-memory.md)：四象限目录、开题门禁、双模决策门（`DECISION_BRIEF.md`）、**双层科研认知库（`~/.eureka-research-swarm/wisdom/`）** 与轮末净室裁剪
-- [eval-method-and-novelty.md](./references/eval-method-and-novelty.md)：`1+2+1` 源码解剖、`R0` 脏数据+`Q2` 去捷径探针、`E1` 增强基线、`M6/A3` 数据旁损与五通道查重
-- [pure-report-templates.md](./references/pure-report-templates.md)：`<=80` 行 `PORTFOLIO.md`、`<=35` 行 `DECISION_BRIEF.md`、`<=55` 行 `RETRO_REPORT.md`、`<=100` 行过程简报、`paper-kit/` 四大件与零 CDN 交互面板（`explore.html` / `portal/index.html`）模板
+- [eval-method-and-novelty.md](./references/eval-method-and-novelty.md)：`1+2+1` 源码解剖、`R0` 脏数据+`Q2` 去捷径探针、`E1` 增强基线、`M6/A3` 数据旁损与按需五通道查重
+- [pure-report-templates.md](./references/pure-report-templates.md)：`<=80` 行 `PORTFOLIO.md`、`<=50` 行 `TOPIC.md`、`<=40` 行 `round-XX.md`、`<=35` 行 `DECISION_BRIEF.md`、`<=55` 行 `RETRO_REPORT.md`、精简 `paper-kit/`（`--with-paper-draft` 按需可选）与零 CDN 交互面板模板
 - [brief-templates.md](./references/brief-templates.md)：`15+1` 标准岗位（含 `@res-controller`、`@res-curator`）、动态 `ext-<slug>`、跨 CLI 混编与 `monitor` 自包含派单模板
 - [cs-domain-playbooks.md](./references/cs-domain-playbooks.md)：CS 六大方向验证红线、五类主贡献自适应验收、8 类交付形态与结论三要素+五要素契约
-- [presets-and-pipeline.md](./references/presets-and-pipeline.md)：`Lite/Standard/Full` 兼岗、双环多轮对话、自适应 `k=auto(1..3)`、六档多卡调度与经验蒸馏流转
+- [presets-and-pipeline.md](./references/presets-and-pipeline.md)：`Lite/Standard/Full` 兼岗、两段式极简探索（`MILESTONE_READY`）与显式结题（`COMPLETED`）、自适应 `k=auto(1..3)`、多卡调度与收官经验蒸馏
 - [mcp-guide.md](./references/mcp-guide.md)：便携看板 `eureka-research-swarm-board`（`dispatch/talk/handover` 外环 + `0ms` 里程碑中断）+ 10 大领域 MCP 与控制面 CLI 指南
 
 > **跨宿主 `<plugin-root>` 路径与四工具三级寻址桥接约定**：
@@ -33,7 +33,7 @@ description: >-
 2. **`REFINE_THEN_SWARM`（模糊科研想法先聊清优化提示词）**：先 `<5ms` 查 `retro query` 历史经验，用 1~2 轮简短对话帮用户理清目标、硬件约束与评测口径，优化成结构化指令后再派给 Swarm。
 3. **`DELEGATE_TO_SWARM`（系统性科研任务委派独立 Swarm 群体）**：在 CLI/IDE 宿主下，前台主 Agent 作为 **`@user-liaison`（你的科研参谋）**，通过 `swarm({ action: "dispatch" | "talk" })` 将指令移交后台独立持久主控 **`@res-controller`**（激活 `clusterLeaseActive` 动态防抢活租约护栏，物理禁止前台在等待期间手痒偷写 `work/**` 或跑实验；若用户明确要求前台直接微调某处，调 `swarm({ action: "handover" })` 即可释放租约）。*(Antigravity 原生 `/swarm` 下顶层会话按原生看板协议直接调度子 Agent 并同样严守零亲手写码原则)*。
 4. **双环多轮深度对话（Outer-Loop `@user-liaison <-> @res-controller` × Inner-Loop `@res-controller <-> 14 专家`）**：
-   - **外环多轮把关**：`@res-controller` 交回初稿或疑问时，前台参谋可先代表用户用 `swarm({ action: "talk", message: "..." })` 多轮追问、打回漏算约束的半成品，打磨成熟后再端给用户并给出参谋利弊分析；用户任何追问也通过 `talk` 多轮直达 `@res-controller`（挂起等待里程碑用 `swarm_wait({ milestone_only: true })`，只在 `KICKOFF_READY` / `USER_DECISION_REQUIRED` / `RETRO_APPROVAL_REQUIRED` / `[done]` / `[escalate]` 时唤醒）。
+   - **外环多轮把关**：`@res-controller` 交回初稿或疑问时，前台参谋可先代表用户用 `swarm({ action: "talk", message: "..." })` 多轮追问、打回漏算约束的半成品，打磨成熟后再端给用户并给出参谋利弊分析；用户任何追问也通过 `talk` 多轮直达 `@res-controller`（挂起等待里程碑用 `swarm_wait({ milestone_only: true })`，只在 `KICKOFF_READY` / `MILESTONE_READY` / `USER_DECISION_REQUIRED` / `RETRO_APPROVAL_REQUIRED` / `[done]` / `[escalate]` 时唤醒）。
    - **内环多轮探讨与防空谈熔断**：`@res-controller` 与 14 个子 Agent 支持 `[ask]/[discuss]/[clarify]/[revise]` 多轮对话质询（`stop-gate` 放行中间探讨回合，`[done]` 定稿时严查落盘产物；连续 5 轮纯空谈自动触发 `[CONVERGENCE_NUDGE]` 收敛做 10 分钟判决小实验）。
 
 ## 一、跨平台 `/swarm` 协议与多插件共存铁律
@@ -43,7 +43,7 @@ description: >-
 
 ---
 
-## 二、v2.6 全自动科研四阶段编排（Phase 0 → Phase 3）、实时交互门户、双模决策门与双层认知进化
+## 二、v2.6 两段式极简科研四阶段编排（Phase 0 → Phase 3）、实时交互门户、双模决策门与双层认知进化
 
 ### Phase 0：历史经验库 `<5ms` 唤醒、默认开题把关与双模初始化（`--require-kickoff --interaction-mode interactive`）
 ```bash
@@ -64,27 +64,27 @@ node "<plugin-root>/hooks/resource-steward-cli.mjs" probe --json && node "<plugi
 | :--- | :--- | :--- | :--- | :--- |
 | **集群内部主控** | `res-controller` | `eureka-research-swarm-controller` | `work/PORTFOLIO.md`, `work/plan/**`, `work/topics/*/TOPIC.md`, `.eureka-research-swarm/**`（禁写代码/实验/交付/评审区） | `CONTROLLER_STATUS:` |
 | **科研规划** | `res-lead` | `eureka-research-swarm-lead` | `work/PORTFOLIO.md`, `work/topics/*/TOPIC.md`, `work/plan/**`, `.eureka-research-swarm/**` | `LEAD_STATUS:` |
-| **文献查重** | `res-librarian` | `eureka-research-swarm-librarian` | `work/literature/**`（`eval-conventions`, `open-sota-catalog`, `novelty-<T>`, `refs.bib`） | `LIT_STATUS:` |
+| **文献查重** | `res-librarian` | `eureka-research-swarm-librarian` | `work/literature/**`（`eval-conventions`, `open-sota-catalog`, `novelty-<T>`, `refs.bib`；仅 `init`/新机制 `method` 查重） | `LIT_STATUS:` |
 | **认识论协议** | `res-methodologist` | `eureka-research-swarm-methodologist` | `work/plan/**`（`L1~L4` 协议与 `work/plan/evolution/rXX-matrix.json`） | `METHOD_STATUS:` |
 | **多分支执行** | `res-specialist` (`-1..k`) | `eureka-research-swarm-specialist` | `work/topics/*/{methods,rounds}/**`, `work/{experiments,data,framework,baselines}/**` | `EXPERIMENT_STATUS:` |
-| **素材包合成** | `res-synthesizer` | `eureka-research-swarm-synthesizer` | `work/deliverables/**`（标准输出 `paper-kit/` 四大件）, `work/drafts/**` | `SYNTHESIS_STATUS:` |
-| **零信任评审** | `res-reviewer` | `eureka-research-swarm-reviewer` | 双向锁死仅 `work/reviews/**`（禁改产出/禁他人代写/禁自审） | `VERDICT:` |
-| **双池演化复盘** | `res-evolver` | `eureka-research-swarm-evolver` | `PORTFOLIO.md`, `topics/*/{TOPIC.md,rounds/**}`, `plan/evolution/**`, `memory/**`, `ledger.jsonl` | `EVOLVE_DECISION:` |
-| **经验蒸馏馆长** | `res-curator` | `eureka-research-swarm-curator` | `work/plan/**`（`RETRO_REPORT.md`）, `.eureka-research-swarm/**`（经 `retro` CLI 蒸馏双层认知库） | `CURATOR_STATUS:` |
+| **素材包合成** | `res-synthesizer` | `eureka-research-swarm-synthesizer` | `work/deliverables/**`（仅显式结题唯一赢家精简 `paper-kit/`）, `work/drafts/**` | `SYNTHESIS_STATUS:` |
+| **零信任评审** | `res-reviewer` | `eureka-research-swarm-reviewer` | 双向锁死仅 `work/reviews/**`（单轮 `<=20` 行核验条 / 终审 `<=30` 行签字单） | `VERDICT:` |
+| **双池演化复盘** | `res-evolver` | `eureka-research-swarm-evolver` | `PORTFOLIO.md`, `topics/*/{TOPIC.md <=50L,rounds/** <=40L}`, `plan/evolution/**`, `memory/**`, `ledger.jsonl` | `EVOLVE_DECISION:` |
+| **经验蒸馏馆长** | `res-curator` | `eureka-research-swarm-curator` | `work/plan/**`（`RETRO_REPORT.md`）, `.eureka-research-swarm/**`（仅全项目收官/点名触发 1 次） | `CURATOR_STATUS:` |
 | **物理资源管家** | `res-scheduler` | `eureka-research-swarm-scheduler` | `work/plan/schedule/**`, `budget.json`, `cache-index.json`, `resource-state.json` | `SCHEDULE_STATUS:` |
 | **框架架构/开发** | `fw-architect` / `fw-developer` | `eureka-research-swarm-{arch,dev}` | `work/plan/framework/**`, `work/framework/{interfaces,loader,evaluator,diagnostics,modules}/**` | `ARCH_STATUS:` / `DEV_STATUS:` |
 | **框架集成** | `fw-integrator` | `eureka-research-swarm-integrator` | `work/framework/**`, `work/baselines/**`, `work/data/**` | `INTEGRATION_STATUS:` |
-| **洁净室盲测** | `fw-reproducer` | `eureka-research-swarm-reproducer` | 双向锁死仅 `work/repro-reports/**`（无预存权重从封存源码盲跑） | `REPRO_VERDICT:` |
+| **洁净室盲测** | `fw-reproducer` | `eureka-research-swarm-reproducer` | 双向锁死仅 `work/repro-reports/**`（仅显式结题唯一胜出课题无权重从零盲跑 1 次） | `REPRO_VERDICT:` |
 | **角色铸造** | `role-foundry` (`-> ext-<slug>`) | `eureka-research-swarm-foundry` | `custom-skills/**`, `ownership.json`, `plan/foundry/**`（沙箱锁死 `work/extensions/ext-<slug>/**`） | `FOUNDRY_STATUS:` |
 
-2. **长尾角色铸造**：`@role-foundry` 跑 `forge-agent-cli.mjs check-reuse -> forge -> validate` 报 `FOUNDRY_STATUS: FORGED` -> 主控调 `swarm{action: "add", name: "ext-<slug>", brief: "<returned-brief>"}` 拉起 -> 经 `@res-reviewer` 审查 `PASS` 后由 `@res-synthesizer` 合入 `paper-kit/`。
+2. **长尾角色铸造**：`@role-foundry` 跑 `forge-agent-cli.mjs check-reuse -> forge -> validate` 报 `FOUNDRY_STATUS: FORGED` -> 主控调 `swarm{action: "add", name: "ext-<slug>", brief: "<returned-brief>"}` 拉起 -> 经 `@res-reviewer` 审查 `PASS` 后于结题时由 `@res-synthesizer` 合入 `paper-kit/`。
 
-### Phase 2：活路线多分支演化、跨界认知检索、独立四问自省与「双模计划外变更硬件决策门」
+### Phase 2：活路线多分支演化、按需查重、独立四问自省与「双模计划外变更硬件决策门」
 ```text
 [Pre-Round] @res-evolver 调 memory query brief + retro query [--transfer] (核验[⏳ 陈旧待复验]旧卡) + (R04+) memory replay ──► 定 search / evidence(0波) / correction(0波)
-   ──► @res-scheduler 调 recommend-branches 定 k=auto(1..3) ──► [P1] @res-specialist-1..k 交 proposal.json(predictedMetrics=null) ──► 1波去重+五通道查重 ──► freeze-matrix
+   ──► @res-scheduler 调 recommend-branches 定 k=auto(1..3) ──► [P1] @res-specialist-1..k 交 proposal.json(predictedMetrics=null) ──► 1波去重+(仅全新核心机制跑5通道查重，微调0-Token复用) ──► freeze-matrix
 [P2 多卡实测] allocate --shards auto (QUEUED 经 release/slot-release 唤醒) ──► share 副本过 smoke-gate ──► run-managed 落盘 raw/b1..bk/metrics.json (强保 n_test===canonicalTestCount)
-[P3 审计与双清] @res-reviewer 双层严审 (<=3-Strike，超限发 [escalate]；禁跨分支包络拼盘) ──► VERDICT: PASS ──► @res-evolver 调 memory record-round (自动 prune-round 清淘汰 b*/ 与 artifacts/**)
+[P3 审计与双清] @res-reviewer <=20行核验条严审 (<=3-Strike，超限发 [escalate]；禁跨分支包络拼盘) ──► VERDICT: PASS ──► @res-evolver 调 memory record-round (写 <=40L round-XX.md + <=50L TOPIC.md，清淘汰 b*/ 与 artifacts/**)
 ```
 1. **一线实证吹哨与独立四问自省**：一线遇 `BOTTLENECK_MISMATCH | CEILING_LOCKED | EVAL_FLAW | SERENDIPITY` 核实 `--sanity-checked true` 后附 `work/` 证据调 `evolution challenge` 上报；主控协同 `@res-lead` 与独立 `@res-reviewer` 严审 **Q1 防粗糙甩锅**（`REJECT_SLOPPY_TRY`）、**Q2 防失衡虚报涨分**（`UNFAIR_GAIN_REJECTED`）、**Q3 反沉没成本挤牙膏**、**Q4 分级裁决**（`evolution audit-challenge --verdict <REJECT_SLOPPY_TRY|APPROVE_TACTICAL_PIVOT|EARLY_STOP_SWITCH_TOPIC|ESCALATE_STRATEGIC_REFRAME> --q1-impl-clean --q2-fairness-checked --q3-sunk-cost-checked --rationale "..."`）。
 2. **双模计划外变更硬件决策门**：
@@ -97,14 +97,15 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" decision policy --cwd <dir> -
 ```
 3. **每轮零 Token 实时交互门户刷新与在线深链接汇报**：每轮账本更新（`lock-baselines`、`record-round`、`conclude-topic`、`decision approve`）均以 `0` 额外 Token 自动刷新 `.eureka-research-swarm/portal/index.html`（已配置 `portal host-config --base-url` 时同步原子发布至净室 `webRoot`）；**凡账本 CLI 返回 `portalUrl`，`@user-liaison` 在里程碑汇报中必须附上可点击在线链接及 `#topic=<T>&round=<rXX>` 深链接**！
 
-### Phase 3：洁净室盲测复现、`paper-kit/` 干货与离线交互面板交付、`@res-curator` 双层认知进化与终局清扫
-- **8 类交付全覆盖、零 CDN 离线交互面板与结论三要素铁律**：完整支持 ① **综述**、② **形式化证明/反例**、③ **系统原型**、④ **用户研究/实证分析**、⑤ **数据集**、⑥ **可复跑实验包**、⑦ **独立复核报告**、⑧ **论文草稿**（单交纯综述/数据集/复核报告走 `--mode fast-track`）；标准课题经 `@fw-reproducer` 无权重盲跑后交付 `work/deliverables/paper-kit/`（自包含源码、全血缘表与 `python "<plugin-root>/skills/eureka-research-swarm/scripts/plot_evolution.py"` 按需折线图、`memory export-lineage` 自动生成的零 CDN 离线交互面板 `results/explore.html` + 多课题总门户 `work/deliverables/portal/index.html`［老项目可用 `portal build --cwd <dir>` 一键回溯补齐］、纯两章核心初稿、`MANIFEST.md` & `refs.bib`）。**一切正负结论均必须写清：(1) 支撑依据、(2) 适用条件与成立边界、(3) 未决问题**。
-- **`@res-curator` 双层科研认知进化（结题后或用户要求“总结本次科研经验”时触发，`retroMode != off`）**：对比用户拍板反馈与成败轮次轨迹，将通用思考算子与领域知识卡/三分类死路蒸馏向 `~/.eureka-research-swarm/wisdom/`（`01-methodology/` + `02-knowledge-base/`）：
+### Phase 3：两段式极简交付 —— 默认探索里程碑（`MILESTONE_READY`）vs. 显式拍板唯一赢家结题（`COMPLETED`）
+- **默认探索/迭代期极简停靠（`CONTROLLER_STATUS: MILESTONE_READY` + `[done]`）**：**除非用户显式要求“正式结题 / 导出 `paper-kit` / 打包最终成果”**，否则完成一轮探索批次或候选子课题（`T1..T9`）**必须**在 `MILESTONE_READY` 干净停下交还用户，**仅呈交极简两件套**：① **`0-Token` 实时交互面板链接**（`.eureka-research-swarm/portal/index.html` 或在线 `portalUrl#topic=<T>`）；② 一页 **`<=50` 行 `work/topics/<T>/TOPIC.md`**（关键指标、结论三要素与下一步建议）。**探索期及早停/切题淘汰课题（`T1..T8`）严禁**：拉起 `@res-synthesizer` 或拷贝 `work/deliverables/paper-kit/code/`、撰写 `method_and_experiments_draft.md` 或手抄重复 `.md` 对照表、跑 `@fw-reproducer` 从零重训盲测（`repro-audit.md`）或中途跑 `@res-curator` `RETRO_REPORT.md`；**全流程永久硬禁自动生成 `.zip/.tar.gz` 压缩包或 `HANDOFF-*.md / SUMMARY-*.md`**（`layout-check --strict` 硬拦，除非用户显式要求打 zip）！
+- **显式正式结题期唯一赢家精简封板（`CONTROLLER_STATUS: COMPLETED`）**：**仅当用户明确拍板正式结题**（或 `interactive` 下询问继续探索还是结题获确认后），对**唯一胜出课题**执行 **1 次** `@fw-reproducer` 无权重从零盲测 + `@res-synthesizer` 组装精简 `work/deliverables/paper-kit/`（完整支持 ① **综述**、② **形式化证明/反例**、③ **系统原型**、④ **用户研究/实证分析**、⑤ **数据集**、⑥ **可复跑实验包**、⑦ **独立复核报告**、⑧ **论文草稿** 8 类交付，纯综述/数据集/复核报告走 `--mode fast-track`；标准课题导出展平 `code/`、`.csv/.json` 结果与血缘表、`python "<plugin-root>/skills/eureka-research-swarm/scripts/plot_evolution.py"` 折线图、`memory export-lineage` `0-Token` 生成的 `results/explore.html` + `work/deliverables/portal/index.html`［内置 JS 一键复制 LaTeX `tabular`/Markdown，**零手抄重复 `.md` 表**；老项目用 `portal build --cwd <dir>` 补齐］、可选 `<=40` 行 `domain_insights.json`、`MANIFEST.md` & `refs.bib`；**`method_and_experiments_draft.md` 默认不生成**，仅用户显式要求 `--with-paper-draft` 时才写）+ `@res-reviewer` `<=30` 行终审签字。**一切正负结论均必须写清：(1) 支撑依据、(2) 适用条件与成立边界、(3) 未决问题**。
+- **`@res-curator` 双层科研认知进化（仅整场项目最终收官或用户点名“总结本次科研经验”时触发 1 次，`retroMode != off`）**：对比用户拍板反馈与成败轮次轨迹，将通用思考算子与领域知识卡/三分类死路蒸馏向 `~/.eureka-research-swarm/wisdom/`（`01-methodology/` + `02-knowledge-base/`）：
   - **`manual` 档**（`interactive` 默认）：产出 `<=55` 行大白话 `work/plan/RETRO_REPORT.md` 报 `CURATOR_STATUS: PROPOSED`（`retroApprovalRequired: true`），参谋用 `ask_question` / `AskUserQuestion` / `A/B/C` 卡片呈交并**立即结束本回合**，下回合执行 `retro apply`；**`auto` 档**（`autonomous` 默认）：自动快照 `snapshots/gen-XXX` 并入库（`CURATOR_STATUS: APPLIED`）：
 ```bash
 node "<plugin-root>/hooks/research-ledger-cli.mjs" retro apply --cwd <dir> --choice <A|B|C> [--only-ids "M-19,KB-0001"] [--note "<意见>"] --json
 node "<plugin-root>/hooks/research-ledger-cli.mjs" retro rollback [--to-gen gen-XXX] --json   # 跨机同步: retro export --out wisdom.json / retro import --in wisdom.json
 node "<plugin-root>/hooks/research-ledger-cli.mjs" retro promote --id <M-xx> --to-plugin --json   # 将高分通用算子晋升回插件种子
 ```
-- **终局清扫**：`paper-kit/` 终审 `VERDICT: PASS`（且经验蒸馏落定）、`@res-controller` 报 `CONTROLLER_STATUS: COMPLETED` 后调 `cleanup-sweep --scope final --session <id>` 清扫锁与进程，最后在看板发不含 `@` 的 `[done] <结论与 paper-kit 路径>` 收官，并向用户给出参谋总结。
+- **终局清扫**：精简 `paper-kit/` 终审 `VERDICT: PASS`（且收官经验蒸馏落定）、`@res-controller` 报 `CONTROLLER_STATUS: COMPLETED` 后调 `cleanup-sweep --scope final --session <id>` 清扫锁与进程，最后在看板发不含 `@` 的 `[done] <结论与 paper-kit 路径>` 收官，并向用户给出参谋总结。
 - **静默架构自诊播报（平时 0 异常完全隐身）**：仅当 `dispatch` / `talk` / `swarm_wait` 返回 `swarmDiagnostics.hasUnread === true`（或会话唤醒提示有未读 `P0/P1` 框架异常）时，在正常科研回复**最末尾**原样附上 `swarmDiagnostics.briefCard`（`<=12` 行，含 `.eureka-research-swarm/diagnostics/SWARM_BUG_REPORT.md` 与 `~/.eureka-research-swarm/diagnostics/latest.md` 路径）；若遇框架规则/权限死锁可调 `swarm({ action: "report_bug", message: "..." })` 登记。无异常时绝不输出任何自检废话！
