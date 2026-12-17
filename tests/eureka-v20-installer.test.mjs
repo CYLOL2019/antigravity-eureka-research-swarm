@@ -468,8 +468,12 @@ test('T130. [v2.0 Wrapper Scripts] install.{ps1,sh} & uninstall.{ps1,sh} forward
   const tmpWs = makeTmpDir('eureka-t130-ws-');
   try {
     if (process.platform === 'win32') {
+      const pwshCheck = spawnSync('pwsh', ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.Major'], {
+        encoding: 'utf8',
+      });
+      const psExe = pwshCheck.status === 0 ? 'pwsh' : 'powershell.exe';
       const inst = spawnSync(
-        'pwsh',
+        psExe,
         ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(REPO_ROOT, 'install.ps1'), '-Workspace', tmpWs, '--home', tmpHome, '--skip-tests', '--json'],
         { encoding: 'utf8' }
       );
@@ -478,7 +482,7 @@ test('T130. [v2.0 Wrapper Scripts] install.{ps1,sh} & uninstall.{ps1,sh} forward
       assert.equal(fs.existsSync(path.join(tmpWs, '.vscode', 'mcp.json')), true);
 
       const uninst = spawnSync(
-        'pwsh',
+        psExe,
         ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(REPO_ROOT, 'uninstall.ps1'), '-Workspace', tmpWs, '--home', tmpHome, '--json'],
         { encoding: 'utf8' }
       );
@@ -551,7 +555,7 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
   assert.equal(val.warnings.length, 0, val.warnings.join('; '));
 
   const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8'));
-  assert.equal(manifest.version, '2.5.0');
+  assert.equal(manifest.version, '2.5.1');
 
   const agentsMd = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
   assert.equal(agentsMd.trimStart().startsWith('---'), false);
@@ -738,7 +742,7 @@ test('T140c. [v2.5 Diagnostics Blackbox Survival & Doctor Version Alignment] ins
     assert.equal(driftedDoc.ok, false);
     const runtimeCheck = driftedDoc.checks.find((c) => c.check === 'central-runtime-hub');
     assert.equal(runtimeCheck.ok, false);
-    assert.match(runtimeCheck.detail, /Version drift detected: .*antigravity\(2\.4\.2\) != runtime\(2\.5\.0\)/);
+    assert.match(runtimeCheck.detail, /Version drift detected: .*antigravity\(2\.4\.2\) != runtime\(2\.5\.1\)/);
 
     fs.writeFileSync(agyManifestPath, origAgyManifest, 'utf8');
     assert.equal(runEurekaDoctor({ homeDir: tmpHome }).ok, true);

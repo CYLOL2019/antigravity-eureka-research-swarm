@@ -1,21 +1,21 @@
-# Eureka Research Swarm (`antigravity-eureka-research-swarm` v2.5.0)
+# Eureka Research Swarm (`antigravity-eureka-research-swarm` v2.5.1)
 
 > **Eureka Research · 通吃 9 大 CLI 与 AI 编辑器的静默架构自诊断黑匣子、同会话免重复唤醒、双环多轮对话、双层科学家认知进化、双模共创决策门与多分支演化零信任科研军团**  
-> *Universal Cross-CLI & Cross-IDE Autonomous Zero-Trust Computer Science Research Swarm with Silent 8-Dimension Swarm Self-Diagnostics & Bug Blackbox, Session-Sticky Auto-Recall, Smart Intent Triage, Dual-Loop Multi-Turn `@user-liaison <-> @res-controller` Architecture, Two-Layer Scientist Wisdom Evolution & Dual-Mode Decision Gates (v2.5.0)*
+> *Universal Cross-CLI & Cross-IDE Autonomous Zero-Trust Computer Science Research Swarm with Silent 8-Dimension Swarm Self-Diagnostics & Bug Blackbox, Session-Sticky Auto-Recall, Smart Intent Triage, Dual-Loop Multi-Turn `@user-liaison <-> @res-controller` Architecture, Two-Layer Scientist Wisdom Evolution & Dual-Mode Decision Gates (v2.5.1)*
 
 [![CI](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v2.5.0-2563EB.svg)](./plugin/plugin.json)
+[![Version](https://img.shields.io/badge/Version-v2.5.1-2563EB.svg)](./plugin/plugin.json)
 [![Hosts](https://img.shields.io/badge/Hosts-Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20Gemini%20%7C%20Cursor%20%7C%20VSCode%20%7C%20Windsurf%20%7C%20OpenCode%20%7C%20Roo-7C3AED.svg)](#2-quick-start--九大平台一键安装升级双模切换与跨机器认知同步)
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-339933.svg)](https://nodejs.org/)
 
 ---
 
-## 1. Overview / 项目定位与 `v2.5.0` 全平台进化亮点
+## 1. Overview / 项目定位与 `v2.5.1` 全平台进化亮点
 
-**Eureka Research Swarm (`eureka-research-swarm` v2.5.0)** 是面向计算机科学（CS）全领域的全自动零信任科研多智能体系统。仓库仅维护**唯一一套 `15+1` 角色技能与纯 Node.js（`>=20`）零外部依赖内核（零复制文件膨胀）**，让科研军团不仅能严守学术规范，还能**像真正的顶尖科学家一样越做课题越聪明，并在遇到框架自身 Bug 时自动留存脱敏黑匣子工单**：
+**Eureka Research Swarm (`eureka-research-swarm` v2.5.1)** 是面向计算机科学（CS）全领域的全自动零信任科研多智能体系统。仓库仅维护**唯一一套 `15+1` 角色技能与纯 Node.js（`>=20`）零外部依赖内核（零复制文件膨胀）**，让科研军团不仅能严守学术规范，还能**像真正的顶尖科学家一样越做课题越聪明，并在遇到框架自身 Bug 时自动留存脱敏黑匣子工单**：
 
-1. **`v2.5.0` Swarm 八维架构自诊断黑匣子与异常自动汇报（Silent Until Broken · 双写脱敏 `SWARM_BUG_REPORT.md`）**：
+1. **`v2.5.1` Swarm 八维架构自诊断黑匣子与异常自动汇报（Silent Until Broken · 双写脱敏 `SWARM_BUG_REPORT.md`）**：
    - **平时 100% 隐身零打扰，有 Bug 自动抓现行**：无架构异常时 `0` 额外输出、`0` 额外 Token 消耗、`<1ms` 运行开销；严格区分正常科研试错（`CUDA OOM`、实验涨跌归 `wisdom/`）与 Swarm 框架自身问题，按 `P0/P1/P2` 全覆盖捕获 **D1~D8 八大维度**（`D1` 快照归属与工作树合入冲突、`D2` 钩子误拦子代理/运行抛错、`D3` 提示词与门禁连续 `>=2` 次拉锯摩擦、`D4` 后台 CLI 崩溃/迟到凭据/空谈熔断、`D5` 回合末 `<3ms` 静默状态机不变量巡检如 `UNMERGED_DONE_WORKTREE` 与死进程 `working` 自动复位、`D6` 4 大 CLI/MCP 顶层未知崩溃兜底、`D7` 宿主 JSON 键名骨架漂移与版本撕裂、`D8` 全员 `[swarm-bug: ...]` 吹哨与 `swarm({ action: "report_bug" })`）。
    - **项目 + 本机双写脱敏修复工单**：内置凭据与隐私草稿三道脱敏清洗，自动双写 `<项目>/.eureka-research-swarm/diagnostics/SWARM_BUG_REPORT.md` 与本机全局 `~/.eureka-research-swarm/diagnostics/latest.md`（升级与普通 `node uninstall.mjs` 默认保留，绝不污染 `wisdom/`）；仅当本轮产生未读新异常时由 `@user-liaison` 在对话末尾附 `<=12` 行人话自诊卡并自动推进已读游标，切回 Swarm 源码仓即可一键读取秒修。
 2. **`v2.4.0..v2.4.2` 智能与零信任数据安全强化 —— 同会话自动记忆唤醒 × 回合绑定归属校验与非破坏性冲突保护（P0 数据零误删）**：
@@ -152,8 +152,8 @@ antigravity-eureka-research-swarm/                      # 单一事实源仓库�
 ├── install.mjs & uninstall.mjs                         # 九大平台自动安装器、--doctor 体检器与默认保护 wisdom/ & diagnostics/ 的无痕卸载器
 ├── install.{ps1,sh} & uninstall.{ps1,sh}               # 100% 向后兼容薄包装脚本
 ├── plugin/                                             # 唯一权威源（Antigravity 2.0 原生直装 + 其它宿主薄壳底座）
-│   ├── plugin.json (v2.5.0) / hooks.json / rules/AGENTS.md (<1024B) / mcp_config.example.json
-│   ├── hooks/                                          # swarm-mcp-server, lib-swarm-diagnostics (v2.5.0), lib-write-attribution,
+│   ├── plugin.json (v2.5.1) / hooks.json / rules/AGENTS.md (<1024B) / mcp_config.example.json
+│   ├── hooks/                                          # swarm-mcp-server, lib-swarm-diagnostics (v2.5.1), lib-write-attribution,
 │   │                                                   # lib-sticky-session, pre-prompt-sticky, lib-retro-curator, lib-decision-gate,
 │   │                                                   # lib-hook-adapter, lib-worktree-guard, lib-swarm-scope, pre-tool-write, pre-tool-bash,
 │   │                                                   # stop-gate, lib-evolution-core, research-ledger-cli, resource-steward-cli, forge-agent-cli
@@ -165,4 +165,4 @@ antigravity-eureka-research-swarm/                      # 单一事实源仓库�
 
 ## 5. Ecosystem & License
 
-Part of the Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v2.5.0`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).
+Part of the Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v2.5.1`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).

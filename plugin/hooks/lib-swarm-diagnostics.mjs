@@ -19,6 +19,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   FORBIDDEN_OBJECT_KEYS,
+  areAllRosterMembersTerminated,
   atomicWriteJson,
   clearReadOnlyAttributes,
   homeDir,
@@ -26,11 +27,11 @@ import {
   isPlainObject,
   pluginRoot,
   pluginSlug,
-  readProjectConfig,
   resolveCanonicalProjectRoot,
   resolveDeepestRealPath,
   sleepSyncMs,
   stateRoot,
+  validateProjectManifestObject,
 } from './lib-swarm-scope.mjs';
 
 export const DIAGNOSTIC_DIMENSIONS = Object.freeze({
@@ -263,7 +264,7 @@ export function redactDiagnosticText(rawText, maxLen = 600) {
       '"$1":"[REDACTED]"'
     )
     .replace(
-      /\b(api[_-]?key|token|secret|password|passwd|authorization|cookie|client[_-]?secret|access[_-]?key)\s*([:=])\s*(['"]?)[^\s'",;)}\]]+\3/gi,
+      /\b(api[_-]?key|token|secret|password|passwd|authorization|cookie|client[_-]?secret|access[_-]?key)\s*([:=])\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'",;)}\]]+)/gi,
       '$1$2[REDACTED]'
     )
     .replace(/\b[0-9a-f]{32,}\b/gi, '[REDACTED]')
@@ -1048,6 +1049,150 @@ function collectUnmergedWorkFilesQuick(worktreePath, baseFilesMap, mainRoot) {
   return unmerged;
 }
 
+function doesProjectMatchDecisionGovernanceFields(project, decSeal) {
+  if (!isPlainObject(project) || !isPlainObject(decSeal)) return false;
+  const sealPending = isPlainObject(decSeal.pendingUserDecision) ? decSeal.pendingUserDecision : null;
+  const diskPending = isPlainObject(project.pendingUserDecision) ? project.pendingUserDecision : null;
+  const sealDecId = decSeal.pendingDecisionId || sealPending?.decisionId || null;
+  const diskDecId = diskPending?.decisionId || null;
+
+  if (sealPending?.awaitingTurnYield === true) {
+    if (!diskPending || diskDecId !== sealDecId || diskPending.awaitingTurnYield !== true) return false;
+  }
+  if (diskDecId !== sealDecId) return false;
+
+  const sealMode = decSeal.interactionMode || 'autonomous';
+  const diskMode = project.interactionMode || 'autonomous';
+  if (typeof decSeal.interactionMode === 'string' && diskMode !== sealMode) return false;
+
+  if (typeof decSeal.kickoffRequired === 'boolean' && Boolean(project.kickoffRequired === true) !== decSeal.kickoffRequired) {
+    return false;
+  }
+  if (typeof decSeal.kickoffApproved === 'boolean' && Boolean(project.kickoffApproved !== false) !== decSeal.kickoffApproved) {
+    return false;
+  }
+  if (Array.isArray(decSeal.approvedDecisionTokens)) {
+    const sealTokensJson = JSON.stringify(decSeal.approvedDecisionTokens);
+    const diskTokensJson = JSON.stringify(Array.isArray(project.approvedDecisionTokens) ? project.approvedDecisionTokens : []);
+    if (diskTokensJson !== sealTokensJson) return false;
+  }
+  return true;
+}
+
+function doesProjectMatchRetroGovernanceFields(project, retroSeal) {
+  if (!isPlainObject(project) || !isPlainObject(retroSeal) || typeof retroSeal.retroMode !== 'string') return true;
+  const sealPending = isPlainObject(retroSeal.pendingRetroApproval) ? retroSeal.pendingRetroApproval : null;
+  const diskPending = isPlainObject(project.pendingRetroApproval) ? project.pendingRetroApproval : null;
+  const sealRetroId = retroSeal.pendingRetroId || sealPending?.retroId || null;
+  const diskRetroId = diskPending?.retroId || null;
+
+  if (sealPending?.awaitingTurnYield === true) {
+    if (!diskPending || diskRetroId !== sealRetroId || diskPending.awaitingTurnYield !== true) return false;
+  }
+  if (diskRetroId !== sealRetroId) return false;
+
+  const diskRetroMode =
+    typeof project.retroMode === 'string' && ['manual', 'auto', 'off'].includes(project.retroMode)
+      ? project.retroMode
+      : project.interactionMode === 'interactive'
+        ? 'manual'
+        : 'auto';
+  if (diskRetroMode !== retroSeal.retroMode) return false;
+  if (sealPending?.proposalSha256 && diskPending?.proposalSha256 !== sealPending.proposalSha256) return false;
+  return true;
+}
+
+function retireAutoHealedDiagnosticCode(canonicalRoot, targetCode, { slug = pluginSlug(), env = process.env } = {}) {
+  try {
+    const localTarget = resolveProjectDiagnosticsDir(canonicalRoot, { slug, forceCreateLocal: false });
+    if (!localTarget) return false;
+    const { diagDir } = localTarget;
+    const statePath = path.join(diagDir, 'state.json');
+    if (!fs.existsSync(statePath)) return false;
+
+    const state = readLocalDiagState(diagDir);
+    const removedFps = [];
+    for (const [fp, inc] of Object.entries(state.incidents)) {
+      if (isPlainObject(inc) && inc.code === targetCode) {
+        removedFps.push(fp);
+        delete state.incidents[fp];
+      }
+    }
+    if (removedFps.length === 0) return false;
+
+    atomicWriteJson(statePath, state);
+    const remaining = sortedIncidentsList(state.incidents);
+    const projectReportPath = path.join(diagDir, 'SWARM_BUG_REPORT.md');
+    const globalDir = resolveGlobalDiagnosticsDir({ env, slug });
+    const globalLatestPath = path.join(globalDir, 'latest.md');
+
+    if (remaining.length === 0) {
+      if (fs.existsSync(projectReportPath)) {
+        clearReadOnlyAttributes(projectReportPath);
+        fs.rmSync(projectReportPath, { force: true });
+      }
+    } else {
+      const reportMd = renderSwarmBugReportMarkdown({
+        canonicalRoot,
+        incidents: remaining,
+        slug,
+        projectReportPath,
+        globalReportPath: globalLatestPath,
+        env,
+      });
+      atomicWriteTextSafe(projectReportPath, reportMd);
+    }
+
+    const gSt = safeLstat(globalDir);
+    if (gSt && !gSt.isSymbolicLink() && gSt.isDirectory()) {
+      const projHash = workspaceDiagKey(canonicalRoot);
+      const removedSet = new Set(removedFps);
+      const reportsDir = path.join(globalDir, 'reports');
+      const rSt = safeLstat(reportsDir);
+      if (rSt && !rSt.isSymbolicLink() && rSt.isDirectory()) {
+        for (const fName of fs.readdirSync(reportsDir)) {
+          if (removedFps.some((fp) => fName.endsWith(`-${fp}.md`))) {
+            const p = path.join(reportsDir, fName);
+            clearReadOnlyAttributes(p);
+            fs.rmSync(p, { force: true });
+          }
+        }
+      }
+      const idxPath = path.join(globalDir, 'index.jsonl');
+      const existingEntries = readGlobalIndexEntries(globalDir);
+      const keptEntries = existingEntries.filter(
+        (e) => !(e.projectHash === projHash && (e.code === targetCode || removedSet.has(e.fingerprint)))
+      );
+      if (keptEntries.length !== existingEntries.length) {
+        if (keptEntries.length === 0) {
+          for (const p of [idxPath, globalLatestPath]) {
+            if (fs.existsSync(p)) {
+              clearReadOnlyAttributes(p);
+              fs.rmSync(p, { force: true });
+            }
+          }
+        } else {
+          atomicWriteTextSafe(idxPath, keptEntries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+          if (remaining.length > 0) {
+            const globalMd = renderSwarmBugReportMarkdown({
+              canonicalRoot,
+              incidents: remaining,
+              slug,
+              projectReportPath,
+              globalReportPath: globalLatestPath,
+              env,
+            });
+            atomicWriteTextSafe(globalLatestPath, globalMd);
+          }
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * D5 (<3ms) Post-Turn Silent State-Machine Invariant Audit + D7 Runtime Version Drift Probe:
  *   1. `ZOMBIE_WORKING_PID` (`P1` + auto-heal `state = 'stopped', pid = null` + dead lease cleanup)
@@ -1098,8 +1243,38 @@ export function auditSwarmPostTurnInvariants({ mainRoot = process.cwd(), slug = 
     const boardDir = path.join(ctrlDir, 'board');
     const rosterPath = path.join(boardDir, 'roster.json');
     let rosterObj = readJsonObjectSafe(rosterPath);
-    const metaObj = readJsonObjectSafe(path.join(boardDir, 'meta.json'));
+    const metaPath = path.join(boardDir, 'meta.json');
+    const metaObj = readJsonObjectSafe(metaPath);
     let anyActiveCliWorking = false;
+
+    // 0. Auto-release stale `clusterLeaseActive === true` when 100% of roster members are already `killed`
+    if (
+      metaObj &&
+      metaObj.clusterLeaseActive === true &&
+      metaObj.manualLeaseOverride !== true &&
+      areAllRosterMembersTerminated(rosterObj)
+    ) {
+      tryWithBoardLockQuick(boardDir, () => {
+        const freshMeta = readJsonObjectSafe(metaPath);
+        const freshRoster = readJsonObjectSafe(rosterPath);
+        if (
+          freshMeta &&
+          freshMeta.clusterLeaseActive === true &&
+          freshMeta.manualLeaseOverride !== true &&
+          areAllRosterMembersTerminated(freshRoster)
+        ) {
+          const nowIso = new Date().toISOString();
+          freshMeta.clusterLeaseActive = false;
+          freshMeta.leaseReleasedReason = 'all_members_killed';
+          freshMeta.leaseUpdatedAt = nowIso;
+          freshMeta.updatedAt = nowIso;
+          delete freshMeta.reactorPaused;
+          delete freshMeta.reactorPausedAt;
+          delete freshMeta.reactorPausedReason;
+          atomicWriteJson(metaPath, freshMeta);
+        }
+      });
+    }
 
     if (rosterObj && isPlainObject(rosterObj.members)) {
       const deadWorkingNames = [];
@@ -1235,36 +1410,67 @@ export function auditSwarmPostTurnInvariants({ mainRoot = process.cwd(), slug = 
     }
 
     // 4. GOVERNANCE_SEAL_DESYNC check (only when idle & neither decision.lock nor retro.lock is mid-write)
+    //    Single-buffer read of project.json avoids double NTFS file open; benign byte drift (e.g. git checkout/restore
+    //    or CRLF conversion where 100% of governance fields still match external TCB seals) auto-heals `projectSha256`.
     if (!anyActiveCliWorking) {
       const decLockExists = Boolean(safeLstat(path.join(ctrlDir, 'decision.lock')));
       const retroLockExists = Boolean(safeLstat(path.join(ctrlDir, 'retro.lock')));
       if (!decLockExists && !retroLockExists) {
-        const projCfg = readProjectConfig(canonicalRoot, slug);
-        if (projCfg.exists && !projCfg.corrupt) {
-          const sealPath = path.join(
-            stateRoot(),
-            'guards',
-            'decision-seals',
-            `${workspaceSealKey20(canonicalRoot)}.json`
-          );
-          const decSeal = readJsonObjectSafe(sealPath);
-          if (decSeal && typeof decSeal.projectSha256 === 'string' && decSeal.projectSha256.trim()) {
-            const liveProjSha = computeFileSha256Safe(path.join(ctrlDir, 'project.json'));
-            if (liveProjSha && liveProjSha !== decSeal.projectSha256.trim()) {
-              const rec = recordSwarmDiagnosticIncident(canonicalRoot, {
-                dimension: 'D5',
-                severity: 'P1',
-                code: 'GOVERNANCE_SEAL_DESYNC',
-                role: 'system',
-                module: 'plugin/hooks/lib-decision-gate.mjs:decisionSeal',
-                humanSummary:
-                  '检测到 project.json 磁盘哈希与外部 TCB 治理印章 (decisionSeal) 失步，可能发生了绕过治理 CLI 的手工或脚本直接改写。',
-                detail: `sealSha=${decSeal.projectSha256.slice(0, 12)} liveSha=${liveProjSha.slice(0, 12)}`,
-                autoProtectionTaken: '外部 TCB 治理印章已在下一回合保持强校验，防止未授权治理字段篡改',
-                slug,
-                env,
-              });
-              if (rec?.incident) findings.push(rec.incident);
+        const projFile = path.join(ctrlDir, 'project.json');
+        const projSt = safeLstat(projFile);
+        if (projSt && !projSt.isSymbolicLink() && projSt.isFile()) {
+          let projBuf = null;
+          let parsedProj = null;
+          try {
+            projBuf = fs.readFileSync(projFile);
+            const cand = JSON.parse(projBuf.toString('utf8'));
+            if (validateProjectManifestObject(cand, projFile, slug).ok) {
+              parsedProj = cand;
+            }
+          } catch {
+            parsedProj = null;
+          }
+          if (projBuf && parsedProj) {
+            const sealKeyFile = `${workspaceSealKey20(canonicalRoot)}.json`;
+            const sealPath = path.join(stateRoot(), 'guards', 'decision-seals', sealKeyFile);
+            const decSeal = readJsonObjectSafe(sealPath);
+            if (decSeal && typeof decSeal.projectSha256 === 'string' && decSeal.projectSha256.trim()) {
+              const liveProjSha = crypto.createHash('sha256').update(projBuf).digest('hex');
+              if (liveProjSha !== decSeal.projectSha256.trim()) {
+                const retroSealPath = path.join(stateRoot(), 'guards', 'retro-seals', sealKeyFile);
+                const retroSeal = readJsonObjectSafe(retroSealPath);
+                const decFieldsMatch = doesProjectMatchDecisionGovernanceFields(parsedProj, decSeal);
+                const retroFieldsMatch = doesProjectMatchRetroGovernanceFields(parsedProj, retroSeal);
+                if (decFieldsMatch && retroFieldsMatch) {
+                  const nowIso = new Date().toISOString();
+                  try {
+                    atomicWriteJson(sealPath, { ...decSeal, projectSha256: liveProjSha, updatedAt: nowIso });
+                    if (retroSeal && typeof retroSeal.projectSha256 === 'string') {
+                      atomicWriteJson(retroSealPath, { ...retroSeal, projectSha256: liveProjSha, updatedAt: nowIso });
+                    }
+                  } catch {
+                    /* ignore read-only stateRoot */
+                  }
+                  retireAutoHealedDiagnosticCode(canonicalRoot, 'GOVERNANCE_SEAL_DESYNC', { slug, env });
+                } else {
+                  const rec = recordSwarmDiagnosticIncident(canonicalRoot, {
+                    dimension: 'D5',
+                    severity: 'P1',
+                    code: 'GOVERNANCE_SEAL_DESYNC',
+                    role: 'system',
+                    module: 'plugin/hooks/lib-decision-gate.mjs:decisionSeal',
+                    humanSummary:
+                      '检测到 project.json 核心治理字段与外部 TCB 治理印章 (decisionSeal) 失步，发生了绕过治理 CLI 的越权篡改。',
+                    detail: `sealSha=${decSeal.projectSha256.slice(0, 12)} liveSha=${liveProjSha.slice(0, 12)}`,
+                    autoProtectionTaken: '外部 TCB 治理印章已在下一回合保持强校验，拦截未授权治理字段篡改',
+                    slug,
+                    env,
+                  });
+                  if (rec?.incident) findings.push(rec.incident);
+                }
+              } else {
+                retireAutoHealedDiagnosticCode(canonicalRoot, 'GOVERNANCE_SEAL_DESYNC', { slug, env });
+              }
             }
           }
         }

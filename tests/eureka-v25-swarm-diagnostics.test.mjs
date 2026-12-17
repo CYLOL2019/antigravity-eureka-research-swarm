@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
+import { readDecisionGovernanceSeal } from '../plugin/hooks/lib-decision-gate.mjs';
 import {
   auditSwarmPostTurnInvariants,
   consumeUnreadDiagnosticsForLiaison,
@@ -13,6 +14,7 @@ import {
   redactDiagnosticText,
   resolveGlobalDiagnosticsDir,
 } from '../plugin/hooks/lib-swarm-diagnostics.mjs';
+import { checkSwarmOwnership, isSwarmClusterLeaseActive } from '../plugin/hooks/lib-swarm-scope.mjs';
 import { evaluatePrePromptSticky } from '../plugin/hooks/lib-sticky-session.mjs';
 import { capturePreTurnSnapshot, verifyAndRollbackPostTurn } from '../plugin/hooks/lib-worktree-guard.mjs';
 import { evaluatePreBashGuard } from '../plugin/hooks/pre-tool-bash.mjs';
@@ -568,10 +570,10 @@ test('T215: D5 silent post-turn invariant audit catches ZOMBIE_WORKING_PID (auto
         fs.writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify({ pid: 999992, ts: Date.now() - 120_000 }), 'utf8');
         withBoardLock(boardDir, () => true);
 
-        // 4. Out-of-band direct edit to `project.json` (desyncing from `decisionSeal.projectSha256`)
+        // 4. Out-of-band direct governance tampering of `project.json` (`interactionMode` flipped outside governance CLI)
         const projPath = path.join(ws, `.${SLUG}`, 'project.json');
         const rawProj = JSON.parse(fs.readFileSync(projPath, 'utf8'));
-        rawProj.title = 'Out-of-Band Hand Edited Title';
+        rawProj.interactionMode = rawProj.interactionMode === 'interactive' ? 'autonomous' : 'interactive';
         fs.writeFileSync(projPath, JSON.stringify(rawProj, null, 2) + '\n', 'utf8');
 
         // Calling `status` runs `auditSwarmPostTurnInvariants`:
@@ -1193,5 +1195,264 @@ test('T220: Dual project + global (EUREKA_DIAGNOSTICS_HOME) cross-project persis
     rmrf(wsB);
     rmrf(stateDir);
     rmrf(diagHome);
+  }
+});
+
+test('T221: v2.5.1 clusterLeaseActive auto-releases on legacy all-killed boards, last-member kill, and mention-free closing [done], while preserving explicit handover(active:true)', async () => {
+  const ws = makeTmpDir('ers-v251-t221-ws-');
+  const stateDir = makeTmpDir('ers-v251-t221-state-');
+  const diagHome = makeTmpDir('ers-v251-t221-diaghome-');
+  try {
+    await withSandboxEnv(
+      {
+        SWARM_STATE_ROOT: stateDir,
+        EUREKA_DIAGNOSTICS_HOME: diagHome,
+        EUREKA_MOCK_RUNNERS_JSON: '{}',
+      },
+      async () => {
+        initProjectWorkspace({
+          cwd: ws,
+          mode: 'greenfield',
+          csDomain: 'ai-ml',
+          preset: 'lite',
+          topic: 'T1',
+          title: 'Lease Auto-Release Verification',
+          requireKickoff: false,
+        });
+
+        // (a) Simulate legacy board where `clusterLeaseActive: true` remained stuck after all members were killed
+        await handleSwarmAction({
+          cwd: ws,
+          action: 'dispatch',
+          title: 'R8 Finished Swarm',
+          message: 'Run R8 task',
+        });
+        handleSwarmAction({
+          cwd: ws,
+          action: 'add',
+          name: 'res-librarian',
+          brief: 'Check refs',
+        });
+        assert.equal(isSwarmClusterLeaseActive(ws), true);
+
+        const boardDir = path.join(ws, `.${SLUG}`, 'board');
+        const rosterPath = path.join(boardDir, 'roster.json');
+        const metaPath = path.join(boardDir, 'meta.json');
+        const legacyRoster = JSON.parse(fs.readFileSync(rosterPath, 'utf8'));
+        for (const m of Object.values(legacyRoster.members)) {
+          m.state = 'killed';
+          m.pid = null;
+        }
+        fs.writeFileSync(rosterPath, JSON.stringify(legacyRoster, null, 2), 'utf8');
+        assert.equal(JSON.parse(fs.readFileSync(metaPath, 'utf8')).clusterLeaseActive, true);
+
+        // Even BEFORE any MCP call, Ring-1 write/bash guards immediately treat all-killed non-empty roster lease as inactive!
+        assert.equal(isSwarmClusterLeaseActive(ws), false);
+        assert.equal(
+          checkSwarmOwnership({ filePath: 'work/PORTFOLIO.md', cwd: ws, toolName: 'write_file' }).allowed,
+          true
+        );
+        assert.equal(
+          evaluatePreBashGuard({ tool_name: 'Bash', tool_input: { command: 'echo ok > work/notes.txt' }, cwd: ws }).allowed,
+          true
+        );
+
+        // First `status` call also persists `clusterLeaseActive: false` on disk in `board/meta.json`
+        const st1 = handleSwarmAction({ cwd: ws, action: 'status' });
+        assert.equal(st1.clusterLeaseActive, false);
+        assert.equal(JSON.parse(fs.readFileSync(metaPath, 'utf8')).clusterLeaseActive, false);
+
+        // Explicit `handover(active: true)` manual override stays active even when roster is all-killed
+        const manualOn = handleSwarmAction({ cwd: ws, action: 'handover', active: true, note: 'manual lock' });
+        assert.equal(manualOn.clusterLeaseActive, true);
+        assert.equal(isSwarmClusterLeaseActive(ws), true);
+
+        // (b) Re-dispatch spawns live `@res-controller` + worker; killing the last live member auto-releases lease!
+        await handleSwarmAction({
+          cwd: ws,
+          action: 'dispatch',
+          message: 'Start round 9',
+        });
+        assert.equal(isSwarmClusterLeaseActive(ws), true);
+        const killCtrl = handleSwarmAction({ cwd: ws, action: 'kill', name: 'res-controller' });
+        assert.equal(killCtrl.state, 'killed');
+        assert.equal(killCtrl.clusterLeaseActive, false);
+        assert.equal(isSwarmClusterLeaseActive(ws), false);
+        assert.equal(handleSwarmAction({ cwd: ws, action: 'status' }).clusterLeaseActive, false);
+
+        // (c) Mention-free closing `[done]` board post from coordinator/liaison auto-releases lease!
+        await handleSwarmAction({
+          cwd: ws,
+          action: 'dispatch',
+          message: 'Start round 10',
+        });
+        assert.equal(isSwarmClusterLeaseActive(ws), true);
+        handlePostMessage({
+          cwd: ws,
+          as: 'user-liaison',
+          text: '[done] Round 10 completed and paper-kit delivered at work/deliverables/paper-kit/',
+        });
+        assert.equal(isSwarmClusterLeaseActive(ws), false);
+        assert.equal(handleSwarmAction({ cwd: ws, action: 'status' }).clusterLeaseActive, false);
+      }
+    );
+  } finally {
+    rmrf(ws);
+    rmrf(stateDir);
+    rmrf(diagHome);
+  }
+});
+
+test('T222: v2.5.1 GOVERNANCE_SEAL_DESYNC auto-heals benign git-restore / CRLF project.json byte drift (and retires stale v2.5.0 incident), while catching true governance field tampering', async () => {
+  const ws = makeTmpDir('ers-v251-t222-ws-');
+  const stateDir = makeTmpDir('ers-v251-t222-state-');
+  const diagHome = makeTmpDir('ers-v251-t222-diaghome-');
+  try {
+    await withSandboxEnv(
+      {
+        SWARM_STATE_ROOT: stateDir,
+        EUREKA_DIAGNOSTICS_HOME: diagHome,
+        EUREKA_MOCK_RUNNERS_JSON: '{}',
+      },
+      async () => {
+        initProjectWorkspace({
+          cwd: ws,
+          mode: 'greenfield',
+          csDomain: 'systems-net',
+          preset: 'standard',
+          topic: 'T1',
+          title: 'Earthquake Waveform Inversion',
+          requireKickoff: true,
+          interactionMode: 'interactive',
+        });
+
+        const projPath = path.join(ws, `.${SLUG}`, 'project.json');
+        const sealBefore = readDecisionGovernanceSeal(ws, SLUG);
+        assert.ok(sealBefore?.projectSha256);
+
+        // Seed a pre-existing v2.5.0 stale `GOVERNANCE_SEAL_DESYNC` incident on disk (simulating upgraded project)
+        recordSwarmDiagnosticIncident(ws, {
+          dimension: 'D5',
+          severity: 'P1',
+          code: 'GOVERNANCE_SEAL_DESYNC',
+          role: 'system',
+          module: 'plugin/hooks/lib-decision-gate.mjs:decisionSeal',
+          humanSummary: 'Legacy v2.5.0 raw byte hash mismatch after git restore',
+          detail: 'legacy restore mismatch',
+          slug: SLUG,
+        });
+        const localReportPath = path.join(ws, `.${SLUG}`, 'diagnostics', 'SWARM_BUG_REPORT.md');
+        const globalLatestPath = path.join(diagHome, 'latest.md');
+        assert.equal(fs.existsSync(localReportPath), true);
+        assert.equal(fs.existsSync(globalLatestPath), true);
+
+        // (a) Simulate git checkout / backup restore of `project.json`: CRLF line endings + updated timestamp/title,
+        //     while ALL governance fields (`interactionMode`, `kickoffRequired`, `kickoffApproved`, `pendingUserDecision`, `approvedDecisionTokens`) match 100%!
+        const restoredObj = JSON.parse(fs.readFileSync(projPath, 'utf8'));
+        restoredObj.updatedAt = '2026-12-18T00:00:00.000Z';
+        restoredObj.title = 'Earthquake Waveform Inversion (Restored)';
+        const crlfBytes = JSON.stringify(restoredObj, null, 2).replace(/\n/g, '\r\n') + '\r\n';
+        fs.writeFileSync(projPath, crlfBytes, 'utf8');
+
+        const stClean = handleSwarmAction({ cwd: ws, action: 'status' });
+        assert.equal(stClean.swarmDiagnostics, undefined, 'Benign restored project.json must auto-heal with 0 unread diagnostics');
+        assert.equal(fs.existsSync(localReportPath), false, 'Stale GOVERNANCE_SEAL_DESYNC SWARM_BUG_REPORT.md must be retired');
+        assert.equal(fs.existsSync(globalLatestPath), false, 'Stale global latest.md must be retired when no other incidents exist');
+
+        const sealHealed = readDecisionGovernanceSeal(ws, SLUG);
+        assert.notEqual(sealHealed.projectSha256, sealBefore.projectSha256, 'decisionSeal.projectSha256 must refresh to restored file hash');
+
+        // (b) True out-of-band governance tampering (`kickoffApproved` flipped from false -> true outside `kickoff approve`) MUST fire P1 GOVERNANCE_SEAL_DESYNC!
+        const tamperedObj = JSON.parse(fs.readFileSync(projPath, 'utf8'));
+        tamperedObj.kickoffApproved = true;
+        fs.writeFileSync(projPath, JSON.stringify(tamperedObj, null, 2) + '\n', 'utf8');
+
+        const stTampered = handleSwarmAction({ cwd: ws, action: 'status' });
+        assert.equal(stTampered.swarmDiagnostics?.hasUnread, true);
+        assert.equal(
+          stTampered.swarmDiagnostics.incidents.some((i) => i.code === 'GOVERNANCE_SEAL_DESYNC'),
+          true,
+          'Genuine governance tampering must trigger P1 GOVERNANCE_SEAL_DESYNC'
+        );
+        const sealAfterTamper = readDecisionGovernanceSeal(ws, SLUG);
+        assert.equal(
+          sealAfterTamper.projectSha256,
+          sealHealed.projectSha256,
+          'decisionSeal must NEVER be laundered when governance fields were tampered'
+        );
+      }
+    );
+  } finally {
+    rmrf(ws);
+    rmrf(stateDir);
+    rmrf(diagHome);
+  }
+});
+
+test('T223: v2.5.1 Windows built-in powershell.exe wrapper compatibility & quoted-secret-with-spaces redaction', () => {
+  // 1. Quoted secret assignments containing spaces (`PASSWORD="correct horse battery"`, `secret='my secret 123'`)
+  const sample = [
+    'PASSWORD="correct horse battery"',
+    "client_secret='spaces inside single quotes 999'",
+    'api_key: "sk-quoted-with spaces-and-symbols!@#"',
+  ].join(' | ');
+  const scrubbed = redactDiagnosticText(sample, 500);
+  assert.equal(scrubbed.includes('correct horse battery'), false, scrubbed);
+  assert.equal(scrubbed.includes('spaces inside single quotes'), false, scrubbed);
+  assert.equal(scrubbed.includes('sk-quoted-with spaces'), false, scrubbed);
+  assert.match(scrubbed, /PASSWORD=\[REDACTED\]/);
+
+  // 2. On Windows, explicitly verify built-in Windows PowerShell 5.1 (`powershell.exe`) runs install.ps1 & uninstall.ps1 cleanly
+  if (process.platform === 'win32') {
+    const winPsProbe = spawnSync('powershell.exe', ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.Major'], {
+      encoding: 'utf8',
+    });
+    if (winPsProbe.status === 0) {
+      const tmpHome = makeTmpDir('ers-v251-t223-home-');
+      const tmpWs = makeTmpDir('ers-v251-t223-ws-');
+      try {
+        const inst = spawnSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            path.join(REPO_ROOT, 'install.ps1'),
+            '-Workspace',
+            tmpWs,
+            '--home',
+            tmpHome,
+            '--skip-tests',
+            '--json',
+          ],
+          { encoding: 'utf8' }
+        );
+        assert.equal(inst.status, 0, inst.stderr || inst.stdout);
+        assert.equal(fs.existsSync(path.join(tmpWs, '.agents', 'plugins', SLUG, 'plugin.json')), true);
+
+        const uninst = spawnSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            path.join(REPO_ROOT, 'uninstall.ps1'),
+            '-Workspace',
+            tmpWs,
+            '--home',
+            tmpHome,
+            '--json',
+          ],
+          { encoding: 'utf8' }
+        );
+        assert.equal(uninst.status, 0, uninst.stderr || uninst.stdout);
+        assert.equal(fs.existsSync(path.join(tmpWs, '.agents', 'plugins', SLUG)), false);
+      } finally {
+        rmrf(tmpHome);
+        rmrf(tmpWs);
+      }
+    }
   }
 });

@@ -29,6 +29,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   FORBIDDEN_OBJECT_KEYS,
+  areAllRosterMembersTerminated,
   atomicWriteJson,
   baseShardRole,
   checkSwarmOwnership,
@@ -333,15 +334,39 @@ function writeBoardRoster(boardDir, roster) {
   });
 }
 
+function releaseStaleTerminatedClusterLeaseUnlocked(boardDir, meta, roster, reason = 'all_members_killed') {
+  if (!isPlainObject(meta) || meta.clusterLeaseActive !== true || meta.manualLeaseOverride === true) {
+    return false;
+  }
+  if (!areAllRosterMembersTerminated(roster)) return false;
+  const nowIso = new Date().toISOString();
+  meta.clusterLeaseActive = false;
+  meta.leaseReleasedReason = reason;
+  meta.leaseUpdatedAt = nowIso;
+  meta.updatedAt = nowIso;
+  clearReactorPauseUnlocked(meta);
+  if (fs.existsSync(path.join(boardDir, 'meta.json'))) {
+    atomicWriteJson(path.join(boardDir, 'meta.json'), meta);
+  }
+  return true;
+}
+
 /**
  * Seamlessly migrates legacy pre-v2.4.2 boards (`schemaVersion < "2.4.2"`):
  *   1. Seeds `accepted-trees` from current `mainRoot` disk state so pre-upgrade research deliverables are protected.
  *   2. Assigns `instanceId` to every member and revokes credentials on already-`killed` entries.
  *   3. Purges any legacy sleep-captured / unbound Mode B `activeSnapshotId` so stale pre-upgrade snapshots
  *      can NEVER execute a global rollback on resume.
+ *   4. Auto-releases stale `clusterLeaseActive === true` when 100% of roster members are already `killed`.
  */
 function migrateBoardStateUnlocked({ mainRoot, boardDir, meta, roster, slug }) {
-  if (!roster || roster.schemaVersion === '2.4.2') return false;
+  const releasedStaleLease = releaseStaleTerminatedClusterLeaseUnlocked(
+    boardDir,
+    meta,
+    roster,
+    'legacy_all_members_killed'
+  );
+  if (!roster || roster.schemaVersion === '2.4.2') return releasedStaleLease;
   if (!readAcceptedWorkspaceState(mainRoot)) {
     try {
       commitAcceptedWorkspaceState(mainRoot, { slug });
@@ -2971,6 +2996,8 @@ function ensureClusterControllerUnlocked({ mainRoot, boardDir, slug, meta, roste
 
 function activateClusterLeaseUnlocked(meta, title = '') {
   meta.clusterLeaseActive = true;
+  delete meta.manualLeaseOverride;
+  delete meta.leaseReleasedReason;
   meta.clusterController = CLUSTER_CONTROLLER_NAME;
   meta.leaseUpdatedAt = new Date().toISOString();
   clearReactorPauseUnlocked(meta);
@@ -3215,6 +3242,9 @@ export function handleSwarmAction({
     return withBoardLock(boardDir, () => {
       const meta = readBoardMeta(boardDir);
       meta.clusterLeaseActive = reactivate;
+      if (reactivate) meta.manualLeaseOverride = true;
+      else delete meta.manualLeaseOverride;
+      delete meta.leaseReleasedReason;
       meta.clusterController = CLUSTER_CONTROLLER_NAME;
       meta.leaseUpdatedAt = new Date().toISOString();
       if (cleanNote) meta.handoverNote = cleanNote;
@@ -3280,6 +3310,7 @@ export function handleSwarmAction({
     const statusObj = withBoardLock(boardDir, () => {
       const meta = readBoardMeta(boardDir);
       const roster = readBoardRoster(boardDir);
+      migrateBoardStateUnlocked({ mainRoot, boardDir, meta, roster, slug });
       const runners = detectAvailableRunners();
       const availableCli = SUPPORTED_CLI_RUNNERS.filter((r) => Boolean(runners[r]?.available));
       const projState = readProjectConfig(mainRoot, slug);
@@ -3459,12 +3490,15 @@ export function handleSwarmAction({
       m.credentialRevokedAt = nowIso;
       m.updatedAt = nowIso;
       writeBoardRoster(boardDir, roster);
+      delete meta.manualLeaseOverride;
+      const leaseReleased = releaseStaleTerminatedClusterLeaseUnlocked(boardDir, meta, roster, 'all_members_killed');
       return {
         ok: true,
         action: 'kill',
         name: targetName,
         state: 'killed',
         revokedInstanceId: m.instanceId || null,
+        ...(leaseReleased ? { clusterLeaseActive: false, leaseReleased: true } : {}),
         ...(harvestResult ? { harvest: harvestResult } : {}),
       };
     });
@@ -3960,6 +3994,25 @@ export function handlePostMessage({
       text: msgText,
       kind: 'post',
     });
+    if (
+      meta.clusterLeaseActive === true &&
+      msg.done === true &&
+      Array.isArray(msg.mentions) &&
+      msg.mentions.length === 0 &&
+      (sender === 'coordinator' ||
+        sender === 'orchestrator' ||
+        sender === USER_LIAISON_NAME ||
+        sender === CLUSTER_CONTROLLER_NAME) &&
+      !Object.values(roster.members).some((m) => isPlainObject(m) && m.state === 'working')
+    ) {
+      meta.clusterLeaseActive = false;
+      delete meta.manualLeaseOverride;
+      meta.leaseReleasedReason = 'closing_done';
+      meta.leaseUpdatedAt = msg.time;
+      meta.updatedAt = msg.time;
+      clearReactorPauseUnlocked(meta);
+      atomicWriteJson(path.join(boardDir, 'meta.json'), meta);
+    }
 
     const inlineBugReports = extractInlineSwarmBugReports(msgText);
     for (const bugSummary of inlineBugReports) {

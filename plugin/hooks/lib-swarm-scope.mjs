@@ -691,10 +691,27 @@ export function resolveCanonicalProjectRoot(cwd = process.cwd(), slug = pluginSl
 export const SWARM_CLUSTER_ACTIVE_WRITE_CODE = 'SWARM_CLUSTER_ACTIVE_DELEGATE_VIA_CONTROLLER';
 
 /**
+ * Returns `true` iff `rosterObj.members` contains at least one plain-object member entry
+ * AND every member entry has `state === 'killed'` (no live/waiting/working/stopped members left).
+ */
+export function areAllRosterMembersTerminated(rosterObj) {
+  if (!isPlainObject(rosterObj) || !isPlainObject(rosterObj.members)) return false;
+  const entries = [];
+  for (const [k, v] of Object.entries(rosterObj.members)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(k) || !isPlainObject(v)) continue;
+    entries.push(v);
+  }
+  if (entries.length === 0) return false;
+  return entries.every((m) => m.state === 'killed');
+}
+
+/**
  * Inspects `<canonicalRoot>/.<slug>/board/meta.json` with fail-closed semantics:
  *   - Missing (`ENOENT`) `.eureka-research-swarm`, `board`, or `meta.json` -> `{ active: false, corrupt: false, meta: null }`
  *   - Symlink, non-directory/non-file, corrupt JSON, non-object JSON, or corrupt `worktree-link.json`
  *     -> `{ active: true, corrupt: true, meta: null }` (fail closed!).
+ *   - Stale post-termination lease (`clusterLeaseActive === true` without `manualLeaseOverride === true`,
+ *     while a non-empty `roster.json` has 100% `killed` members) -> `{ active: false, staleTerminatedLease: true, corrupt: false, meta }`.
  */
 export function inspectSwarmBoardLeaseState(baseDir = process.cwd(), slug = pluginSlug()) {
   let canonicalBaseDir;
@@ -732,6 +749,29 @@ export function inspectSwarmBoardLeaseState(baseDir = process.cwd(), slug = plug
     const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
     if (!isPlainObject(parsed)) {
       return { active: true, corrupt: true, meta: null };
+    }
+    if (parsed.clusterLeaseActive === true && parsed.manualLeaseOverride !== true) {
+      const rosterPath = path.join(boardDir, 'roster.json');
+      let rosterStat = null;
+      try {
+        rosterStat = fs.lstatSync(rosterPath);
+      } catch (err) {
+        if (!err || err.code !== 'ENOENT') {
+          return { active: true, corrupt: true, meta: null };
+        }
+      }
+      if (rosterStat) {
+        if (rosterStat.isSymbolicLink() || !rosterStat.isFile()) {
+          return { active: true, corrupt: true, meta: null };
+        }
+        const rosterParsed = JSON.parse(fs.readFileSync(rosterPath, 'utf8'));
+        if (!isPlainObject(rosterParsed)) {
+          return { active: true, corrupt: true, meta: null };
+        }
+        if (areAllRosterMembersTerminated(rosterParsed)) {
+          return { active: false, staleTerminatedLease: true, corrupt: false, meta: parsed };
+        }
+      }
     }
     return { active: parsed.clusterLeaseActive === true, corrupt: false, meta: parsed };
   } catch {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.5.0).
+ * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.5.1).
  *
  * Usage:
  *   node install.mjs                                   # Auto-detects installed CLIs/IDEs and configures all
@@ -1419,7 +1419,7 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
 export const runDoctor = runEurekaDoctor;
 
 function printHelp() {
-  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.5.0)
+  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.5.1)
 
 Usage:
   node install.mjs [options]

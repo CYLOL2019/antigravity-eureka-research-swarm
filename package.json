@@ -1,6 +1,6 @@
 {
   "name": "antigravity-eureka-research-swarm",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "description": "Cross-host multi-agent /swarm plugin (Antigravity, Claude Code, OpenAI Codex CLI, Gemini CLI & IDEs) for automated zero-trust computer science research with silent Swarm Self-Diagnostics & Bug Blackbox, Session-Sticky Auto-Recall, Smart Intent Triage, Dual-Loop multi-turn @user-liaison <-> @res-controller orchestration, dual-mode unplanned-change decision gates, @res-curator contrastive experience distillation, and Two-Layer Scientist Wisdom Evolution.",
   "type": "module",
   "license": "MIT",
