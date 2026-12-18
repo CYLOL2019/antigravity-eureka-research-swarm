@@ -1255,6 +1255,9 @@ export async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
   let activeSessionId = claimed.member.cliSessionId || null;
   let retryFeedback = '';
   let lastRunRes = null;
+  let settledCleanly = false;
+  let lastStopRes = null;
+  let lastGuardRes = null;
   const tasksDir = path.join(boardDir, 'tasks');
   fs.mkdirSync(tasksDir, { recursive: true });
 
@@ -1385,7 +1388,11 @@ export async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
             )
           : {};
 
+      lastGuardRes = guardRes;
+      lastStopRes = stopRes;
+
       if (guardRes.rolledBackFiles.length === 0 && !stopRes.decision) {
+        settledCleanly = true;
         withBoardLock(boardDir, () => {
           const msgs = readAllMessages(boardDir);
           const postedThisTurn = msgs.some(
@@ -1418,6 +1425,38 @@ export async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
         }
         retryFeedback = parts.join('\n');
       }
+    }
+
+    if (!settledCleanly && lastRunRes && lastRunRes.exitCode === 0 && !lastRunRes.aborted) {
+      const reasonParts = [];
+      if (lastStopRes && lastStopRes.decision && lastStopRes.reason) {
+        reasonParts.push(String(lastStopRes.reason));
+      }
+      if (lastGuardRes && Array.isArray(lastGuardRes.rolledBackFiles) && lastGuardRes.rolledBackFiles.length > 0) {
+        reasonParts.push(`OWNERSHIP_VIOLATION_ROLLED_BACK (${lastGuardRes.rolledBackFiles.join(', ')})`);
+      }
+      const reasonPreview = (reasonParts.join('; ') || 'unmet role delivery contract')
+        .replace(/@([a-zA-Z0-9])/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 320);
+      withBoardLock(boardDir, () => {
+        const msgs = readAllMessages(boardDir);
+        const alreadyAlerted = msgs.some(
+          (m) =>
+            Number(m.seq || 0) > claimed.headAtClaim &&
+            (m.agent === workerName || String(m.text || '').includes(`@${workerName}`)) &&
+            /\[(?:DELIVERY_CONTRACT_UNMET|WORKER_TURN_ERROR)\]/i.test(String(m.text || ''))
+        );
+        if (!alreadyAlerted) {
+          const meta = readBoardMeta(boardDir);
+          appendBoardMessageUnlocked(boardDir, meta, {
+            agent: workerName,
+            text: `@${CLUSTER_CONTROLLER_NAME} [DELIVERY_CONTRACT_UNMET] @${workerName} exited after retry without satisfying delivery contract: ${reasonPreview}`,
+            kind: 'error',
+          });
+        }
+      });
     }
 
     if (lastRunRes && lastRunRes.exitCode !== 0 && !lastRunRes.aborted) {

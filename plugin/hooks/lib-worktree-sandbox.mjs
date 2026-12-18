@@ -52,6 +52,7 @@ import {
   recordGateFriction,
   recordSwarmDiagnosticIncident,
 } from './lib-swarm-diagnostics.mjs';
+import { isStageAndBailTurnText } from './lib-evidence-policy.mjs';
 import {
   CLUSTER_CONTROLLER_NAME,
   appendBoardMessageUnlocked,
@@ -796,7 +797,9 @@ export function enforceSubagentPostTurnGateUnlocked({
 
   const postMentions = extractMentions(msgText);
   const isHandoffOrFinalPost =
-    postMentions.length > 0 || /\[done\]|(?:_STATUS|VERDICT|EVOLVE_DECISION)\s*:/i.test(msgText);
+    postMentions.length > 0 ||
+    /\[done\]|(?:_STATUS|VERDICT|EVOLVE_DECISION)\s*:/i.test(msgText) ||
+    isStageAndBailTurnText(msgText);
 
   if (isHandoffOrFinalPost && typeof evaluateStopContractFn === 'function') {
     const stopCheck = evaluateStopContractFn(
