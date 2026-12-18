@@ -1005,8 +1005,12 @@ test('T140e. [v2.7 gitCommitSha Receipt Stamping & eureka CLI Auto-Restart Launc
     const stagedHome = makeTmpDir('eureka-t140e-selfupd-home-');
     try {
       fs.cpSync(PLUGIN_DIR, stagedPluginCopy, { recursive: true });
-      fs.writeFileSync(path.join(stagedPluginCopy, 'hooks', 'lib-self-update.mjs'), 'export const OK = true;\n', 'utf8');
-      fs.writeFileSync(path.join(stagedPluginCopy, 'hooks', 'self-update-cli.mjs'), '#!/usr/bin/env node\n', 'utf8');
+      if (!fs.existsSync(path.join(stagedPluginCopy, 'hooks', 'lib-self-update.mjs'))) {
+        fs.writeFileSync(path.join(stagedPluginCopy, 'hooks', 'lib-self-update.mjs'), 'export const OK = true;\n', 'utf8');
+      }
+      if (!fs.existsSync(path.join(stagedPluginCopy, 'hooks', 'self-update-cli.mjs'))) {
+        fs.writeFileSync(path.join(stagedPluginCopy, 'hooks', 'self-update-cli.mjs'), '#!/usr/bin/env node\n', 'utf8');
+      }
       installEurekaSwarm({ pluginDir: stagedPluginCopy, homeDir: stagedHome, targets: 'antigravity', skipTests: true });
       assert.equal(runEurekaDoctor({ pluginDir: stagedPluginCopy, homeDir: stagedHome }).ok, true);
       fs.unlinkSync(path.join(stagedHome, `.${SLUG}`, 'runtime', 'hooks', 'self-update-cli.mjs'));
