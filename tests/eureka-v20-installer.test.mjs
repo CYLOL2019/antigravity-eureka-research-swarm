@@ -555,7 +555,7 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
   assert.equal(val.warnings.length, 0, val.warnings.join('; '));
 
   const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8'));
-  assert.equal(manifest.version, '2.6.0');
+  assert.equal(manifest.version, '2.7.0');
 
   const agentsMd = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
   assert.equal(agentsMd.trimStart().startsWith('---'), false);
@@ -742,7 +742,7 @@ test('T140c. [v2.5 Diagnostics Blackbox Survival & Doctor Version Alignment] ins
     assert.equal(driftedDoc.ok, false);
     const runtimeCheck = driftedDoc.checks.find((c) => c.check === 'central-runtime-hub');
     assert.equal(runtimeCheck.ok, false);
-    assert.match(runtimeCheck.detail, /Version drift detected: .*antigravity\(2\.4\.2\) != runtime\(2\.6\.0\)/);
+    assert.match(runtimeCheck.detail, /Version drift detected: .*antigravity\(2\.4\.2\) != runtime\(2\.7\.0\)/);
 
     fs.writeFileSync(agyManifestPath, origAgyManifest, 'utf8');
     assert.equal(runEurekaDoctor({ homeDir: tmpHome }).ok, true);
@@ -930,5 +930,258 @@ test('T140d. [v2.6 Interactive Portal Hub Survival] install creates www/, --doct
     assert.equal(fs.existsSync(path.join(hubRoot, 'diagnostics')), true);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('T140e. [v2.7 gitCommitSha Receipt Stamping & eureka CLI Auto-Restart Launcher] stamps 40-hex gitCommitSha + sourceRepoDir, installs <hubRoot>/bin shims, respawns claude/codex/gemini with handed-off prompt on EUREKA_RESTART_SIGNAL_FILE, caps loop at 3, and cleans up on uninstall', () => {
+  const tmpHome = makeTmpDir('eureka-t140e-home-');
+  const tmpWs = makeTmpDir('eureka-t140e-ws-');
+  const nextCwd = makeTmpDir('eureka-t140e-nextcwd-');
+  const mockBin = makeTmpDir('eureka-t140e-mockbin-');
+  try {
+    const inst = installEurekaSwarm({
+      homeDir: tmpHome,
+      targets: 'antigravity,claude,codex,gemini',
+      skipTests: true,
+    });
+    assert.equal(inst.ok, true);
+
+    const hubRoot = path.join(tmpHome, `.${SLUG}`);
+    const binDir = path.join(hubRoot, 'bin');
+    const receiptPath = path.join(hubRoot, 'install-receipt.json');
+    const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+
+    // 1. Receipt stamps 40-char lowercase gitCommitSha and sourceRepoDir
+    const expectedHead = spawnSync('git', ['rev-parse', 'HEAD'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    })
+      .stdout.trim()
+      .toLowerCase();
+    assert.match(receipt.gitCommitSha, /^[0-9a-f]{40}$/);
+    assert.equal(receipt.gitCommitSha, expectedHead);
+    assert.equal(path.resolve(receipt.sourceRepoDir), REPO_ROOT);
+
+    // 2. Global install creates <hubRoot>/bin/{eureka-launcher.mjs,eureka,eureka.cmd,eureka.ps1} and records runtime-bin
+    const installedLauncher = path.join(binDir, 'eureka-launcher.mjs');
+    assert.equal(fs.existsSync(installedLauncher), true);
+    assert.equal(fs.existsSync(path.join(binDir, 'eureka')), true);
+    assert.equal(fs.existsSync(path.join(binDir, 'eureka.cmd')), true);
+    assert.equal(fs.existsSync(path.join(binDir, 'eureka.ps1')), true);
+    assert.equal(
+      receipt.ownedPaths.some(
+        (entry) => path.resolve(entry.path) === path.resolve(binDir) && entry.target === 'runtime-bin'
+      ),
+      true
+    );
+
+    // Doctor reports gitCommitSha and launcherBinDir
+    const doc = runEurekaDoctor({ homeDir: tmpHome });
+    assert.equal(doc.ok, true);
+    assert.equal(doc.gitCommitSha, expectedHead);
+    assert.equal(path.resolve(doc.launcherBinDir), path.resolve(binDir));
+
+    // Verify generated platform shim (`eureka.ps1` on Windows / `eureka` on POSIX) executes and reports v2.7.0
+    if (process.platform === 'win32') {
+      const pwshCheck = spawnSync('pwsh', ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.Major'], {
+        encoding: 'utf8',
+      });
+      const psExe = pwshCheck.status === 0 ? 'pwsh' : 'powershell.exe';
+      const psShim = spawnSync(
+        psExe,
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(binDir, 'eureka.ps1'), '--version'],
+        { encoding: 'utf8' }
+      );
+      assert.equal(psShim.status, 0, psShim.stderr || psShim.stdout);
+      assert.match(psShim.stdout, /eureka-launcher v2\.7\.0/);
+    } else {
+      const shShim = spawnSync(path.join(binDir, 'eureka'), ['--version'], { encoding: 'utf8' });
+      assert.equal(shShim.status, 0, shShim.stderr || shShim.stdout);
+      assert.match(shShim.stdout, /eureka-launcher v2\.7\.0/);
+    }
+
+    // Verify conditional post-merge self-update doctor check (`lib-self-update.mjs` + `self-update-cli.mjs`)
+    const stagedPluginCopy = makeTmpDir('eureka-t140e-plugin-');
+    const stagedHome = makeTmpDir('eureka-t140e-selfupd-home-');
+    try {
+      fs.cpSync(PLUGIN_DIR, stagedPluginCopy, { recursive: true });
+      fs.writeFileSync(path.join(stagedPluginCopy, 'hooks', 'lib-self-update.mjs'), 'export const OK = true;\n', 'utf8');
+      fs.writeFileSync(path.join(stagedPluginCopy, 'hooks', 'self-update-cli.mjs'), '#!/usr/bin/env node\n', 'utf8');
+      installEurekaSwarm({ pluginDir: stagedPluginCopy, homeDir: stagedHome, targets: 'antigravity', skipTests: true });
+      assert.equal(runEurekaDoctor({ pluginDir: stagedPluginCopy, homeDir: stagedHome }).ok, true);
+      fs.unlinkSync(path.join(stagedHome, `.${SLUG}`, 'runtime', 'hooks', 'self-update-cli.mjs'));
+      const brokenSelfUpdDoc = runEurekaDoctor({ pluginDir: stagedPluginCopy, homeDir: stagedHome });
+      assert.equal(brokenSelfUpdDoc.ok, false);
+      assert.equal(brokenSelfUpdDoc.checks.find((c) => c.check === 'central-runtime-hub').ok, false);
+    } finally {
+      fs.rmSync(stagedPluginCopy, { recursive: true, force: true });
+      fs.rmSync(stagedHome, { recursive: true, force: true });
+    }
+
+    // Workspace install + workspace uninstall preserves global gitCommitSha, sourceRepoDir, and <hubRoot>/bin
+    installEurekaSwarm({ homeDir: tmpHome, workspaceDir: tmpWs, skipTests: true });
+    uninstallEurekaSwarm({ homeDir: tmpHome, workspaceDir: tmpWs });
+    const receiptAfterWsUn = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    assert.equal(receiptAfterWsUn.gitCommitSha, expectedHead);
+    assert.equal(path.resolve(receiptAfterWsUn.sourceRepoDir), REPO_ROOT);
+    assert.equal(fs.existsSync(installedLauncher), true);
+
+    // 3. Build cross-platform mock claude / codex / gemini executables in mockBin
+    const mockDriverScript = path.join(mockBin, 'mock-runner-driver.mjs');
+    fs.writeFileSync(
+      mockDriverScript,
+      [
+        "import * as fs from 'node:fs';",
+        'const runnerName = process.argv[2];',
+        'const forwardedArgs = process.argv.slice(3);',
+        'const logPath = process.env.MOCK_RUN_LOG_PATH;',
+        'const mode = process.env.MOCK_SIGNAL_MODE || "once";',
+        'const prev = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8").trim().split(/\\r?\\n/).filter(Boolean) : [];',
+        'const runIndex = prev.length + 1;',
+        'const sigFile = process.env.EUREKA_RESTART_SIGNAL_FILE || "";',
+        'fs.appendFileSync(logPath, JSON.stringify({',
+        '  runIndex,',
+        '  runnerName,',
+        '  args: forwardedArgs,',
+        '  cwd: process.cwd(),',
+        '  launcherActive: process.env.EUREKA_LAUNCHER_ACTIVE,',
+        '  launcherCli: process.env.EUREKA_LAUNCHER_CLI,',
+        '  sigFile,',
+        '}) + "\\n", "utf8");',
+        'if (mode === "once" && runIndex === 1 && sigFile) {',
+        '  fs.writeFileSync(sigFile, JSON.stringify({',
+        '    restart: true,',
+        '    cwd: process.env.MOCK_NEXT_CWD || process.cwd(),',
+        '    handoffPrompt: "研究课题X",',
+        '    upgradedToVersion: "2.7.0",',
+        '    upgradedToCommit: "abcdef1234567",',
+        '  }), "utf8");',
+        '} else if (mode === "infinite" && sigFile) {',
+        '  fs.writeFileSync(sigFile, JSON.stringify({',
+        '    restart: true,',
+        '    handoffPrompt: "无限重启保护测试",',
+        '    upgradedToVersion: "2.7.0",',
+        '    upgradedToCommit: "1234567890abcdef",',
+        '  }), "utf8");',
+        '}',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    for (const cliName of ['claude', 'codex', 'gemini']) {
+      if (process.platform === 'win32') {
+        const shimJs = path.join(mockBin, `${cliName}-entry.mjs`);
+        fs.writeFileSync(
+          shimJs,
+          `import { spawnSync } from 'node:child_process';\nconst r = spawnSync(process.execPath, [${JSON.stringify(mockDriverScript)}, ${JSON.stringify(cliName)}, ...process.argv.slice(2)], { stdio: 'inherit', env: process.env });\nprocess.exit(r.status ?? 0);\n`,
+          'utf8'
+        );
+        fs.writeFileSync(
+          path.join(mockBin, `${cliName}.cmd`),
+          `@echo off\r\n"${process.execPath}" "${shimJs}" %*\r\n`,
+          'utf8'
+        );
+      } else {
+        const posixBin = path.join(mockBin, cliName);
+        fs.writeFileSync(
+          posixBin,
+          `#!/usr/bin/env node\nimport { spawnSync } from 'node:child_process';\nconst r = spawnSync(process.execPath, [${JSON.stringify(mockDriverScript)}, ${JSON.stringify(cliName)}, ...process.argv.slice(2)], { stdio: 'inherit', env: process.env });\nprocess.exit(r.status ?? 0);\n`,
+          { mode: 0o755 }
+        );
+        fs.chmodSync(posixBin, 0o755);
+      }
+    }
+
+    // 3a. Claude auto-restart via `--mock-bin-dir`: Run #1 writes signal -> Run #2 respawns in nextCwd with positional continuation prompt
+    const claudeLog = path.join(mockBin, 'claude-runs.jsonl');
+    const claudeRun = runNodeScript(
+      installedLauncher,
+      ['--mock-bin-dir', mockBin, 'claude', '--dangerously-skip-permissions'],
+      {
+        cwd: tmpHome,
+        env: { MOCK_RUN_LOG_PATH: claudeLog, MOCK_NEXT_CWD: nextCwd, MOCK_SIGNAL_MODE: 'once' },
+      }
+    );
+    assert.equal(claudeRun.status, 0, claudeRun.stderr || claudeRun.stdout);
+    assert.match(
+      claudeRun.stdout,
+      /\[eureka\] Upgraded to v2\.7\.0 \(abcdef1\) — auto-restarting fresh claude conversation\.\.\./
+    );
+    const claudeRecords = fs
+      .readFileSync(claudeLog, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    assert.equal(claudeRecords.length, 2);
+    assert.equal(claudeRecords[0].launcherActive, '1');
+    assert.equal(claudeRecords[0].launcherCli, 'claude');
+    assert.deepEqual(claudeRecords[0].args, ['--dangerously-skip-permissions']);
+    assert.equal(fs.existsSync(claudeRecords[0].sigFile), false, 'Signal file must be deleted immediately on restart');
+    assert.equal(fs.realpathSync(claudeRecords[1].cwd), fs.realpathSync(nextCwd));
+    assert.deepEqual(claudeRecords[1].args, [
+      '--dangerously-skip-permissions',
+      '[已升级至 Eureka Research Swarm v2.7.0] 请继续执行刚才的任务：\n研究课题X',
+    ]);
+    assert.equal(fs.existsSync(claudeRecords[1].sigFile), false);
+
+    // 3b. Gemini auto-restart via PATH lookup: Run #2 passes `-i <continuationPrompt>` for interactive initial prompt
+    const geminiLog = path.join(mockBin, 'gemini-runs.jsonl');
+    const geminiRun = runNodeScript(installedLauncher, ['gemini', '--yolo'], {
+      cwd: tmpHome,
+      env: {
+        PATH: `${mockBin}${path.delimiter}${process.env.PATH || ''}`,
+        MOCK_RUN_LOG_PATH: geminiLog,
+        MOCK_NEXT_CWD: nextCwd,
+        MOCK_SIGNAL_MODE: 'once',
+      },
+    });
+    assert.equal(geminiRun.status, 0, geminiRun.stderr || geminiRun.stdout);
+    const geminiRecords = fs
+      .readFileSync(geminiLog, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    assert.equal(geminiRecords.length, 2);
+    assert.deepEqual(geminiRecords[1].args, [
+      '--yolo',
+      '-i',
+      '[已升级至 Eureka Research Swarm v2.7.0] 请继续执行刚才的任务：\n研究课题X',
+    ]);
+
+    // 3c. MAX_AUTO_RESTARTS = 3 loop protection prevents infinite restart storms (1 initial + 3 restarts = 4 runs total)
+    const loopLog = path.join(mockBin, 'codex-loop.jsonl');
+    const loopRun = runNodeScript(installedLauncher, ['--mock-bin-dir', mockBin, 'codex'], {
+      cwd: tmpHome,
+      env: { MOCK_RUN_LOG_PATH: loopLog, MOCK_SIGNAL_MODE: 'infinite' },
+    });
+    assert.equal(loopRun.status, 0);
+    const loopRecords = fs
+      .readFileSync(loopLog, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    assert.equal(loopRecords.length, 4);
+
+    // 4. Uninstall via `--target all` removes <hubRoot>/bin cleanly while preserving wisdom/, diagnostics/, and www/
+    const sentinelWisdom = path.join(hubRoot, 'wisdom', 'keep.txt');
+    const sentinelDiag = path.join(hubRoot, 'diagnostics', 'keep.txt');
+    const sentinelPortal = path.join(hubRoot, 'www', 'keep.txt');
+    fs.writeFileSync(sentinelWisdom, 'wisdom-ok\n', 'utf8');
+    fs.writeFileSync(sentinelDiag, 'diag-ok\n', 'utf8');
+    fs.writeFileSync(sentinelPortal, 'portal-ok\n', 'utf8');
+
+    const unRes = uninstallEurekaSwarm({ homeDir: tmpHome, targets: 'all' });
+    assert.equal(unRes.ok, true);
+    assert.equal(fs.existsSync(binDir), false);
+    assert.equal(fs.existsSync(path.join(hubRoot, 'runtime')), false);
+    assert.equal(fs.existsSync(receiptPath), false);
+    assert.equal(fs.existsSync(sentinelWisdom), true);
+    assert.equal(fs.existsSync(sentinelDiag), true);
+    assert.equal(fs.existsSync(sentinelPortal), true);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+    fs.rmSync(nextCwd, { recursive: true, force: true });
+    fs.rmSync(mockBin, { recursive: true, force: true });
   }
 });

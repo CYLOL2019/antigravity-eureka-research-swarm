@@ -1,4 +1,4 @@
-# 跨宿主看板 MCP、多端原生决策/经验审核交互、CS 全领域 MCP Server 与控制面 CLI 指南（MCP & Tooling Guide · v2.3）
+# 跨宿主看板 MCP、启动极速查更与一键自升级续跑、多端原生决策交互、CS 全领域 MCP Server 与控制面 CLI 指南（MCP & Tooling Guide · v2.7）
 
 > **全局命名空间与宿主隔离硬约束**：
 > 1. **Antigravity 原生插件严禁挂载便携看板 MCP**：Google Antigravity 2.0 内置原生 `/swarm`（`swarm` / `post_message` / `read_board` / `swarm_wait`），因此 `plugin/mcp_config.json` **严禁注册 `eureka-research-swarm-board`** 以免同名工具冲突；所有非 Antigravity 宿主（Claude Code、OpenAI Codex CLI、Gemini CLI、Cursor、VS Code Copilot `"servers"`、Windsurf、OpenCode `"mcp"`、Roo Code）均由 `node install.mjs` 自动注册 `eureka-research-swarm-board`（启动命令 `node "<hooksDir>/swarm-mcp-server.mjs" --mcp`）。
@@ -8,9 +8,9 @@
 
 ## 一、内置便携看板 MCP + 10 大标准 `eureka-research-swarm-*` 领域 MCP 服务清单
 
-| 标准 MCP 服务键名 | 启动方式与开源包 | 核心科研与协同能力（v2.3 关键应用场景） | 适用平台 / 方向 | 凭据要求 |
+| 标准 MCP 服务键名 | 启动方式与开源包 | 核心科研与协同能力（v2.7 关键应用场景） | 适用平台 / 方向 | 凭据要求 |
 | :--- | :--- | :--- | :--- | :--- |
-| `eureka-research-swarm-board` | `node "<hooksDir>/swarm-mcp-server.mjs" --mcp` | **内置零依赖跨平台 `/swarm` 看板、双治理门中断、双层认知自动注入与并发调度引擎**：同名暴露 `swarm`（v2.3 新增外环 `dispatch` / `talk` / `handover`）/ `post_message` / `read_board` / `swarm_wait`（`milestone_only: true` 仅在里程碑唤醒；挂锁时 **`0ms` 瞬时中断返回 `userDecisionRequired: true` / `DECISION_BRIEF.md` 或 `retroApprovalRequired: true` / `RETRO_REPORT.md`**，自动冻结后台 CLI 子进程零空耗，为各 CLI Worker 自动注入 `<=42` 行触发式双层认知摘要，解锁后自动 `--resume` 无损续跑） | Claude / Codex / Gemini / 全系列 IDE | 免密钥（纯本地） |
+| `eureka-research-swarm-board` | `node "<hooksDir>/swarm-mcp-server.mjs" --mcp` | **内置零依赖跨平台 `/swarm` 看板、双治理门中断、双层认知自动注入、常驻 stdio MCP 热转发与并发调度引擎**：同名暴露 `swarm`（外环 `dispatch` / `talk` / `handover`）/ `post_message` / `read_board` / `swarm_wait`（`milestone_only: true` 仅在里程碑唤醒；挂锁时 **`0ms` 瞬时中断返回 `userDecisionRequired: true` / `DECISION_BRIEF.md` 或 `retroApprovalRequired: true` / `RETRO_REPORT.md`**，自动冻结后台 CLI 子进程零空耗，为各 CLI Worker 自动注入 `<=42` 行触发式双层认知摘要，解锁后自动 `--resume` 无损续跑；**v2.7 内置磁盘脚本 SHA-256 变更自检热转发**：会话中途执行一键自升级后，旧常驻 stdio MCP 自动将 `tools/call` 透明代理转发至新版脚本进程执行，免重启零旧逻辑残留） | Claude / Codex / Gemini / 全系列 IDE | 免密钥（纯本地） |
 | `eureka-research-swarm-arxiv` | `uvx arxiv-mcp-server --storage-path .eureka-research-swarm/papers` | 拉取预印本**作者原始 LaTeX `.tex` 源码**（`1+2+1` 解剖表格/附录超参与定理公式，零 PDF 解析错位） | CS 全领域 | 免密钥 |
 | `eureka-research-swarm-semantic-scholar` | `uvx semantic-scholar-mcp` | 2亿+ 文献元数据、**拉取开源 SOTA 正向施引图谱（Citing Papers）执行五通道去黑话查重第 5 通道过滤** | CS 全领域 | 可选 API Key |
 | `eureka-research-swarm-openalex` | `npx -y @cyanheads/openalex-mcp-server` | 开放学术知识图谱、正向施引交叉补全、跨领域同构机制检索与论文撤稿核验 | CS 全领域 | 免密钥 |
@@ -24,13 +24,13 @@
 
 ---
 
-## 二、`15 + 1` 角色 × MCP 与 v2.3 零依赖控制面 CLI 精确绑定矩阵
+## 二、`15 + 1` 角色 × MCP 与 v2.7 零依赖控制面 CLI 精确绑定矩阵
 
 > **上下文精简与 `<plugin-root>` 路径原则**：按岗位职责精确选用工具；调用本插件脚本时，`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录（切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量）。
 
 | 角色名称 | 推荐 `eureka-research-swarm-*` MCP | 本插件控制面 CLI（`<plugin-root>/hooks/`）与按需脚本 | 角色工具与清盘红线 |
 | :--- | :--- | :--- | :--- |
-| `coordinator` / `@user-liaison` | 非 Antigravity 下挂 `board` | Step 0 分流后经 `swarm({ action: "dispatch" \| "talk" \| "handover" })` 与 `@res-controller` 外环多轮对话、`swarm_wait({ milestone_only: true })` 挂起 | 派单后 `clusterLeaseActive` 租约期间禁亲手写 `work/**` 或跑实验（`Bash` 守卫硬拦） |
+| `coordinator` / `@user-liaison` | 非 Antigravity 下挂 `board` | Step 0 启动查更/一键升级 `self-update-cli.mjs <check\|upgrade\|snooze\|handoff-status>`；分流后经 `swarm({ action: "dispatch" \| "talk" \| "handover" })` 与 `@res-controller` 外环多轮对话、`swarm_wait({ milestone_only: true })` 挂起 | 派单后 `clusterLeaseActive` 租约期间禁亲手写 `work/**` 或跑实验（`Bash` 守卫硬拦） |
 | `res-controller` | 非 Antigravity 下挂 `board` | `swarm-mcp-server.mjs add / post / read / wait`、`research-ledger-cli.mjs project-init / retro query / doc check / decision status` | 只编排质询不写代码；禁自调 `kickoff approve` / `decision approve` / `retro apply`；只向 `@user-liaison` 报里程碑 |
 | `coordinator` / `@user-liaison`（治理审批） | 原生 `/swarm` 或 `board` | `research-ledger-cli.mjs project-init / kickoff / decision <status\|request\|approve\|policy> / retro <query\|apply\|policy\|rollback\|export\|import\|promote> / layout-check / memory / doc check`、`resource-steward-cli.mjs probe / cleanup-sweep`、`swarm-mcp-server.mjs` | 禁同回合自批 `decision approve` 或 `retro apply`；禁亲自跑长实验或代审签核 |
 | `res-lead` | `openalex`、`semantic-scholar` | `research-ledger-cli.mjs memory <add-topic\|query\|conclude-topic>`、`retro <query\|vote>`、`evolution audit-challenge`、`decision <status\|request>`、`doc check` | 禁调 `decision approve`/`retro apply`；禁改源码、`raw/` 或交付物 |
@@ -66,3 +66,18 @@
 1. **Level 1 — 等价无损替代（自主降级并记入说明）**：未挂载看板 MCP 时自动降级调 `node "<plugin-root>/hooks/swarm-mcp-server.mjs" <subcommand>`；未装外部 CLI 的纯编辑器自动切内置 Subagent 模式；未挂载学术 MCP 时用联网检索核验 `arxiv.org / dblp.org / openreview.net / github.com`；无 `matplotlib` 时 `plot_evolution.py` 零依赖直出 `.svg`；无 NVIDIA GPU 时 `allocate` 自动降级 `CPU_ONLY_APPROVED`。
 2. **Level 2 — 单机/单卡算力受限时的「保瓶颈等比缩尺」**：单 GPU 跑 `heavy-train` 时 `recommend-branches` 自动收为 `k=1` 避免串行拖慢 3 倍耗时，锁死核心物理比例同底座重跑全部开源 SOTA 公平对比，在「适用条件」透明声明规模边界。
 3. **Level 3 — 核心证明编译器或专用硬件硬缺失（立即阻断，严禁心算脑补）**：缺 `lean`/`z3` 编译器、特定硬件（RDMA/TEE）或私有受限数据时，**绝对禁止用大模型心算冒充实机输出**，立即报 `*_STATUS: BLOCKED`（或 `MISSING_REQUIRED_HARDWARE`）并发帖 `@coordinator [escalate]`。
+
+---
+
+## 五、`v2.7.0` 启动极速双指纹查更、一键安全自升级与多宿主自动重启 / 免重打字续跑协议
+
+1. **双指纹极速查更（`Commit SHA + Version` · 断网静默零阻塞）**：
+   - `node install.mjs` 安装时在 `~/.eureka-research-swarm/install-receipt.json` 中烙印 `gitCommitSha`（40 位小写 `HEAD` SHA）与 `sourceRepoDir`。
+   - 新会话首次唤醒 `eureka-research-swarm` 时，`pre-prompt-sticky.mjs` 调用 `lib-self-update.mjs` 比对本机 `gitCommitSha` 与远端 `origin/main`（`15` 分钟 `update-state.json` 缓存 `<1ms`；冷查 `1200ms` 硬超时，离线/超时自动静默放行并写 `3` 分钟退避缓存；本地开发分支超前远端时自动识别 `aheadOfRemote: true` 零误报；后台 15 个子 Agent 进程与普通非科研对话 `0ms` 永不触发）。
+2. **一键无损自升级与脏开发目录保护**：
+   - 用户选择 **A（推荐升级）** 时，前台参谋执行：`node "<plugin-root>/hooks/self-update-cli.mjs" upgrade --cwd "<project-cwd>" --handoff-prompt "<用户刚才的原话>" --json`（选 **C** 则执行 `self-update-cli.mjs snooze --commit "<sha>" --json`）。
+   - 升级统一在独立源码目录 `~/.eureka-research-swarm-src` 拉取并执行 `node install.mjs --target all --skip-tests` 十端同步，**100% 无损保留** `~/.eureka-research-swarm/{wisdom,diagnostics,www}/` 与 `portal-host.json`，且若自定义开发目录含未提交改动（`DIRTY_DEV_REPO_PROTECTED`）严禁执行 `reset --hard`。
+3. **跨宿主分级自动重启与零重打字无缝接棒**：
+   - **Google Antigravity**：`self-update-cli.mjs` 直接调用本机回环 `ConversationService/CreateConversation` RPC，**全自动创建全新对话并投递原科研指令开跑**，旧对话输出 `[👉 点击跳转已升级的新对话](conversation://<new-id>)` 后安静收尾。
+   - **终端自动重启启动器 `eureka <claude|codex|gemini>`（`~/.eureka-research-swarm/bin`）**：全局安装自动生成跨平台 `eureka` / `eureka.cmd` / `eureka.ps1` 启动器；升级写入经 `fs.lstatSync` 防软链校验的 `EUREKA_RESTART_SIGNAL_FILE` 后，启动器在同一终端**全自动重启全新 `claude` / `codex` / `gemini -i` 会话并自动喂入原任务续跑**（连续自动重启上限 `MAX_AUTO_RESTARTS = 3`）。
+   - **裸敲 CLI 或 IDE 面板（Cursor / VS Code / Windsurf / OpenCode / Roo）双保险**：① 升级自动保存 `15` 分钟有效、防重放脱敏的 `pending-handoff` 交接单，新开对话首轮由 `pre-prompt-sticky.mjs` 自动认领并注入 `[eureka-research-swarm post-upgrade task handoff]` 免重打字直接开跑；② 即便不关当前对话直接继续，前台重读新版 `SKILL.md`，且 `swarm-mcp-server.mjs` 常驻 stdio MCP 自动检测磁盘 SHA-256 变更并热转发至新版脚本进程！

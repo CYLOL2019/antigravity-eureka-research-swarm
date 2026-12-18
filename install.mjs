@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.6.0).
+ * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.7.0).
  *
  * Usage:
  *   node install.mjs                                   # Auto-detects installed CLIs/IDEs and configures all
@@ -220,12 +220,35 @@ export function detectInstalledHosts({ homeDir, customHomeProvided = false, mock
   return detected;
 }
 
+function resolveRepoGitCommitSha(repoRoot) {
+  try {
+    const resolvedRepo = path.resolve(repoRoot);
+    if (!fs.existsSync(path.join(resolvedRepo, '.git'))) return null;
+    const res = spawnSync('git', ['rev-parse', 'HEAD'], {
+      cwd: resolvedRepo,
+      encoding: 'utf8',
+      timeout: 1500,
+      windowsHide: true,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    if (res.status === 0 && typeof res.stdout === 'string') {
+      const sha = res.stdout.trim().toLowerCase();
+      if (/^[0-9a-f]{40}$/.test(sha)) return sha;
+    }
+  } catch {
+    /* git unavailable or non-git archive -> fallback to null */
+  }
+  return null;
+}
+
 function readExistingReceipt(receiptPath, meta) {
   if (!fs.existsSync(receiptPath)) {
     return {
       schemaVersion: 1,
       slug: meta.slug,
       version: meta.version,
+      gitCommitSha: null,
+      sourceRepoDir: null,
       updatedAt: new Date().toISOString(),
       ownedPaths: [],
       mergedConfigs: [],
@@ -233,10 +256,13 @@ function readExistingReceipt(receiptPath, meta) {
   }
   try {
     const raw = sanitizePlainObject(JSON.parse(fs.readFileSync(receiptPath, 'utf8')));
+    const rawSha = typeof raw.gitCommitSha === 'string' ? raw.gitCommitSha.trim().toLowerCase() : '';
     return {
       schemaVersion: 1,
       slug: meta.slug,
       version: meta.version,
+      gitCommitSha: /^[0-9a-f]{40}$/.test(rawSha) ? rawSha : null,
+      sourceRepoDir: typeof raw.sourceRepoDir === 'string' && raw.sourceRepoDir.trim() ? raw.sourceRepoDir.trim() : null,
       updatedAt: new Date().toISOString(),
       ownedPaths: Array.isArray(raw.ownedPaths) ? raw.ownedPaths : [],
       mergedConfigs: Array.isArray(raw.mergedConfigs) ? raw.mergedConfigs : [],
@@ -246,6 +272,8 @@ function readExistingReceipt(receiptPath, meta) {
       schemaVersion: 1,
       slug: meta.slug,
       version: meta.version,
+      gitCommitSha: null,
+      sourceRepoDir: null,
       updatedAt: new Date().toISOString(),
       ownedPaths: [],
       mergedConfigs: [],
@@ -484,13 +512,17 @@ export function installEurekaSwarm({
   const hubRoot = path.join(resolvedHome, `.${meta.slug}`);
   const runtimeDir = path.join(hubRoot, 'runtime');
   const runtimeHooksDir = path.join(runtimeDir, 'hooks');
+  const launcherBinDir = path.join(hubRoot, 'bin');
   const wisdomDir = path.join(hubRoot, 'wisdom');
   const diagnosticsDir = path.join(hubRoot, 'diagnostics');
   const portalWebDir = path.join(hubRoot, 'www');
   const portalHostConfigPath = path.join(hubRoot, 'portal-host.json');
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
   const receipt = readExistingReceipt(receiptPath, meta);
+  const detectedCommitSha = resolveRepoGitCommitSha(repoRoot);
   receipt.version = meta.version;
+  receipt.gitCommitSha = detectedCommitSha || receipt.gitCommitSha || null;
+  receipt.sourceRepoDir = path.resolve(repoRoot);
   receipt.updatedAt = new Date().toISOString();
 
   // 2. Sync Central Runtime Hub (<home>/.<slug>/runtime/{hooks,skills,rules,assets,plugin.json})
@@ -575,7 +607,55 @@ export function installEurekaSwarm({
         throw new Error(`Refusing symlinked or non-file portal-host.json: ${portalHostConfigPath}`);
       }
       fs.mkdirSync(portalWebDir, { recursive: true });
+
+      // Install cross-platform `eureka <claude|codex|gemini>` auto-restart CLI launcher shims under <hubRoot>/bin
+      let binStat = null;
+      try {
+        binStat = fs.lstatSync(launcherBinDir);
+      } catch (err) {
+        if (err && err.code !== 'ENOENT') throw err;
+      }
+      if (binStat && (binStat.isSymbolicLink() || !binStat.isDirectory())) {
+        throw new Error(`Refusing symlinked or non-directory launcher bin directory: ${launcherBinDir}`);
+      }
+      fs.mkdirSync(launcherBinDir, { recursive: true });
+      const repoLauncherPath = path.join(path.resolve(repoRoot), 'scripts', 'eureka-launcher.mjs');
+      const launcherSrcPath = fs.existsSync(repoLauncherPath)
+        ? repoLauncherPath
+        : path.join(REPO_ROOT, 'scripts', 'eureka-launcher.mjs');
+      const dstLauncherPath = path.join(launcherBinDir, 'eureka-launcher.mjs');
+      fs.copyFileSync(launcherSrcPath, dstLauncherPath);
+      fs.chmodSync(dstLauncherPath, 0o755);
+
+      const posixShimPath = path.join(launcherBinDir, 'eureka');
+      writeFileAtomic(
+        posixShimPath,
+        '#!/usr/bin/env sh\nexec node "$(dirname "$0")/eureka-launcher.mjs" "$@"\n',
+        false
+      );
+      fs.chmodSync(posixShimPath, 0o755);
+
+      writeFileAtomic(
+        path.join(launcherBinDir, 'eureka.cmd'),
+        '@echo off\r\nnode "%~dp0eureka-launcher.mjs" %*\r\n',
+        false
+      );
+      writeFileAtomic(
+        path.join(launcherBinDir, 'eureka.ps1'),
+        '& node "$PSScriptRoot/eureka-launcher.mjs" @args\nexit $LASTEXITCODE\n',
+        false
+      );
     }
+  }
+
+  if (!hasWorkspace) {
+    recordOwnedPath(receipt, {
+      path: launcherBinDir,
+      kind: 'dir',
+      scope: 'global',
+      workspace: null,
+      target: 'runtime-bin',
+    });
   }
 
   const deployedSummary = [];
@@ -1089,10 +1169,13 @@ export function installEurekaSwarm({
     dryRun,
     slug: meta.slug,
     version: meta.version,
+    gitCommitSha: receipt.gitCommitSha,
+    sourceRepoDir: receipt.sourceRepoDir,
     scope,
     homeDir: resolvedHome,
     workspaceDir: resolvedWorkspace || null,
     runtimeDir,
+    launcherBinDir,
     wisdomDir,
     diagnosticsDir,
     portalWebDir,
@@ -1420,8 +1503,14 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
 
   const hubRoot = path.join(resolvedHome, `.${meta.slug}`);
   const runtimeDir = path.join(hubRoot, 'runtime');
+  const launcherBinDir = path.join(hubRoot, 'bin');
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
   const portableBoardMcpReady = fs.existsSync(path.join(runtimeDir, 'hooks', 'swarm-mcp-server.mjs'));
+  const selfUpdateExpected = fs.existsSync(path.join(pluginDir, 'hooks', 'lib-self-update.mjs'));
+  const selfUpdateInstalled =
+    !selfUpdateExpected ||
+    (fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-self-update.mjs')) &&
+      fs.existsSync(path.join(runtimeDir, 'hooks', 'self-update-cli.mjs')));
   const runtimeInstalled =
     fs.existsSync(path.join(runtimeDir, 'plugin.json')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-prompt-sticky.mjs')) &&
@@ -1430,6 +1519,7 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
     fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-write-attribution.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-portal-collector.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-portal-renderer.mjs')) &&
+    selfUpdateInstalled &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-tool-write.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-tool-bash.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'stop-gate.mjs')) &&
@@ -1437,6 +1527,7 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
     fs.existsSync(path.join(runtimeDir, 'skills', meta.slug, 'SKILL.md'));
 
   const receiptExists = fs.existsSync(receiptPath);
+  const receipt = receiptExists ? readExistingReceipt(receiptPath, meta) : null;
   if (receiptExists) {
     const versionAlignment = inspectInstalledVersionAlignment({
       meta,
@@ -1503,7 +1594,6 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
       detail: portalHealth.detail,
     });
 
-    const receipt = readExistingReceipt(receiptPath, meta);
     for (const m of receipt.mergedConfigs) {
       if (resolvedWorkspace && m.scope === 'workspace' && path.resolve(m.workspace || '') !== resolvedWorkspace) {
         continue;
@@ -1555,9 +1645,11 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
     ok,
     slug: meta.slug,
     version: meta.version,
+    gitCommitSha: receipt?.gitCommitSha || null,
     nodeVersion: process.versions.node,
     homeDir: resolvedHome,
     workspaceDir: resolvedWorkspace || null,
+    launcherBinDir,
     receiptInstalled: receiptExists,
     portableBoardMcpReady,
     executionModeDefault: availableCliRunners.length > 0 ? 'cli-concurrent' : 'ide-subagent',
@@ -1570,7 +1662,7 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
 export const runDoctor = runEurekaDoctor;
 
 function printHelp() {
-  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.6.0)
+  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.7.0)
 
 Usage:
   node install.mjs [options]

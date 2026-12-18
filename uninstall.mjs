@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Lossless Receipt-Driven Uninstaller for Eureka Research Swarm (v2.6.0).
+ * Lossless Receipt-Driven Uninstaller for Eureka Research Swarm (v2.7.0).
  *
  * Reads `<home>/.<slug>/install-receipt.json` to surgically strip ONLY Eureka's managed keys,
  * sections, hooks, custom modes, and shell directories while preserving 100% of user settings
@@ -179,10 +179,26 @@ export function uninstallEurekaSwarm({
     }
 
     const matchedOwned = [];
-    const remainingOwned = [];
+    let remainingOwned = [];
     for (const o of allOwned) {
       if (matchesSelection(o)) matchedOwned.push(o);
       else remainingOwned.push(o);
+    }
+
+    // When all global host targets have been uninstalled (e.g. via `--target all` or removing the last remaining host),
+    // automatically sweep shared global `runtime-bin` (`<hubRoot>/bin`) too.
+    if (!hasWorkspace) {
+      const hasRemainingGlobalHosts =
+        remainingMerged.some((m) => m.scope === 'global') ||
+        remainingOwned.some((o) => o.scope === 'global' && o.target !== 'runtime-bin');
+      if (!hasRemainingGlobalHosts) {
+        const nextRemaining = [];
+        for (const o of remainingOwned) {
+          if (o.scope === 'global' && o.target === 'runtime-bin') matchedOwned.push(o);
+          else nextRemaining.push(o);
+        }
+        remainingOwned = nextRemaining;
+      }
     }
 
     const remainingPathSet = new Set(remainingOwned.map((o) => path.resolve(o.path)));
@@ -231,10 +247,16 @@ export function uninstallEurekaSwarm({
       }
       removedPaths.push(path.join(hubRoot, 'runtime'));
     } else if (!dryRun) {
+      const rawSha = typeof rawReceipt.gitCommitSha === 'string' ? rawReceipt.gitCommitSha.trim().toLowerCase() : '';
       const nextReceipt = {
         schemaVersion: 1,
         slug: meta.slug,
         version: meta.version,
+        gitCommitSha: /^[0-9a-f]{40}$/.test(rawSha) ? rawSha : null,
+        sourceRepoDir:
+          typeof rawReceipt.sourceRepoDir === 'string' && rawReceipt.sourceRepoDir.trim()
+            ? rawReceipt.sourceRepoDir.trim()
+            : null,
         updatedAt: new Date().toISOString(),
         ownedPaths: remainingOwned,
         mergedConfigs: remainingMerged,
@@ -365,7 +387,7 @@ export function uninstallEurekaSwarm({
 }
 
 function printHelp() {
-  console.log(`Eureka Research Swarm Lossless Uninstaller (v2.6.0)
+  console.log(`Eureka Research Swarm Lossless Uninstaller (v2.7.0)
 
 Usage:
   node uninstall.mjs [options]

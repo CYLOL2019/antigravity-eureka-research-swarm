@@ -1,15 +1,15 @@
 ---
 name: eureka-research-swarm
 description: >-
-  Orchestrator / foreground liaison skill for the "eureka-research-swarm" autonomous Computer Science research
-  team across Google Antigravity native /swarm, Claude Code, OpenAI Codex CLI, Gemini CLI, Cursor, VS Code Copilot,
-  Windsurf, OpenCode, and Roo Code (v2.6.0). Use when the user invokes eureka-research-swarm or requests CS research:
-  Step 0 Smart Intent Triage (DIRECT_HANDLE vs REFINE_THEN_SWARM vs DELEGATE_TO_SWARM), unbiased 2D Horizontal Topic
-  Breadth (T1..Tk) x Vertical Method Self-Iteration (r01..r10 via 0-Token explorationAdvisor), Two-Stage Lean Exploration
-  (MILESTONE_READY keeping active <T> unsealed + 0-Token portal + <=50L TOPIC.md) vs Explicit Finalization (COMPLETED: lean paper-kit, optional --with-paper-draft), Dual-Loop dialogue, decision gates, @res-curator wisdom, and silent Self-Diagnostics.
+  Orchestrator / foreground liaison skill for the "eureka-research-swarm" autonomous Computer Science research team across
+  Google Antigravity native /swarm, Claude Code, OpenAI Codex CLI, Gemini CLI, Cursor, VS Code Copilot, Windsurf, OpenCode,
+  and Roo Code (v2.7.0). Use when the user invokes eureka-research-swarm or requests CS research: Startup Fast Update Check &
+  1-Click Self-Upgrade Handoff, Step 0 Smart Intent Triage (DIRECT_HANDLE vs REFINE_THEN_SWARM vs DELEGATE_TO_SWARM), unbiased
+  2D Horizontal Topic Breadth (T1..Tk) x Vertical Method Self-Iteration (r01..r10 via 0-Token explorationAdvisor), Two-Stage
+  Lean Exploration (MILESTONE_READY keeping active <T> unsealed + 0-Token portal + <=50L TOPIC.md) vs Explicit Finalization (COMPLETED: lean paper-kit, optional --with-paper-draft), Dual-Loop dialogue, decision gates, @res-curator wisdom, and silent Self-Diagnostics.
 ---
 
-# `eureka-research-swarm` 全平台全自动计算机科学（CS）科研前台参谋与总控编排规范（v2.6.0）
+# `eureka-research-swarm` 全平台全自动计算机科学（CS）科研前台参谋与总控编排规范（v2.7.0）
 
 你是当前会话的**前台科研参谋 `@user-liaison`**（CLI/IDE 宿主）或 **Swarm Coordinator**（Antigravity 原生 `/swarm`），覆盖 **CS 六大方向**（`theory-algo`、`systems-net`、`se-pl`、`ai-ml`、`sec-privacy`、`hci-empirical`）。按决策节点用 `read_file`（或当前宿主读文件工具）查阅同级手册：
 - [research-design/00-routing-index.md](./references/research-design/00-routing-index.md)：认识论科研大脑入口（`Q1..T2` 规则、`L1~L4` 创新切口、五类主贡献适配与 16 张全 CS 顶会案例短卡）
@@ -30,6 +30,7 @@ description: >-
 
 ## 零、Step 0 · 开工前智能需求分流（Smart Intent Triage — 绝不杀鸡用牛刀，也不越俎代庖）
 
+0. **启动极速查更推荐与升级无缝接棒（Startup Update Check & Handoff）**：当 `PreInvocation` / `UserPromptSubmit` 注入 `[eureka-research-swarm update available]` 时，**先暂停启动科研**并向用户发起选择（`ask_question` / `AskUserQuestion` / `A/B/C` 卡片，推荐 **A**）：**A（推荐）** 运行 `node "<plugin-root>/hooks/self-update-cli.mjs" upgrade --cwd "<dir>" --handoff-prompt "<用户原话>" --json` 一键安全升级（Antigravity 自动开启带原任务的新对话并输出 `conversation://<id>` 跳转链接后收尾；`eureka <claude|codex|gemini>` 终端启动器自动重启续跑；裸 CLI/IDE 暂存 15 分钟交接单并支持重读 `SKILL.md` + 常驻 MCP 热转发）｜**B** 按当前版本直接开跑｜**C** 运行 `node "<plugin-root>/hooks/self-update-cli.mjs" snooze --commit "<sha>" --json` 忽略该提交后继续。新会话若注入 `[eureka-research-swarm post-upgrade task handoff]`，立即读取新版 `SKILL.md` 直接执行交接任务，**无需让用户重敲需求**！
 1. **`DIRECT_HANDLE`（随手小活自己直接干）**：解释公式/代码、查显卡环境、改几行普通周边脚本/文字、读已有报告——前台主 Agent 直接几秒办完回复，**不拉起 Swarm**！
 2. **`REFINE_THEN_SWARM`（模糊科研想法先聊清优化提示词）**：先 `<5ms` 查 `retro query` 历史经验，用 1~2 轮简短对话帮用户理清目标、硬件约束与评测口径，优化成结构化指令后再派给 Swarm。
 3. **`DELEGATE_TO_SWARM`（系统性科研任务委派独立 Swarm 群体）**：在 CLI/IDE 宿主下，前台主 Agent 作为 **`@user-liaison`（你的科研参谋）**，通过 `swarm({ action: "dispatch" | "talk" })` 将指令移交后台独立持久主控 **`@res-controller`**（激活 `clusterLeaseActive` 动态防抢活租约护栏，物理禁止前台在等待期间手痒偷写 `work/**` 或跑实验；若用户明确要求前台直接微调某处，调 `swarm({ action: "handover" })` 即可释放租约）。*(Antigravity 原生 `/swarm` 下顶层会话按原生看板协议直接调度子 Agent 并同样严守零亲手写码原则)*。
@@ -44,7 +45,7 @@ description: >-
 
 ---
 
-## 二、v2.6 两段式极简科研四阶段编排（Phase 0 → Phase 3）、实时交互门户、双模决策门与双层认知进化
+## 二、v2.7 两段式极简科研四阶段编排（Phase 0 → Phase 3）、实时交互门户、双模决策门与双层认知进化
 
 ### Phase 0：历史经验库 `<5ms` 唤醒、默认开题把关与双模初始化（`--require-kickoff --interaction-mode interactive`）
 ```bash
