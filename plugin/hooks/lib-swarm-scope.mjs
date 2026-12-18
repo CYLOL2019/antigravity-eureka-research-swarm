@@ -14,6 +14,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isExecutableScriptPath, isStagingPlaceholderJsonText } from './lib-evidence-policy.mjs';
 
 export const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -1878,6 +1879,28 @@ function enforceHardControlFileLocks(
   return null;
 }
 
+function enforceRawAntiDeadlockPolicy(normFile, filePath, slug, proposedContent) {
+  if (isExecutableScriptPath(normFile)) {
+    return {
+      allowed: false,
+      code: 'RAW_DIR_FORBIDS_EXECUTABLE_SCRIPTS',
+      reason: `[${slug}-lock] RAW_DIR_FORBIDS_EXECUTABLE_SCRIPTS: Executable script "${filePath}" cannot be placed inside immutable raw output directory "work/experiments/**/raw/**" (raw/ locks files read-only on first save). Place runner/experiment code in "work/topics/<T>/methods/**", "work/baselines/**", or "work/framework/**" instead.`,
+    };
+  }
+  if (
+    typeof proposedContent === 'string' &&
+    /\.json$/i.test(normFile) &&
+    isStagingPlaceholderJsonText(proposedContent)
+  ) {
+    return {
+      allowed: false,
+      code: 'RAW_DIR_FORBIDS_STAGING_PLACEHOLDER',
+      reason: `[${slug}-lock] RAW_DIR_FORBIDS_STAGING_PLACEHOLDER: Do not pre-write STARTED/STAGED staging placeholder JSON "${filePath}" into immutable "work/experiments/**/raw/**" (which locks the path read-only before your run finishes). Execute --smoke / run-managed first and write final measured outputs, or write transient runtime state under "artifacts/".`,
+    };
+  }
+  return null;
+}
+
 function enforceProjectDynamicGuards({
   project,
   normFile,
@@ -1889,6 +1912,7 @@ function enforceProjectDynamicGuards({
   appendMode,
   role,
   baseRole,
+  proposedContent = undefined,
   skipDiskRawExistCheck = false,
 }) {
   // Protect `.eureka-research-swarm/project.json` from tampering by non-lead/non-evolver workers,
@@ -2097,6 +2121,8 @@ function enforceProjectDynamicGuards({
 
   // (d) Raw experimental outputs append-only guard across all `work/experiments/**/raw/**` (even when invoked without worker role)
   if (globToRegExp('work/experiments/**/raw/**', baseDir).test(normFile)) {
+    const antiDeadlock = enforceRawAntiDeadlockPolicy(normFile, filePath, slug, proposedContent);
+    if (antiDeadlock) return antiDeadlock;
     const normalizedTool = String(toolName || '').toLowerCase();
     if (normalizedTool === 'edit_file') {
       return {
@@ -2137,6 +2163,7 @@ function enforceHardKernelInvariants({
   slug,
   toolName,
   appendMode,
+  proposedContent = undefined,
   skipDiskRawExistCheck = false,
 }) {
   // 1. Role-specific allowOnly / deny invariants (Verifier, Reproducer, Lead/Planner, Curator)
@@ -2193,6 +2220,8 @@ function enforceHardKernelInvariants({
         reason: `[${slug}-lock] Zero-Trust Raw Evidence Guard: Raw experimental record "${filePath}" is immutable once written and restricted exclusively to "@res-specialist" (blocked "@${role}").`,
       };
     }
+    const antiDeadlock = enforceRawAntiDeadlockPolicy(normFile, filePath, slug, proposedContent);
+    if (antiDeadlock) return antiDeadlock;
     const normalizedTool = String(toolName || '').toLowerCase();
     if (normalizedTool === 'edit_file') {
       return {
@@ -2521,6 +2550,7 @@ function checkSwarmOwnershipImpl({
   appendMode = false,
   explicitRole = undefined,
   agentType = undefined,
+  proposedContent = undefined,
   _preTurnProject = undefined,
   _preTurnOwnershipMap = undefined,
   _skipDiskRawExistCheck = false,
@@ -2768,6 +2798,7 @@ function checkSwarmOwnershipImpl({
       appendMode,
       role,
       baseRole,
+      proposedContent,
       skipDiskRawExistCheck: _skipDiskRawExistCheck,
     });
     if (dynViolation) return { ...dynViolation, resolvedRole: role, isSubagent: isSubagentCaller };
@@ -2827,6 +2858,7 @@ function checkSwarmOwnershipImpl({
     slug,
     toolName,
     appendMode,
+    proposedContent,
     skipDiskRawExistCheck: _skipDiskRawExistCheck,
   });
   if (hardViolation) return { ...hardViolation, resolvedRole: role, isSubagent: isSubagentCaller };

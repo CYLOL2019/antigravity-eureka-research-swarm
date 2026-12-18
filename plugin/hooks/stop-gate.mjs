@@ -71,8 +71,12 @@ import {
 } from './lib-retro-curator.mjs';
 import { checkHumanDocs } from './research-ledger-cli.mjs';
 import { recordGateFriction, recordSwarmDiagnosticIncident } from './lib-swarm-diagnostics.mjs';
+import { isStageAndBailTurnText, verifySpecialistEmpiricalArtifacts } from './lib-evidence-policy.mjs';
 
 export { BANNED_DOC_JARGON_PATTERNS };
+
+const STAGE_BAIL_DETAIL =
+  'STAGE_AND_BAIL_FORBIDDEN: Staging runner scripts or reporting STARTED/STAGED/IN_PROGRESS without executing the run is forbidden — execute the staged script (--smoke / run-managed) in THIS turn, write real measured metrics, and report your terminal READY status (or BLOCKED)';
 
 function hasNonEmptyFile(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return false;
@@ -154,10 +158,7 @@ function hasExpectedRoleArtifactOnDisk(roleSuffix, ctx) {
     case 'methodologist':
       return hasNonEmptyFileIn(path.join(cwd, 'work', 'plan'));
     case 'specialist':
-      return (
-        hasNonEmptyFileIn(path.join(cwd, 'work', 'experiments')) ||
-        hasNonEmptyFileIn(path.join(cwd, 'work', 'deliverables'))
-      );
+      return verifySpecialistEmpiricalArtifacts(cwd, ctx.slug).ok;
     case 'synthesizer':
     case 'producer':
       return (
@@ -664,6 +665,9 @@ export const ROLE_CONTRACTS = {
 
   specialist: {
     check: (text, ctx) => {
+      if (isStageAndBailTurnText(text)) {
+        return { ok: false, detail: STAGE_BAIL_DETAIL };
+      }
       const m = /(?:EXPERIMENT_STATUS|DELIVERABLE_STATUS):\s*(READY_FOR_REVIEW|READY_FOR_AUDIT|REVISED|BLOCKED)/i.exec(text);
       if (!m) {
         return {
@@ -673,13 +677,11 @@ export const ROLE_CONTRACTS = {
       }
       if (m[1].toUpperCase() === 'BLOCKED') return { ok: true };
       if (ctx.hasExplicitCwd) {
-        const hasArtifact =
-          hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'experiments')) ||
-          hasNonEmptyFileIn(path.join(ctx.cwd, 'work', 'deliverables'));
-        if (!hasArtifact) {
+        const emp = verifySpecialistEmpiricalArtifacts(ctx.cwd, ctx.slug);
+        if (!emp.ok) {
           return {
             ok: false,
-            detail: 'claimed EXPERIMENT_STATUS ready, but no non-empty artifact exists under "work/experiments/" or "work/deliverables/" on disk',
+            detail: emp.onlyScriptsOrPlaceholders ? `STAGE_AND_BAIL_FORBIDDEN: ${emp.detail}` : emp.detail,
           };
         }
         const purity = verifyProjectDocPurityIfActive(ctx);
@@ -1117,7 +1119,7 @@ export function isInterimDialogueTurn(texts, { role = '' } = {}) {
   const list = (Array.isArray(texts) ? texts : [texts]).filter((t) => typeof t === 'string' && t.trim());
   if (list.length === 0) return false;
   const joined = list.join('\n');
-  if (/\[done\]/i.test(joined) || TERMINAL_ROLE_STATUS_RE.test(joined)) return false;
+  if (/\[done\]/i.test(joined) || TERMINAL_ROLE_STATUS_RE.test(joined) || isStageAndBailTurnText(joined)) return false;
   const normRole = String(role || '').trim().replace(/^@+/, '').toLowerCase();
   const baseRole = baseShardRole(normRole);
   const canAddressLiaisonInterim = !normRole || baseRole === 'res-controller' || baseRole === 'controller';
@@ -1156,18 +1158,43 @@ function expectedSuffixesForWorkerRole(workerRole) {
   return [];
 }
 
-function readPortableBoardContext(cwd, slug, workerRole, sessionId) {
+function extractRoleFromInlineBriefOrText(text, slug) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const escapedSlug = escapeRegExp(slug);
+  if (!new RegExp(`\\[swarm:${escapedSlug}\\]`, 'i').test(text)) return null;
+  const m = /\bYou are\s+`?@?(res-[a-z0-9_-]+|fw-[a-z0-9_-]+|role-foundry|ext-[a-z0-9_-]+)`?(?=$|[^a-z0-9_-])/i.exec(
+    text
+  );
+  return m ? m[1].toLowerCase() : null;
+}
+
+function evalContractWithStageGuard(contract, text, ctx) {
+  if (isStageAndBailTurnText(text)) {
+    return { ok: false, detail: STAGE_BAIL_DETAIL };
+  }
+  const raw = contract.check(text, ctx);
+  return typeof raw === 'boolean' ? { ok: raw } : raw;
+}
+
+function readPortableBoardContext(cwd, slug, workerRole, sessionId, { isSubagentStop = false } = {}) {
   const ctrlRoot = safeControlRoot(cwd, slug);
   const boardDir = path.join(ctrlRoot, `.${slug}`, 'board');
   const rosterPath = path.join(boardDir, 'roster.json');
   const messagesPath = path.join(boardDir, 'messages.jsonl');
 
   let rosterMembers = null;
+  let revokedSet = new Set();
   if (fs.existsSync(rosterPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(rosterPath, 'utf8'));
-      if (isPlainObject(parsed?.members)) rosterMembers = parsed.members;
-      else if (isPlainObject(parsed)) rosterMembers = parsed;
+      if (isPlainObject(parsed?.members)) {
+        rosterMembers = parsed.members;
+        if (Array.isArray(parsed.revokedInstanceIds)) {
+          revokedSet = new Set(parsed.revokedInstanceIds.filter((x) => typeof x === 'string' && x.trim()));
+        }
+      } else if (isPlainObject(parsed)) {
+        rosterMembers = parsed;
+      }
     } catch {
       rosterMembers = null;
     }
@@ -1186,6 +1213,38 @@ function readPortableBoardContext(cwd, slug, workerRole, sessionId) {
           memberEntry = mVal;
           break;
         }
+      }
+    }
+    if (!matchedRole && isSubagentStop) {
+      const workingNonCtrl = [];
+      const activeSnapNonCtrl = [];
+      let workingCtrl = null;
+      let activeSnapCtrl = null;
+      for (const [mName, mVal] of Object.entries(rosterMembers)) {
+        if (FORBIDDEN_OBJECT_KEYS.has(mName) || !isPlainObject(mVal)) continue;
+        const isSubRunner = mVal.runner === 'subagent' || mVal.executionMode === 'subagent';
+        const isRevoked =
+          Boolean(mVal.credentialRevokedAt) ||
+          (typeof mVal.instanceId === 'string' && Boolean(mVal.instanceId) && revokedSet.has(mVal.instanceId));
+        if (!isSubRunner || mVal.snapshotActiveTurn !== true || isRevoked) continue;
+        if (mVal.state === 'working') {
+          if (mName === 'res-controller') workingCtrl = mVal;
+          else workingNonCtrl.push([mName, mVal]);
+        } else if (mVal.state === 'waiting') {
+          if (mName === 'res-controller') activeSnapCtrl = mVal;
+          else activeSnapNonCtrl.push([mName, mVal]);
+        }
+      }
+      if (workingNonCtrl.length === 1) {
+        [matchedRole, memberEntry] = workingNonCtrl[0];
+      } else if (workingNonCtrl.length === 0 && workingCtrl && activeSnapNonCtrl.length === 0) {
+        matchedRole = 'res-controller';
+        memberEntry = workingCtrl;
+      } else if (workingNonCtrl.length === 0 && activeSnapNonCtrl.length === 1) {
+        [matchedRole, memberEntry] = activeSnapNonCtrl[0];
+      } else if (workingNonCtrl.length === 0 && activeSnapNonCtrl.length === 0 && activeSnapCtrl) {
+        matchedRole = 'res-controller';
+        memberEntry = activeSnapCtrl;
       }
     }
   }
@@ -1435,19 +1494,34 @@ function evaluatePortableStopContract(payload, options, slug) {
     /* ignore */
   }
 
-  // Priority: `EUREKA_SWARM_ROLE` -> bound `worktreeInfo.worker` -> portable `transcript_path` subagent -> `agent_type` -> board `roster.json`
+  // Priority: `EUREKA_SWARM_ROLE` -> bound `worktreeInfo.worker` -> portable `transcript_path` subagent -> `agent_type` -> inline `[swarm:<slug>]` brief -> board `roster.json`
+  const isSubStop = isSubagentStopEvent(payload);
   const portableTranscriptPath = String(payload?.transcript_path || norm.transcriptPath || '').trim();
   const transcriptSubInfo =
     !envRoleInfo.active && !worktreeWorker && portableTranscriptPath
       ? inspectTranscriptSubagentIdentity(portableTranscriptPath, slug)
       : { isSubagent: false, role: null };
+  const inlineBriefRole =
+    !envRoleInfo.active &&
+    !worktreeWorker &&
+    !transcriptSubInfo.role &&
+    !(agentRoleInfo && agentRoleInfo.matchedPlugin) &&
+    (isSubStop || transcriptSubInfo.isSubagent)
+      ? extractRoleFromInlineBriefOrText(norm.lastAssistantMessage, slug)
+      : null;
   const prioritizedCandidate = envRoleInfo.active
     ? envRoleInfo.role
     : worktreeWorker ||
       transcriptSubInfo.role ||
-      (agentRoleInfo && agentRoleInfo.matchedPlugin ? agentRoleInfo.role : null);
+      (agentRoleInfo && agentRoleInfo.matchedPlugin ? agentRoleInfo.role : null) ||
+      inlineBriefRole;
 
-  const boardCtx = readPortableBoardContext(resolvedCwd, slug, prioritizedCandidate, norm.sessionId);
+  const isForeignNamespacedAgent = Boolean(
+    norm.agentType && norm.agentType.includes(':') && (!agentRoleInfo || !agentRoleInfo.matchedPlugin)
+  );
+  const boardCtx = readPortableBoardContext(resolvedCwd, slug, prioritizedCandidate, norm.sessionId, {
+    isSubagentStop: isSubStop && !isForeignNamespacedAgent,
+  });
   const workerRole = prioritizedCandidate || boardCtx.matchedRole;
   if (!workerRole) {
     const hasSubagentHint = Boolean(
@@ -1553,8 +1627,7 @@ function evaluatePortableStopContract(payload, options, slug) {
     }
     if (Object.hasOwn(rec, turnKey) && rec[turnKey]) {
       if (rec[turnKey] === 'blocked_once') {
-        const reEval = contract.check(combined, ctx);
-        const reNorm = typeof reEval === 'boolean' ? { ok: reEval } : reEval;
+        const reNorm = evalContractWithStageGuard(contract, combined, ctx);
         if (!reNorm?.ok) {
           maybeRecordStopGateFriction({
             cwd: effectiveWorkerCwd,
@@ -1571,8 +1644,7 @@ function evaluatePortableStopContract(payload, options, slug) {
     }
   }
 
-  const rawEval = contract.check(combined, ctx);
-  const normalized = typeof rawEval === 'boolean' ? { ok: rawEval } : rawEval;
+  const normalized = evalContractWithStageGuard(contract, combined, ctx);
 
   if (normalized?.ok) {
     if (rec && recordFile) {
@@ -1899,8 +1971,7 @@ export function evaluateStopContract(payload, options = {}) {
   const agyTurnMarker = options.frictionTurnMarker || `agy-wake-${lastWakeIdx}`;
   if (Object.hasOwn(rec, turnKey) && rec[turnKey]) {
     if (rec[turnKey] === 'blocked_once') {
-      const reEval = contract.check(combined, ctx);
-      const reNorm = typeof reEval === 'boolean' ? { ok: reEval } : reEval;
+      const reNorm = evalContractWithStageGuard(contract, combined, ctx);
       if (!reNorm?.ok) {
         maybeRecordStopGateFriction({
           cwd: ctx.cwd,
@@ -1916,8 +1987,7 @@ export function evaluateStopContract(payload, options = {}) {
     return {};
   }
 
-  const rawEval = contract.check(combined, ctx);
-  const normalized = typeof rawEval === 'boolean' ? { ok: rawEval } : rawEval;
+  const normalized = evalContractWithStageGuard(contract, combined, ctx);
 
   if (normalized?.ok) {
     rec[turnKey] = 'met';
