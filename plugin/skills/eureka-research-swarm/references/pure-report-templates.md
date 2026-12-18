@@ -1,7 +1,7 @@
 # 两段式极简科研交付：`<=20/35/40/50/55/80` 行精炼简报模板与唯一赢家精简 `paper-kit/` 手册（Pure Report & Lean Paper-Kit Templates · v2.6）
 
 本手册定义 Eureka Research Swarm `v2.6.0` 的**两段式极简科研与省 Token 交付协议（砍掉 65%～75% 无效文档与打包开销，100% 保留考卷守恒、防泄漏与公平基线严谨度）**：
-1. **默认探索/迭代期极简两件套（`CONTROLLER_STATUS: MILESTONE_READY`，覆盖 95% 日常跑实验与多课题试探场景）**：除非用户显式要求*“正式结题 / 导出 `paper-kit` / 打包最终成果”*，否则跑完一个批次或候选子课题（`T1..T9`）**仅呈交**：① **`0-Token` 自动刷新的实时交互面板链接**（`.eureka-research-swarm/portal/index.html` 或在线 `portalUrl#topic=<T>`）；② 一页 **`<=50` 行 `work/topics/<T>/TOPIC.md` 进展卡**（核心指标、结论三要素、下一步建议）。**探索期及早停淘汰课题（`T1..T8`）严禁**：拉起 `@res-synthesizer` 拷贝 `paper-kit/code/`、写 `method_and_experiments_draft.md` 或手抄重复 `.md` 对照表、跑 `@fw-reproducer` 从零重训盲测或中途跑 `@res-curator` `RETRO_REPORT.md`！
+1. **默认探索/迭代期极简两件套（`CONTROLLER_STATUS: MILESTONE_READY`，严禁调 `conclude-topic` 封死活跃课题！）**：除非用户显式要求*“正式结题 / 导出 `paper-kit` / 打包最终成果”*，否则跑完一个探索批次**必须保持当前课题 `<T>` 处于 `ACTIVE` 未封存状态（严禁在 `MILESTONE_READY` 调用 `memory conclude-topic` 只读锁死课题目录！）**，以便下一轮既可无缝在同课题续跑纵向方法自迭代（`r(X+1)`），也可按需横向切换正交备选课题 `T2`；本阶段**仅呈交**：① **`0-Token` 自动刷新的实时交互面板链接**（`.eureka-research-swarm/portal/index.html` 或在线 `portalUrl#topic=<T>`）；② 一页 **`<=50` 行 `work/topics/<T>/TOPIC.md` 进展卡**（核心指标、结论三要素、以及双维无偏「纵向方法自迭代 vs 横向课题拓展/收官」建议）。**探索期及早停淘汰课题严禁**：拉起 `@res-synthesizer` 拷贝 `paper-kit/code/`、写 `method_and_experiments_draft.md` 或手抄重复 `.md` 对照表、跑 `@fw-reproducer` 从零重训盲测或中途跑 `@res-curator` `RETRO_REPORT.md`！
 2. **显式正式结题期唯一赢家精简 `paper-kit/`（`CONTROLLER_STATUS: COMPLETED`，仅用户明确拍板结题时运行 `1` 次）**：对唯一胜出课题执行 1 次 `@fw-reproducer` 从零盲测 + 精简 `work/deliverables/paper-kit/`（展平 `code/` + 纯 `.csv/.json` 结果表 + `0-Token` `results/explore.html` & `work/deliverables/portal/index.html`［内置前端 JS 一键复制 LaTeX `tabular`/Markdown/CSV，**零重复手抄 `.md` 表**］+ 可选 `<=40` 行 `domain_insights.json` + `MANIFEST.md` & `refs.bib`；**`method_and_experiments_draft.md` 默认关闭 OFF**，仅用户点名 `--with-paper-draft` 时按需生成）+ `@res-reviewer` `<=30` 行终审签字 + 整场收官 1 次 `@res-curator` 经验蒸馏。
 3. **永久硬禁 `.zip` 压缩包与 `HANDOFF-*.md` 冗余交接文档**：除非用户显式要求打包下载，全流程严禁创建 `.zip / .tar.gz`（如 `T9-paper-kit.zip`）或临场加戏写 `HANDOFF-*.md / SUMMARY-*.md`（`layout-check --strict` 硬拦 `UNREQUESTED_ARCHIVE_FILE` 与 `REDUNDANT_HANDOFF_DOC`）。
 *（路径约定：`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿使用未注入的 `PLUGIN_ROOT` 环境变量。）*
@@ -24,7 +24,7 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" layout-check --strict
      - `work/topics/<T>/TOPIC.md`：目标 **`<= 50` 行一页进展卡**（硬门禁 `<= 100` 行，单段代码块 `<= 8` 行）；
      - `work/plan/RETRO_REPORT.md`：严格 **`<= 55` 行**（代码块 `<= 6` 行）；
      - `work/PORTFOLIO.md` & `work/data/DATA_PROFILE.md`：严格 **`<= 80` 行**（单段代码块 `<= 8` 行，零软链接）；
-   - **零内部机器黑话拦截（`BANNED_DOC_JARGON_PATTERNS`）**：严禁在人读文档中出现 `passedGuardrails`、`configFingerprint`、`mechanismId`、`effectiveRounds`、`DIMINISHING_RETURNS`、`att1..3`、`STAGE: SCOPED`、`Gate N1..N3`、`HARD_COLLISION`、`Tier-1..4`、`Skeleton(I,O,L,B)`，`donorRefs`、`complementaryArchive`、`experienceRevision`、`epistemicFocus`、`protocolRevision`、`predictedMetrics`、`costTier`、`kickoffApproved`、`challengeId`、`auditVerdict`、`sanityChecked`、`earlyStopAuthorized`、`pendingUserDecision`、`interactionMode`、`decisionId`、`approvedDecisionTokens`、`awaitingTurnYield`、`pendingRetroApproval`、`retroMode`、`relationalSignature`、`isomorphicCards`（一律转化为直白同行中文）；
+   - **零内部机器黑话拦截（`BANNED_DOC_JARGON_PATTERNS`）**：严禁在人读文档中出现 `passedGuardrails`、`configFingerprint`、`mechanismId`、`effectiveRounds`、`DIMINISHING_RETURNS`、`att1..3`、`STAGE: SCOPED`、`Gate N1..N3`、`HARD_COLLISION`、`Tier-1..4`、`Skeleton(I,O,L,B)`，`donorRefs`、`complementaryArchive`、`experienceRevision`、`epistemicFocus`、`protocolRevision`、`predictedMetrics`、`costTier`、`kickoffApproved`、`challengeId`、`auditVerdict`、`sanityChecked`、`earlyStopAuthorized`、`pendingUserDecision`、`interactionMode`、`decisionId`、`approvedDecisionTokens`、`awaitingTurnYield`、`pendingRetroApproval`、`retroMode`、`relationalSignature`、`isomorphicCards`、`explorationAdvisor`、`recommendedAxis`（一律转化为直白同行中文）；
    - **锁死相对链接**：`TOPIC.md` 内写 `./methods/rXX/`、`./rounds/round-XX.md`、`../../baselines/<slug>/`；`round-XX.md` 内写 `../methods/rXX/`、`../../../experiments/<T>/rXX/raw/metrics.json`（及 `branches-summary.json`）。
 2. **显式结题精简交付层（`work/deliverables/paper-kit/`）**：
    - **零黑话、零软链、零 `.zip`、零 `HANDOFF-*.md`、零垃圾文件名**：严禁软链接、`*_v0 / *_v2 / *_final` 后缀、未授权 `.zip / .tar.gz` 或 `HANDOFF-*.md / SUMMARY-*.md`；
@@ -87,31 +87,33 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" layout-check --strict
 
 ## 三、标准模板 1：开题调研与 Swarm 作战简报 / 多课题总览 `work/PORTFOLIO.md`（`<= 80` 行）
 
-Phase 0 由 `@res-lead` 汇总 `@res-librarian` 与 `@res-methodologist` 摸底产出本文件（报 `LEAD_STATUS: KICKOFF_READY` 供用户确认；跑进 Phase 2~3 后原位刷新课题进度）：
+Phase 0 由 `@res-lead` 汇总 `@res-librarian` 与 `@res-methodologist` 摸底产出本文件（报 `LEAD_STATUS: KICKOFF_READY` 供用户确认；跑进 Phase 2~3 后原位刷新课题进度）。**严守纵横双轴正交边界**：
+- **横轴 · 课题广度（`T1..Tk`）**：仅代表**真正正交的科学问题视角、核心机理假说或问题重形式化**（Phase 0 限定头脑风暴 `1~3` 个正交课题假说）；
+- **纵轴 · 单课题方法自迭代（`R0 -> r01..r10` × `b1..bk`）**：同一科学假说下的架构/模块改进、损失设计、数据清洗管线、总分冠军与弱切片优势分支的互补融合、奥卡姆剃刀瘦身以及换层探索，**必须 100% 留在当前 `T` 内做纵向多轮自迭代——严禁把同一问题下的不同方法改法错拆成新课题 `T2..T9`**！
 
 ```markdown
 # 开题调研与 Swarm 作战简报（Research Portfolio）
 
 - **总目标与裁判指标**：围绕 `<具体科研目标>`，以固定测试集 `<主指标 ↑ / 最弱子群指标 ↑ / 开销上限 ↓>` 为唯一客观裁判。
-- **活路线声明（防计划绑架）**：**本简报仅锁定研究大目标与评测裁判标准；下方具体方法仅为未见实测数据前的初始猜想，后续一律以真实实验证据为准，实测证伪时随时推翻重来！**
+- **活路线与纵横边界声明（防计划绑架与假切题）**：**本简报仅锁定研究大目标与评测裁判标准；候选课题 `T1..Tk` 仅限真正正交的科学机理假说，同一假说下的架构改进、数据清洗、强弱分支融合与奥卡姆瘦身一律留在当前课题内做纵向多轮自迭代，后续以实测证据为准随时调整！**
 
 ## 1. 初步论文、历史经验库与官方开源 SOTA 摸底
 - **近两年研究进展与痛点**：主流顶会工作已在 `<标准场景>` 达到 `<水平>`，但在 `<具体边界/脏数据/长尾分布>` 下普遍存在 `<核心短板>`（文献溯源见 [`./literature/eval-conventions.md`](./literature/eval-conventions.md)；超半年历史经验卡已对照最新文献核验）。
 - **拟对比官方开源基线**：选定 `<经典锚点>` + `<开源 SOTA 1>`、`<开源 SOTA 2>`（清单见 [`./literature/open-sota-catalog.md`](./literature/open-sota-catalog.md)，跑不通 15 分钟冒烟时按协作档位请示或顺延替补基线）。
 
-## 2. 头脑风暴候选课题与首轮试探思路
-| 课题编号 | 候选切入点与首轮试探猜想 | 当前进度 | 参比开源 SOTA | 最优实测 | 状态与实证结论 | 课题详情 |
+## 2. 头脑风暴正交候选课题（限 1~3 个正交科学假说）与首轮纵向试探思路
+| 课题编号 | 正交科学假说与首轮纵向试探切口 | 当前进度 | 参比开源 SOTA | 最优实测 | 状态与实证结论 | 课题详情 |
 | :-: | :--- | :-: | :---: | :---: | :--- | :-: |
-| **`T1`** | **<主推切口：如修复某层信息瓶颈 + 训练集去噪>** | `待开跑 / 第X轮` | `待R0锁分` | `—` | 首轮并行试探 `<2~3>` 个互补方向 | [TOPIC.md](./topics/T1/TOPIC.md) |
-| `T2` | <备选切口：若 T1 天花板锁死则切入的新路径> | `候补就绪` | `共享底座` | `—` | 若 `T1` 经独立审查证实死路则提请止损切入 | — |
+| **`T1`** | **<主推正交假说：如局部信息瓶颈重标定 + 训练集自适应去噪>** | `待开跑 / 第X轮` | `待R0锁分` | `—` | 同课题内多轮纵向打磨、分支融合与换层探索 | [TOPIC.md](./topics/T1/TOPIC.md) |
+| `T2` | <正交备选假说：与 T1 核心物理/统计机理完全不同的重形式化视角> | `候补就绪` | `共享底座` | `—` | 仅当 `T1` 实锤上限锁死或多层试透连滞时横向切入 | — |
 
 ## 3. 后续各 Agent 分工排期
 - **阶段 1（底座锁死）**：框架与专项组做原始数据体检、防评测捷径探针与开源 SOTA 15 分钟验活，锁死测试集样本数只读；
-- **阶段 2（活路线探索 · 默认停靠 `MILESTONE_READY`）**：每轮并行 `1~3` 个互补思路，`<=20` 行防作弊快审，轮末清零淘汰代码与权重，默认只交 **`0-Token` 实时交互面板 + `<=50` 行 `TOPIC.md`** 等您决定继续探索或结题；
+- **阶段 2（同课题纵向自迭代 × 横向止损平衡 · 默认停靠 `MILESTONE_READY`）**：保持当前课题未封存活跃态，每轮并行 `1~3` 个互补分支并维护弱切片优势分支池供后续融合，默认只交 **`0-Token` 实时交互面板 + `<=50` 行双维建议 `TOPIC.md`** 等您决定继续纵向深挖、横向换题或结题；
 - **阶段 3（唯一赢家显式结题 · `COMPLETED`）**：仅在您拍板正式结题后，对唯一胜出课题跑 1 次无预存权重盲测，交付精简 [`./deliverables/paper-kit/`](./deliverables/paper-kit/)（论文初稿默认关闭，按需开启），并在项目收官提炼 1 次双层科研经验。
 
 ## 4. 潜在风险预案与跨课题认知沉淀
-- **风险与转弯预案**：若开发集上限探针证实无净空间或某子课题被反例实锤证伪，不硬凑满 10 轮，出具 `A/B/C` 决策方案请您拍板切入 `T2`（淘汰课题零盲测重训、零 `paper-kit` 打包浪费）。
+- **风险与纵横转弯预案**：若首轮局部改法没打准瓶颈位置，优先在当前课题内换层或融合互补分支纵向自迭代；若开发集上限探针证实无净空间或多层级试透连滞，不硬凑满 10 轮，出具 `A/B/C` 决策方案横向切入 `T2`（淘汰课题零盲测重训、零 `paper-kit` 打包浪费）。
 - **阶段性沉淀（运行中更新）**：**支撑依据**：`<实测归因>` ｜ **适用条件**：`<生效边界>` ｜ **未决问题**：`<开放方向>`。
 ```
 
@@ -119,7 +121,7 @@ Phase 0 由 `@res-lead` 汇总 `@res-librarian` 与 `@res-methodologist` 摸底�
 
 ## 四、标准模板 2 & 3：一页课题进展卡 `TOPIC.md`（目标 `<= 50` 行）与三点式单轮卡片 `round-01..10.md`（目标 `<= 40` 行）
 
-### 模板 2：一页课题进展卡 `work/topics/<T>/TOPIC.md`（**目标 `<= 50` 行**，硬门禁 `<= 100` 行；`MILESTONE_READY` 默认主交付文档）
+### 模板 2：一页课题进展卡 `work/topics/<T>/TOPIC.md`（**目标 `<= 50` 行**，硬门禁 `<= 100` 行；`MILESTONE_READY` 默认主交付文档，严禁含任何机器英文控制字段！）
 ```markdown
 # `<T>`：<课题标题>（状态：`<探索中 R0X / 已验证突破 / 已证实死路早停>`）
 
@@ -136,8 +138,9 @@ Phase 0 由 `@res-lead` 汇总 `@res-librarian` 与 `@res-methodologist` 摸底�
 - **适用条件与成立边界**：<明确在何种负载、分布或规模下成立，何处退化>。
 - **未决问题**：<尚未覆盖的边界或下一轮待解疑问>。
 
-## 3. 下一步建议（供您决定继续探索或正式结题）
-- <一句直白建议：继续跑第 `X+1` 轮补某对照 / 止损切入 `T2` / 已达结题标准可下令正式导出 `paper-kit/`>。
+## 3. 下一步纵横推进建议（供您决定纵向深挖方法、横向拓展课题或正式结题）
+- **🔬 纵向方法自迭代（<当前主推 / 备选>）**：<具体写出下一轮 r(X+1) 拟基于当前最优与互补分支做何种机制改进、分支融合或换层突破，预期改善哪块短板>。
+- **🧭 横向课题拓展 / 收官（<当前主推 / 备选>）**：<说明当前是否值得切入正交备选课题 T2（或为何暂不建议过早切题），或已达标可下令正式导出 paper-kit/>。
 ```
 
 ### 模板 3：三点式子弹头单轮卡 `work/topics/<T>/rounds/round-01..10.md`（**目标 `<= 40` 行**，硬门禁 `<= 100` 行）

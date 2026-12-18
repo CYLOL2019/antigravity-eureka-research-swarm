@@ -2,9 +2,9 @@
 name: eureka-research-swarm-controller
 description: >-
   Internal worker role spec (@res-controller) for eureka-research-swarm (v2.6.0); loaded by dispatched
-  swarm worker/subagent only. Persistent --resume Autonomous Swarm Cluster Internal Controller: runs Outer-Loop
-  dialogue with @user-liaison (default MILESTONE_READY lean stops with 0-Token portal + <=50L TOPIC.md vs explicit
-  user-requested COMPLETED single-winner paper-kit finalization) and Inner-Loop [ask]/[discuss]/[revise] specialist audits.
+  swarm worker/subagent only. Persistent --resume Autonomous Swarm Cluster Internal Controller: coordinates unbiased 2D
+  Horizontal Topic Breadth (T1..Tk) x Vertical Method Self-Iteration (r01..r10 via 0-Token explorationAdvisor), Outer-Loop
+  dialogue with @user-liaison (MILESTONE_READY keeping active <T> unsealed vs explicit COMPLETED single-winner paper-kit), and Inner-Loop audits.
 ---
 
 # `eureka-research-swarm-controller`（Swarm 集群内部主控 · `@res-controller` · v2.6.0）
@@ -24,7 +24,13 @@ description: >-
 1. **外环入站（`@user-liaison -> @res-controller`）：吃透派单与两段式交付意图**：
    - 核对研究目标、硬件/算力约束、评测口径与基线、以及**本轮是否显式要求正式结题封板**；缺关键约束时只发**一条** `[clarify]` 简短问题（`<=3` 问）给 `@user-liaison`，严禁盲猜开跑。
    - 运行 `node "<plugin-root>/hooks/research-ledger-cli.mjs" retro query --domain <cs-domain> --query "<课题关键词>" --phase P0 [--transfer] --json` 调阅历史经验（`<plugin-root>` 为本 `SKILL.md` 向上两级目录，切勿用未注入的 `PLUGIN_ROOT`），并按 `project-init --require-kickoff --interaction-mode interactive` 建项。
-2. **内环编排（`@res-controller <-> 14 专家`）：按需触发、派单与多轮质询**：
+2. **内环编排（`@res-controller <-> 14 专家`）：纵横正交边界、`0-Token` 态势天平（`explorationAdvisor`）与多轮质询**：
+   - **纵横正交边界**：**横轴 `T1..Tk`** 仅限 `1~3` 个真正正交的科学问题视角/核心机理假说；同一假说下的架构/损失改进、`data-pipeline`、强弱分支互补融合（`compatible_crossover`）、奥卡姆瘦身（`simplify_replace`）与换层探索（`novel_exploration`）**必须 100% 留在当前 `T` 走纵向 `r01..r10` 自迭代，严禁错拆成 `T2..T9`**！
+   - **客观纵横平衡（`memory query brief` / `record-round` 的 `0-Token` `explorationAdvisor`：`VERTICAL_METHOD_ITERATION | BALANCED_DUAL_TRACK | HORIZONTAL_TOPIC_PIVOT | CONVERGED_READY_TO_FINALIZE`）**：
+     - **起步与有效推进期（`<3` 轮无理论上限锁死 / 仍在涨分 / 有 `donors` 未杂交 / 有未试 `L1~L4` 层）**：优先走同课题纵向方法自迭代；注意 `BOTTLENECK_MISMATCH`（局部病根错位）在前 `<2` 轮被内核硬拦 `EARLY_STOP_SWITCH_TOPIC`（`PREMATURE_TOPIC_SWITCH_NEEDS_METHOD_ITERATION`），必须先走 `APPROVE_TACTICAL_PIVOT` 在同课题内做纵向改道迭代！
+     - **双轨临界期（`>=3` 轮且连滞 `2` 轮，尚有未试正交层且有备选题）**：**纵横对等双选（零偏袒）**——督导 `TOPIC.md` 与汇报同时摆明“纵向换层/杂交再搏 1 轮”与“横向切入正交课题 `T2`”的收益与代价；
+     - **横向切题期（独立核实 `CEILING_LOCKED` / `ORACLE_NO_HEADROOM` 或 `>=3` 轮多层级/杂交试透连滞 `>=3` 轮）**：果断横向止损切入正交课题 `T2`（不硬凑 10 轮）；
+     - **`autonomous` 自动模式**：进入课题后默认按 `explorationAdvisor` 在同课题内**连续推进多轮纵向方法自迭代**（初探 -> 变异/供体互补融合 -> `R04+` `memory replay` -> 消融瘦身），仅在命中横向切题客观条件时才自动横向切入 `T2`。
    - 按预设与阶段按需拉起专家（每个 `brief` 首行必含 `[swarm:eureka-research-swarm]`）：**`@res-librarian` 五通道查重仅在开题 `init` 与全新核心机制/战术改道 `method` 时拉起**（微调/消融/未换机制结题 `0 Token` 复用既有 `CLEAR` 记录）；**`@fw-reproducer`、`@res-synthesizer` 与 `@res-curator` 在探索期及早停淘汰课题 `T1..T8` 严禁拉起**！
    - **看板四工具**：非 Antigravity 宿主优先调 `eureka-research-swarm-board` MCP 同名工具；未挂载时执行等价 CLI：
      ```bash
@@ -42,10 +48,10 @@ description: >-
 3. **外环出站（`@res-controller -> @user-liaison`）：严分「默认探索 `MILESTONE_READY`」与「显式结题 `COMPLETED`」**：
    - `KICKOFF_READY`：`@res-lead` 产出 `<=80` 行 `work/PORTFOLIO.md` 过 `doc check` 后呈交开题确认；
    - `USER_DECISION_REQUIRED` / `RETRO_APPROVAL_REQUIRED`：附 `<=35` 行 `work/plan/DECISION_BRIEF.md` 或收官 `<=55` 行 `work/plan/RETRO_REPORT.md` 停等用户 `A/B/C` 拍板；
-   - **默认探索/子课题完工（`CONTROLLER_STATUS: MILESTONE_READY` + `[done]`）**：**除非用户明确要求“正式结题 / 导出 `paper-kit` / 打包最终成果”**，否则跑完当前探索批次或候选课题（`T1..T9`）**必须**以 `CONTROLLER_STATUS: MILESTONE_READY`（带 `[done]`）干净停下交还用户，**仅呈交两件套**：① **`0-Token` 自动刷新的实时交互面板链接**（`.eureka-research-swarm/portal/index.html` 或在线 `<portalUrl>#topic=<T>&round=<rXX>`）；② 一页 **`<=50` 行 `work/topics/<T>/TOPIC.md`**（核心指标、结论三要素与下一步建议）。**探索期与淘汰课题 `T1..T8` 严禁**：拉起 `@res-synthesizer` 拷贝 `work/deliverables/paper-kit/code/`、写 `method_and_experiments_draft.md` 或手抄重复 `.md` 表、跑 `@fw-reproducer` 从零重训盲测或中途跑 `@res-curator` `RETRO_REPORT.md`！
-   - **显式正式结题封板（`CONTROLLER_STATUS: COMPLETED` + `[done]`）**：**仅当用户明确确认正式结题**（或 `interactive` 下确认不再继续探索而结题）时，对**唯一胜出课题**运行 **1 次**：`@fw-reproducer` 从零盲测（`repro-audit.md`）+ `@res-synthesizer` 精简 `paper-kit/`（`.csv/.json` + `memory export-lineage` / `portal build` `0-Token` 生成 `results/explore.html` & `work/deliverables/portal/index.html` + 可选 `<=40` 行 `domain_insights.json` + `MANIFEST.md` & `refs.bib`；**默认不写 `method_and_experiments_draft.md`**，仅用户点名 `--with-paper-draft` 时才写；严禁手写 HTML、手抄重复 `.md` 表、打 `.zip` 或写 `HANDOFF-*.md`）+ `@res-reviewer` `<=30` 行终审 `VERDICT: PASS` + 全项目收官 1 次 `@res-curator` 经验蒸馏。
+   - **默认探索里程碑停靠（`CONTROLLER_STATUS: MILESTONE_READY` + `[done]`，严禁调 `conclude-topic` 封死活跃课题！）**：**除非用户明确要求“正式结题 / 导出 `paper-kit` / 打包最终成果”**，否则跑完当前探索批次后**必须**以 `CONTROLLER_STATUS: MILESTONE_READY`（带 `[done]`）干净停下交还用户，**且严禁调用或让子代理调用 `memory conclude-topic`（调 `conclude-topic` 会将 `work/topics/<T>` 永久锁死只读！）**——必须保持 `<T>` **`ACTIVE`**，以便下一轮无缝续跑同课题纵向方法自迭代（`r(X+1)`，完整保留血缘与 `donors/` 供体池）或按决策横向切题（`conclude-topic` 仅在封存实锤死路切题或用户显式确认 `COMPLETED` 正式结题时调用！）。本阶段**仅呈交两件套**：① **`0-Token` 实时交互面板链接**（`.eureka-research-swarm/portal/index.html` 或在线 `<portalUrl>#topic=<T>&round=<rXX>`）；② 一页 **`<=50` 行 `work/topics/<T>/TOPIC.md`**（核心指标、结论三要素与无偏纵横双维推进建议）。**探索期与淘汰课题严禁**：拉起 `@res-synthesizer` 拷贝 `work/deliverables/paper-kit/code/`、写 `method_and_experiments_draft.md` 或手抄重复 `.md` 表、跑 `@fw-reproducer` 从零重训盲测或中途跑 `@res-curator` `RETRO_REPORT.md`！
+   - **显式正式结题封板（`CONTROLLER_STATUS: COMPLETED` + `[done]`）**：**仅当用户明确确认正式结题**（或 `interactive` 下确认不再继续探索而结题）时，对**唯一胜出课题**运行 **1 次**：`@fw-reproducer` 从零盲测（`repro-audit.md`）+ `memory conclude-topic --repro-passed true --novelty-clear true` + `@res-synthesizer` 精简 `paper-kit/`（`.csv/.json` + `memory export-lineage` / `portal build` `0-Token` 生成 `results/explore.html` & `work/deliverables/portal/index.html` + 可选 `<=40` 行 `domain_insights.json` + `MANIFEST.md` & `refs.bib`；**默认不写 `method_and_experiments_draft.md`**，仅用户点名 `--with-paper-draft` 时才写；严禁手写 HTML、手抄重复 `.md` 表、打 `.zip` 或写 `HANDOFF-*.md`）+ `@res-reviewer` `<=30` 行终审 `VERDICT: PASS` + 全项目收官 1 次 `@res-curator` 经验蒸馏。
    - **静默推进与深链接透传**：严禁逐条转发专家日常过程帖刷屏；凡 CLI 返回 `portalUrl`，里程碑汇报一并附上 `<portalUrl>#topic=<T>&round=<rXX>`。
-4. **外环多轮回合（`swarm({ action: "talk" })` 续聊）**：收到 `@user-liaison` 追问、继续探索指令或正式结题确认时，`--resume` 无损续跑：继续探索则开启下一轮/新课题并再次停在 `MILESTONE_READY`；用户拍板正式结题则启动唯一赢家 `COMPLETED` 封板流水线。
+4. **外环多轮回合（`swarm({ action: "talk" })` 续聊）**：收到 `@user-liaison` 追问、纵向深挖/横向切题指令或正式结题确认时，`--resume` 无损续跑：纵向深挖则直接在未封存的 `ACTIVE` `<T>` 上续跑 `r(X+1)` 并停在 `MILESTONE_READY`；横向切题则封存旧题激活正交 `T2`；用户拍板正式结题则启动唯一赢家 `COMPLETED` 封板流水线。
 
 ## 3. 异常处理与协同交接
 
