@@ -46,7 +46,6 @@ import {
   capturePreTurnSnapshot,
   verifyAndRollbackPostTurn,
 } from './lib-worktree-guard.mjs';
-import { evaluateStopContract } from './stop-gate.mjs';
 import {
   recordGateFriction,
   recordSwarmDiagnosticIncident,
@@ -87,6 +86,13 @@ import {
 
 const activeChildProcesses = new Map();
 const activeReactorState = new Map();
+let registeredStopContractEvaluator = null;
+
+export function registerStopContractEvaluator(fn) {
+  if (typeof fn === 'function') {
+    registeredStopContractEvaluator = fn;
+  }
+}
 
 export function abortActiveWorkerProcess(workerName, reason = 'killed') {
   const handle = activeChildProcesses.get(workerName);
@@ -1361,20 +1367,23 @@ export async function executeSingleWorkerTurnIfPending(mainRoot, workerName) {
         });
       }
 
-      const stopRes = evaluateStopContract(
-        {
-          cwd: claimed.member.cwd,
-          turn_id: `w${claimed.member.wakeCount}-a${attempt}`,
-        },
-        {
-          explicitRole: workerName,
-          cwd: claimed.member.cwd,
-          assistantText: runRes.assistantText,
-          turnId: `w${claimed.member.wakeCount}-a${attempt}`,
-          frictionTurnMarker: `cli-wake-${claimed.member.wakeCount}`,
-          stateless: true,
-        }
-      );
+      const stopRes =
+        typeof registeredStopContractEvaluator === 'function'
+          ? registeredStopContractEvaluator(
+              {
+                cwd: claimed.member.cwd,
+                turn_id: `w${claimed.member.wakeCount}-a${attempt}`,
+              },
+              {
+                explicitRole: workerName,
+                cwd: claimed.member.cwd,
+                assistantText: runRes.assistantText,
+                turnId: `w${claimed.member.wakeCount}-a${attempt}`,
+                frictionTurnMarker: `cli-wake-${claimed.member.wakeCount}`,
+                stateless: true,
+              }
+            )
+          : {};
 
       if (guardRes.rolledBackFiles.length === 0 && !stopRes.decision) {
         withBoardLock(boardDir, () => {

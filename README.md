@@ -1,21 +1,25 @@
-# Eureka Research Swarm (`antigravity-eureka-research-swarm` v2.7.0)
+# Eureka Research Swarm (`antigravity-eureka-research-swarm` v2.8.0)
 
-> **Eureka Research · 通吃 9 大 CLI 与 AI 编辑器的「启用前极速查更 → 一键自升级 → 多端自动重启/免重打字续跑」科研集群、「横向课题广度 × 纵向方法深挖」动态平衡引擎、统一零 CDN 离线交互式实验面板（`explore.html`）、服务器多课题实时 Web 门户、静默架构自诊断黑匣子、双环多轮对话、双层科学家认知进化与零信任科研军团**  
-> *Universal Cross-CLI & Cross-IDE Autonomous Zero-Trust Computer Science Research Swarm with Startup Fast Update Check (`Commit SHA + Version`), Recommended 1-Click Self-Upgrade & Multi-Host Auto-Restart / Zero-Retype Handoff (`CreateConversation`, `eureka <claude|codex|gemini>` Launcher & stdio MCP Hot-Forwarding), Unbiased 2D Research Exploration Balance (Horizontal Topic Breadth × Vertical Method Self-Iteration via 0-Token `explorationAdvisor`), Unified Zero-CDN Offline Interactive Experiment Explorer (`explore.html`), Live Multi-Topic Server Web Portal (`/<prefix>/<slug>--<token>/`), Silent 8-Dimension Swarm Self-Diagnostics, Session-Sticky Auto-Recall, Dual-Loop `@user-liaison <-> @res-controller` Architecture, Two-Layer Scientist Wisdom Evolution & Dual-Mode Decision Gates (v2.7.0)*
+> **Eureka Research · 通吃 9 大 CLI 与 AI 编辑器的标准化高内聚 29 模块无环架构、「单一声明式工作区权属策略 × 并发活跃同伴归属零误报 × 三态存活心跳裁决」、「启用前极速查更 → 一键自升级 → 多端自动重启/多模块常驻 MCP 热转发」科研集群、「横向课题广度 × 纵向方法深挖」动态平衡引擎、统一零 CDN 离线交互式实验面板（`explore.html`）、服务器多课题实时 Web 门户、静默架构自诊断黑匣子与双层科学家认知进化军团**  
+> *Universal Cross-CLI & Cross-IDE Autonomous Zero-Trust Computer Science Research Swarm with Standardized 29-Module Acyclic Architecture (`CYCLES: []`), Single-Source Declarative Workspace Policy & Active-Peer Concurrent Attribution, 3-State Swarm Liveness & Multi-Module stdio MCP Hot-Forwarding, Startup Fast Update Check (`Commit SHA + Version`), Recommended 1-Click Self-Upgrade & Multi-Host Auto-Restart / Zero-Retype Handoff (`CreateConversation`, `eureka <claude|codex|gemini>` Launcher), Unbiased 2D Research Exploration Balance (Horizontal Topic Breadth × Vertical Method Self-Iteration via 0-Token `explorationAdvisor`), Unified Zero-CDN Offline Interactive Experiment Explorer (`explore.html`), Live Multi-Topic Server Web Portal (`/<prefix>/<slug>--<token>/`), Silent 8-Dimension Swarm Self-Diagnostics, Session-Sticky Auto-Recall, Dual-Loop `@user-liaison <-> @res-controller` Architecture, Two-Layer Scientist Wisdom Evolution & Dual-Mode Decision Gates (v2.8.0)*
 
 [![CI](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v2.7.0-2563EB.svg)](./plugin/plugin.json)
+[![Version](https://img.shields.io/badge/Version-v2.8.0-2563EB.svg)](./plugin/plugin.json)
 [![Hosts](https://img.shields.io/badge/Hosts-Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20Gemini%20%7C%20Cursor%20%7C%20VSCode%20%7C%20Windsurf%20%7C%20OpenCode%20%7C%20Roo-7C3AED.svg)](#2-quick-start--九大平台一键安装升级双模切换与跨机器认知同步)
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-339933.svg)](https://nodejs.org/)
 
 ---
 
-## 1. Overview / 项目定位与 `v2.7.0` 全平台进化亮点
+## 1. Overview / 项目定位与 `v2.8.0` 全平台进化亮点
 
-**Eureka Research Swarm (`eureka-research-swarm` v2.7.0)** 是面向计算机科学（CS）全领域的全自动零信任科研多智能体系统。仓库仅维护**唯一一套 `15+1` 角色技能与纯 Node.js（`>=20`）零外部依赖内核（零复制文件膨胀）**，支持**启用前 `<=1.2s` 极速查更与一键无损升级自动重启续跑**，让科研军团每轮零 Token 实时同步导师/学生/论文执笔三层交互式实验门户，越做课题越聪明，并在遇到框架自身 Bug 时自动留存脱敏黑匣子工单：
+**Eureka Research Swarm (`eureka-research-swarm` v2.8.0)** 是面向计算机科学（CS）全领域的全自动零信任科研多智能体系统。仓库仅维护**唯一一套 `15+1` 角色技能与纯 Node.js（`>=20`）零外部依赖高内聚模块化内核（`29` 个单向无环模块 `CYCLES: []`，零复制文件膨胀）**，支持**启用前 `<=1.2s` 极速查更与一键无损升级自动重启续跑**，让科研军团每轮零 Token 实时同步导师/学生/论文执笔三层交互式实验门户，越做课题越聪明，并在遇到框架自身 Bug 时自动留存脱敏黑匣子工单：
 
-1. **`v2.7.0` 启用前双指纹极速查更（`Commit SHA + Version`）× 推荐一键安全自升级 × 全平台自动重启 / 免重打字无缝续跑**：
+1. **`v2.8.0` 标准化 29 模块单向无环架构（`CYCLES: []`）× 单一声明式工作区权属与并发活跃同伴归属裁决 × 三态存活心跳与多模块常驻 MCP 热转发**：
+   - **高内聚单向无环内核拆分 + 永久防膨胀架构门禁**：将科研账本与便携看板内核拆分为职责单一的领域模块（`lib-workspace-policy`、`lib-ledger-budget`、`lib-workspace-layout`、`lib-topic-memory`、`lib-board-store`、`lib-worktree-sandbox`、`lib-swarm-reactor`）与薄入口门面（`research-ledger-cli`、`swarm-mcp-server`），100% 保持导出符号与 `<15ms` 热路径性能一致，并由 `validate-plugin.mjs` 自动执行三色 DFS 零循环、分层纯度、模块行数天花板与 15 角色注册表同源校验。
+   - **单一声明式工作区策略（`lib-workspace-policy.mjs`）与并发活跃同伴零误报归属**：共享主工作区并发回合下，自动识别并晋升活跃同伴（如 `@res-controller` 规划文件、`@res-reviewer` 审计脚本与核验单）合法落盘产物至 `accepted-trees`（`PEER_CONCURRENT_ARTIFACT_ACCEPTED`，**`0` `AMBIGUOUS_ATTRIBUTION_PRESERVED` P1 误报**），同时对未注册/已终止成员伪造写入维持异常隔离、对 Tier-0 全局不变量篡改（`project.json` 审批位、`raw/` 覆写、`sealedPaths`、软链）执行 100% 字节级回滚。
+   - **标准化三态存活心跳（`HEALTHY_WORKING` / `RECOVERABLE_IDLE_QUEUE` / `GENUINE_STALL`）与多模块 stdio MCP 热转发**：长时实验只要存在存活子进程 PID 或 `work/**` / `board/logs/*.log` 字节推进即判定健康运行（`0` `SWARM_WAIT_STALL_DETECTED` 误报），空闲漏跑的未读 CLI `@mention` 队列在心跳边界自动唤醒自愈，且 `swarm-mcp-server --mcp` 自动追踪 `plugin/hooks/*.mjs` 全模块指纹实现任一 `lib-*.mjs` 热更新后的无感进程热转发。
+2. **`v2.7.0` 启用前双指纹极速查更（`Commit SHA + Version`）× 推荐一键安全自升级 × 全平台自动重启 / 免重打字无缝续跑**：
    - **同版本号下的热修复提交也能精准捕获，且断网/超时 100% 静默零阻塞**：`install.mjs` 安装时在 `~/.eureka-research-swarm/install-receipt.json` 中自动烙印 40 位 `gitCommitSha` 与 `sourceRepoDir`。每次在**新对话首次启用**科研 Swarm 时，`pre-prompt-sticky.mjs` 比对本机已装 SHA 与 GitHub `origin/main`（`15` 分钟 `update-state.json` 缓存 `<1ms`；冷查设 **`1200ms` 硬超时**，服务器离线或连不上 GitHub 时 `0` 报错静默放行并写 `3` 分钟退避缓存；本地开发仓超前远端自动识别 `aheadOfRemote` 零误报；普通写代码对话与后台 15 个子 Agent 进程 `0ms` 绝不触发）。
    - **一键无损自升级与本地未提交开发代码保护**：检测到远端新提交时，前台参谋先暂存你刚输入的科研指令并推荐 **A（立即一键升级并续跑）｜B（本对话暂不更新直接开跑）｜C（`snooze` 忽略该提交）**。选 **A** 时自动在独立源码仓 `~/.eureka-research-swarm-src` 拉取重装十端（严禁对含未提交改动的自定义开发目录执行 `reset --hard`，且 100% 保留 `~/.eureka-research-swarm/{wisdom,diagnostics,www}/` 与 `portal-host.json`）。
    - **按宿主能力分级落地「自动重启新会话 + 零重打字接棒 + 原窗口 stdio MCP 热转发」**：① **Google Antigravity** 直接调用本机回环 `ConversationService/CreateConversation` 全自动拉起全新对话并自动投递刚才的科研指令开跑，旧对话输出可点击 `[👉 点击跳转已升级的新对话](conversation://<id>)` 后安静收尾；② **终端 CLI 自动重启启动器 `eureka <claude|codex|gemini>`**（全局安装于 `~/.eureka-research-swarm/bin`）检测到经 `lstatSync` 防软链核验的重启信号后，在同一终端全自动重启全新 `claude` / `codex` / `gemini -i` 会话并自动喂入原科研任务；③ **直接裸敲 CLI 或在 Cursor / VS Code / Windsurf / OpenCode / Roo 面板内**，既可新开对话发一句“继续”由 `SessionStart` / `pre-prompt-sticky.mjs` 自动认领 `15` 分钟有效期的 `pending-handoff` 交接单（无需重打刚才的需求），也可直接留在当前窗口重读新版 `SKILL.md`——`swarm-mcp-server.mjs` 常驻 stdio MCP 内置磁盘 SHA-256 变更自检，发现升级后自动将调用透明热转发至新版脚本进程执行！
@@ -173,11 +177,12 @@ antigravity-eureka-research-swarm/                      # 单一事实源仓库�
 ├── install.mjs & uninstall.mjs                         # 九大平台自动安装器（烙印 gitCommitSha + 安装 ~/.eureka-research-swarm/bin/eureka 启动器）、--doctor 体检器与默认保护 wisdom/、diagnostics/ & www/ 的无痕卸载器
 ├── install.{ps1,sh} & uninstall.{ps1,sh}               # 100% 向后兼容薄包装脚本
 ├── plugin/                                             # 唯一权威源（Antigravity 2.0 原生直装 + 其它宿主薄壳底座）
-│   ├── plugin.json (v2.7.0) / hooks.json / rules/AGENTS.md (<1024B) / mcp_config.example.json
-│   ├── hooks/                                          # lib-self-update & self-update-cli (v2.7.0), swarm-mcp-server (含热转发), lib-portal-{collector,renderer},
-│   │                                                   # lib-swarm-diagnostics, lib-write-attribution, lib-sticky-session, pre-prompt-sticky, lib-retro-curator,
-│   │                                                   # lib-decision-gate, lib-hook-adapter, lib-worktree-guard, lib-swarm-scope, pre-tool-write,
-│   │                                                   # pre-tool-bash, stop-gate, lib-evolution-core, research-ledger-cli, resource-steward-cli, forge-agent-cli
+│   ├── plugin.json (v2.8.0) / hooks.json / rules/AGENTS.md (<1024B) / mcp_config.example.json
+│   ├── hooks/                                          # 29 个单向无环模块 (CYCLES: []): lib-workspace-policy, lib-{board-store,worktree-sandbox,swarm-reactor},
+│   │                                                   # lib-{ledger-budget,workspace-layout,topic-memory}, swarm-mcp-server (多模块热转发), research-ledger-cli,
+│   │                                                   # lib-self-update, self-update-cli, lib-portal-{collector,renderer}, lib-swarm-diagnostics, lib-write-attribution,
+│   │                                                   # lib-sticky-session, pre-prompt-sticky, lib-retro-curator, lib-decision-gate, lib-hook-adapter,
+│   │                                                   # lib-worktree-guard, lib-swarm-scope, pre-tool-{write,bash}, stop-gate, lib-evolution-core, resource-steward-cli, forge-agent-cli
 │   └── skills/
 │       ├── eureka-research-swarm/                      # 总控 SKILL.md (96~116L) + references/ + research-design/ + plot_evolution.py
 │       └── eureka-research-swarm-{lead..curator}/      # 15 份宿主中立岗位 SKILL.md (64~84L，含 @res-controller 与 @res-curator)
@@ -186,4 +191,4 @@ antigravity-eureka-research-swarm/                      # 单一事实源仓库�
 
 ## 5. Ecosystem & License
 
-Part of the Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v2.7.0`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).
+Part of the Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v2.8.0`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).

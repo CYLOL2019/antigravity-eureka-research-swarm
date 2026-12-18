@@ -480,12 +480,19 @@ export function freezeSessionsDir() {
   return d;
 }
 
+const worktreesPathReBySlug = new Map();
+let cachedNoWorktreeCtrlKey = '';
+
 export function readWorktreeLink(cwd = process.cwd(), slug = pluginSlug()) {
   const startAbs = path.resolve(cwd || process.cwd());
   const stopTmp = path.resolve(os.tmpdir());
   const stopHome = path.resolve(homeDir());
-  const escapedSlug = slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const worktreesPathRe = new RegExp(`^(.*)[/\\\\]\\.${escapedSlug}[/\\\\]worktrees[/\\\\]([a-z0-9][a-z0-9_-]{0,23})$`, 'i');
+  let worktreesPathRe = worktreesPathReBySlug.get(slug);
+  if (!worktreesPathRe) {
+    const escapedSlug = slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    worktreesPathRe = new RegExp(`^(.*)[/\\\\]\\.${escapedSlug}[/\\\\]worktrees[/\\\\]([a-z0-9][a-z0-9_-]{0,23})$`, 'i');
+    worktreesPathReBySlug.set(slug, worktreesPathRe);
+  }
   let cur = startAbs;
 
   while (true) {
@@ -493,7 +500,7 @@ export function readWorktreeLink(cwd = process.cwd(), slug = pluginSlug()) {
     const linkPath = path.join(ctrlDir, 'worktree-link.json');
     let ctrlStat = null;
     try {
-      ctrlStat = fs.lstatSync(ctrlDir);
+      ctrlStat = fs.lstatSync(ctrlDir, { bigint: true });
     } catch (err) {
       if (!err || err.code !== 'ENOENT') {
         const e = new Error(`[${slug}-lock] Unreadable control directory "${ctrlDir}" (fail closed).`);
@@ -507,6 +514,13 @@ export function readWorktreeLink(cwd = process.cwd(), slug = pluginSlug()) {
         const e = new Error(`[${slug}-lock] Control directory "${ctrlDir}" cannot be a symbolic link (fail closed).`);
         e.code = 'SYMLINK_FORBIDDEN_IN_WORKTREE_LINK';
         throw e;
+      }
+      const ctrlDirKey =
+        ctrlStat.isDirectory() && !worktreesPathRe.test(cur)
+          ? `${ctrlDir}\0${ctrlStat.ino}\0${ctrlStat.mtimeNs}\0${ctrlStat.ctimeNs}`
+          : '';
+      if (ctrlDirKey && ctrlDirKey === cachedNoWorktreeCtrlKey) {
+        break;
       }
       let linkStat = null;
       try {
@@ -653,6 +667,7 @@ export function readWorktreeLink(cwd = process.cwd(), slug = pluginSlug()) {
 
       if (ctrlStat.isDirectory()) {
         // Already at a primary project root (`.${slug}` exists without `worktree-link.json`)
+        if (ctrlDirKey) cachedNoWorktreeCtrlKey = ctrlDirKey;
         break;
       }
     } else if (worktreesPathRe.test(cur)) {
@@ -1097,24 +1112,29 @@ export function sanitizePlainManifest(obj) {
   return clean;
 }
 
-export function readProjectConfig(baseDir, slug = pluginSlug()) {
-  let effectiveBase = baseDir;
-  try {
-    effectiveBase = resolveCanonicalProjectRoot(baseDir, slug);
-  } catch (err) {
-    const fallbackPath = path.join(baseDir, `.${slug}`, 'worktree-link.json');
-    return {
-      exists: true,
-      corrupt: true,
-      project: null,
-      path: fallbackPath,
-      reason: err instanceof Error ? err.message : `[${slug}-lock] Corrupt worktree-link.json (fail closed).`,
-    };
+let cachedProjKey = '';
+let cachedProjSanitized = null;
+
+export function readProjectConfig(baseDir, slug = pluginSlug(), _resolvedMainRoot = '') {
+  let effectiveBase = _resolvedMainRoot || baseDir;
+  if (!_resolvedMainRoot) {
+    try {
+      effectiveBase = resolveCanonicalProjectRoot(baseDir, slug);
+    } catch (err) {
+      const fallbackPath = path.join(baseDir, `.${slug}`, 'worktree-link.json');
+      return {
+        exists: true,
+        corrupt: true,
+        project: null,
+        path: fallbackPath,
+        reason: err instanceof Error ? err.message : `[${slug}-lock] Corrupt worktree-link.json (fail closed).`,
+      };
+    }
   }
   const p = path.join(effectiveBase, `.${slug}`, 'project.json');
   let lst;
   try {
-    lst = fs.lstatSync(p);
+    lst = fs.lstatSync(p, { bigint: true });
   } catch (err) {
     if (err && err.code === 'ENOENT') {
       return { exists: false, corrupt: false, project: null, path: p };
@@ -1135,6 +1155,10 @@ export function readProjectConfig(baseDir, slug = pluginSlug()) {
       path: p,
       reason: `[${slug}-lock] Corrupt project manifest ${p}: symbolic links and non-files are forbidden (fail closed).`,
     };
+  }
+  const statKey = `${p}\0${lst.ino}\0${lst.size}\0${lst.mtimeNs}\0${lst.ctimeNs}`;
+  if (statKey === cachedProjKey && cachedProjSanitized) {
+    return { exists: true, corrupt: false, project: structuredClone(cachedProjSanitized), path: p };
   }
   let parsed;
   try {
@@ -1158,25 +1182,61 @@ export function readProjectConfig(baseDir, slug = pluginSlug()) {
       reason: check.reason,
     };
   }
-  return { exists: true, corrupt: false, project: sanitizePlainManifest(parsed), path: p };
+  const sanitized = sanitizePlainManifest(parsed);
+  cachedProjKey = statKey;
+  cachedProjSanitized = sanitized;
+  return { exists: true, corrupt: false, project: structuredClone(sanitized), path: p };
 }
 
 export function sanitizeId(id) {
   return String(id || 'unknown').replace(/[^a-zA-Z0-9._-]/g, '_');
 }
 
+let activeSyncRealpathMemo = null;
+
 export function resolveDeepestRealPath(absPath) {
+  if (activeSyncRealpathMemo && activeSyncRealpathMemo.has(absPath)) {
+    return activeSyncRealpathMemo.get(absPath);
+  }
   const tail = [];
   let cur = absPath;
   while (true) {
+    if (activeSyncRealpathMemo && activeSyncRealpathMemo.has(cur)) {
+      const cachedCur = activeSyncRealpathMemo.get(cur);
+      const out = tail.length > 0 ? path.join(cachedCur, ...tail) : cachedCur;
+      activeSyncRealpathMemo.set(absPath, out);
+      return out;
+    }
     const base = path.basename(cur);
     const parent = path.dirname(cur);
-    if (!/[*?]/.test(base) && fs.existsSync(cur)) {
+    if (!/[*?]/.test(base)) {
+      let lst = null;
       try {
-        const realCur = fs.realpathSync.native ? fs.realpathSync.native(cur) : fs.realpathSync(cur);
-        return tail.length > 0 ? path.join(realCur, ...tail) : realCur;
+        lst = fs.lstatSync(cur);
       } catch {
-        return tail.length > 0 ? path.join(cur, ...tail) : cur;
+        lst = null;
+      }
+      if (lst) {
+        let realCur = cur;
+        if (
+          process.platform === 'win32' &&
+          !lst.isSymbolicLink() &&
+          !base.includes('~') &&
+          activeSyncRealpathMemo &&
+          parent !== cur
+        ) {
+          realCur = path.join(resolveDeepestRealPath(parent), base);
+        } else {
+          try {
+            realCur = fs.realpathSync.native ? fs.realpathSync.native(cur) : fs.realpathSync(cur);
+          } catch {
+            realCur = cur;
+          }
+        }
+        if (activeSyncRealpathMemo) activeSyncRealpathMemo.set(cur, realCur);
+        const out = tail.length > 0 ? path.join(realCur, ...tail) : realCur;
+        if (activeSyncRealpathMemo) activeSyncRealpathMemo.set(absPath, out);
+        return out;
       }
     }
     if (parent === cur) {
@@ -1201,8 +1261,38 @@ export function normalizePosix(p, baseDir = process.cwd()) {
   return process.platform === 'win32' ? realResolved.toLowerCase() : realResolved;
 }
 
+const globTemplateRegexCache = new Map();
+
 export function globToRegExp(globPattern, baseDir = process.cwd()) {
+  const regCacheKey = activeSyncRealpathMemo ? `re:${baseDir}\0${globPattern}` : '';
+  if (regCacheKey && activeSyncRealpathMemo.has(regCacheKey)) {
+    return activeSyncRealpathMemo.get(regCacheKey);
+  }
   let g = String(globPattern || '').trim().replace(/\\/g, '/');
+  if (!path.isAbsolute(g) && !/^[a-zA-Z]:\//.test(g) && !g.includes('..')) {
+    const normBase = normalizePosix(baseDir, baseDir).replace(/\/+$/, '');
+    const cleanRel = g.replace(/^(?:\.\/)+/, '');
+    const normRel = process.platform === 'win32' ? cleanRel.toLowerCase() : cleanRel;
+    let tailSource = globTemplateRegexCache.get(normRel);
+    if (tailSource === undefined) {
+      const pat = normRel.endsWith('/') ? `${normRel}**` : normRel;
+      tailSource = pat
+        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+        .replace(/\/\*\*\//g, '___GLOBSTAR_SLASH___')
+        .replace(/\*\*/g, '___GLOBSTAR___')
+        .replace(/\*/g, '[^/]*')
+        .replace(/\?/g, '[^/]')
+        .replace(/___GLOBSTAR_SLASH___/g, '/(?:.+/)?')
+        .replace(/___GLOBSTAR___/g, '.*');
+      if (globTemplateRegexCache.size > 512) globTemplateRegexCache.clear();
+      globTemplateRegexCache.set(normRel, tailSource);
+    }
+    const baseEscaped = normBase.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    const fullSource = tailSource ? `^${baseEscaped}/${tailSource}$` : `^${baseEscaped}$`;
+    const compiled = new RegExp(fullSource, 'i');
+    if (regCacheKey) activeSyncRealpathMemo.set(regCacheKey, compiled);
+    return compiled;
+  }
   if (!path.isAbsolute(g) && !/^[a-zA-Z]:\//.test(g)) {
     g = normalizePosix(path.join(baseDir, g), baseDir);
   } else {
@@ -1217,7 +1307,9 @@ export function globToRegExp(globPattern, baseDir = process.cwd()) {
     .replace(/\?/g, '[^/]')
     .replace(/___GLOBSTAR_SLASH___/g, '/(?:.+/)?')
     .replace(/___GLOBSTAR___/g, '.*');
-  return new RegExp(`^${escaped}$`, 'i');
+  const compiled = new RegExp(`^${escaped}$`, 'i');
+  if (regCacheKey) activeSyncRealpathMemo.set(regCacheKey, compiled);
+  return compiled;
 }
 
 function readTranscriptHead(transcriptPath, maxBytes = 262144) {
@@ -2356,7 +2448,71 @@ function discoverTargetWorkspaceRoot(absCandidate, slug) {
  * Evaluates whether a `write_file` / `edit_file` target is allowed under THIS plugin's rules.
  * Strictly fast-path allows unrelated conversations so multiple Swarm plugins coexist safely.
  */
-export function checkSwarmOwnership({
+let cachedHomeRaw = '';
+let cachedBrainNorm = '';
+let cachedStateRaw = '';
+let cachedStateNorm = '';
+
+function resolveNormalizedBrainDir() {
+  const rawHome = homeDir();
+  if (rawHome === cachedHomeRaw && cachedBrainNorm) return cachedBrainNorm;
+  cachedHomeRaw = rawHome;
+  cachedBrainNorm = normalizePosix(path.join(rawHome, '.gemini', 'antigravity', 'brain')).replace(/\/+$/, '');
+  return cachedBrainNorm;
+}
+
+function resolveNormalizedStateDir() {
+  const rawState = stateRoot();
+  if (rawState === cachedStateRaw && cachedStateNorm) return cachedStateNorm;
+  const norm = normalizePosix(rawState).replace(/\/+$/, '');
+  if (fs.existsSync(rawState)) {
+    cachedStateRaw = rawState;
+    cachedStateNorm = norm;
+  }
+  return norm;
+}
+
+const cachedBaseRealpathMap = new Map();
+let cachedOwnershipStatKey = '';
+let cachedOwnershipParsed = null;
+
+function resolveFastBaseRealpath(baseDir) {
+  const now = Date.now();
+  const prev = cachedBaseRealpathMap.get(baseDir);
+  if (prev && now - prev.ts < 250) {
+    return prev.real;
+  }
+  try {
+    const lst = fs.lstatSync(baseDir, { bigint: true });
+    if (!lst.isSymbolicLink()) {
+      if (prev && prev.ino === lst.ino && now - prev.ts < 5000) {
+        prev.ts = now;
+        return prev.real;
+      }
+      const real = fs.realpathSync.native ? fs.realpathSync.native(baseDir) : fs.realpathSync(baseDir);
+      if (cachedBaseRealpathMap.size > 128) cachedBaseRealpathMap.clear();
+      cachedBaseRealpathMap.set(baseDir, { ino: lst.ino, real, ts: now });
+      return real;
+    }
+    cachedBaseRealpathMap.delete(baseDir);
+    return fs.realpathSync.native ? fs.realpathSync.native(baseDir) : fs.realpathSync(baseDir);
+  } catch {
+    cachedBaseRealpathMap.delete(baseDir);
+    return null;
+  }
+}
+
+export function checkSwarmOwnership(opts = {}) {
+  const prevMemo = activeSyncRealpathMemo;
+  activeSyncRealpathMemo = prevMemo || new Map();
+  try {
+    return checkSwarmOwnershipImpl(opts);
+  } finally {
+    activeSyncRealpathMemo = prevMemo;
+  }
+}
+
+function checkSwarmOwnershipImpl({
   conversationId,
   transcriptPath,
   filePath,
@@ -2372,11 +2528,15 @@ export function checkSwarmOwnership({
   if (!filePath) return { allowed: true, skipped: true };
   const slug = pluginSlug();
   let baseDir = path.resolve(cwd || process.cwd());
+  if (activeSyncRealpathMemo && !activeSyncRealpathMemo.has(baseDir)) {
+    const realBase = resolveFastBaseRealpath(baseDir);
+    if (realBase) activeSyncRealpathMemo.set(baseDir, realBase);
+  }
   const absCandidate = path.resolve(baseDir, filePath);
   let normFile = normalizePosix(filePath, baseDir);
 
-  const brainDir = normalizePosix(path.join(homeDir(), '.gemini', 'antigravity', 'brain')).replace(/\/+$/, '');
-  const ownStateDir = normalizePosix(stateRoot()).replace(/\/+$/, '');
+  const brainDir = resolveNormalizedBrainDir();
+  const ownStateDir = resolveNormalizedStateDir();
   const isOwnStateTarget = Boolean(ownStateDir) && (normFile === ownStateDir || normFile.startsWith(ownStateDir + '/'));
   const hasAdsStream = hasWindowsAdsStream(filePath, absCandidate);
 
@@ -2517,14 +2677,29 @@ export function checkSwarmOwnership({
     worktreeInfo.isWorktree;
 
   // 3. Multi-Swarm Coexistence Gate: check if THIS plugin owns this workspace or transcript
-  const repoOwnership = ownershipFilePath(baseDir);
+  const repoOwnership = worktreeInfo.isWorktree
+    ? path.join(worktreeInfo.mainRoot, `.${slug}`, 'ownership.json')
+    : path.join(baseDir, `.${slug}`, 'ownership.json');
   const projState =
     _preTurnProject !== undefined
       ? _preTurnProject
-        ? { exists: true, corrupt: false, project: _preTurnProject, path: projectFilePath(baseDir) }
-        : { exists: false, corrupt: false, project: null, path: projectFilePath(baseDir) }
-      : readProjectConfig(baseDir, slug);
-  const hasOwnershipFile = _preTurnOwnershipMap !== undefined ? Boolean(_preTurnOwnershipMap) : fs.existsSync(repoOwnership);
+        ? { exists: true, corrupt: false, project: _preTurnProject, path: path.join(canonicalBaseDir, `.${slug}`, 'project.json') }
+        : { exists: false, corrupt: false, project: null, path: path.join(canonicalBaseDir, `.${slug}`, 'project.json') }
+      : readProjectConfig(baseDir, slug, canonicalBaseDir);
+  let ownLst = undefined;
+  const loadOwnLst = () => {
+    if (ownLst !== undefined) return ownLst;
+    if (_preTurnOwnershipMap !== undefined) {
+      ownLst = null;
+      return null;
+    }
+    try {
+      ownLst = fs.lstatSync(repoOwnership, { bigint: true });
+    } catch {
+      ownLst = null;
+    }
+    return ownLst;
+  };
   const head = transcriptPath ? readTranscriptHead(transcriptPath) : '';
   const transcriptIdentity = transcriptPath
     ? inspectTranscriptSubagentIdentity(transcriptPath, slug, head)
@@ -2533,7 +2708,7 @@ export function checkSwarmOwnership({
     ? Boolean(transcriptIdentity.role) || transcriptMatchesThisPlugin(head, slug)
     : false;
 
-  if (!hasOwnershipFile && !projState.exists && !inThisTranscript && !inPortableSwarm) {
+  if (!projState.exists && !inThisTranscript && !inPortableSwarm && !(_preTurnOwnershipMap !== undefined ? Boolean(_preTurnOwnershipMap) : Boolean(loadOwnLst()))) {
     // v2.3 Dynamic Swarm-Lease Guard still applies to the foreground liaison before project-init
     if (explicitRole === undefined && !transcriptIdentity.isSubagent) {
       const leaseBlock = enforceForegroundSwarmLease(normFile, filePath, canonicalBaseDir, slug);
@@ -2658,18 +2833,42 @@ export function checkSwarmOwnership({
 
   // 5. Declarative project-level ownership matrix (`.<slug>/ownership.json`)
   const isExtRole = role.startsWith('ext-') || baseRole.startsWith('ext-');
+  const resolvedOwnLst = _preTurnOwnershipMap === undefined ? loadOwnLst() : null;
+  const hasOwnershipFile = _preTurnOwnershipMap !== undefined ? Boolean(_preTurnOwnershipMap) : Boolean(resolvedOwnLst);
   if (hasOwnershipFile) {
     let map = _preTurnOwnershipMap;
     if (map === undefined) {
-      try {
-        map = JSON.parse(fs.readFileSync(repoOwnership, 'utf8'));
-      } catch {
-        return {
-          allowed: false,
-          resolvedRole: role,
-          isSubagent: isSubagentCaller,
-          reason: `[${slug}-lock] Corrupt ownership manifest ${repoOwnership} (fail closed).`,
-        };
+      if (resolvedOwnLst && !resolvedOwnLst.isSymbolicLink() && resolvedOwnLst.isFile()) {
+        const ownKey = `${repoOwnership}\0${resolvedOwnLst.ino}\0${resolvedOwnLst.size}\0${resolvedOwnLst.mtimeNs}\0${resolvedOwnLst.ctimeNs}`;
+        if (ownKey === cachedOwnershipStatKey && cachedOwnershipParsed) {
+          map = cachedOwnershipParsed;
+        } else {
+          try {
+            map = JSON.parse(fs.readFileSync(repoOwnership, 'utf8'));
+            if (isPlainObject(map)) {
+              cachedOwnershipStatKey = ownKey;
+              cachedOwnershipParsed = map;
+            }
+          } catch {
+            return {
+              allowed: false,
+              resolvedRole: role,
+              isSubagent: isSubagentCaller,
+              reason: `[${slug}-lock] Corrupt ownership manifest ${repoOwnership} (fail closed).`,
+            };
+          }
+        }
+      } else {
+        try {
+          map = JSON.parse(fs.readFileSync(repoOwnership, 'utf8'));
+        } catch {
+          return {
+            allowed: false,
+            resolvedRole: role,
+            isSubagent: isSubagentCaller,
+            reason: `[${slug}-lock] Corrupt ownership manifest ${repoOwnership} (fail closed).`,
+          };
+        }
       }
     }
     if (!isPlainObject(map)) {

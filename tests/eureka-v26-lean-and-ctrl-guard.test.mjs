@@ -840,12 +840,12 @@ test('T245. [v2.6.0 Control-Plane Predicate 1:1 Equivalence & Zero Circular Depe
     assert.deepEqual(Object.keys(ctrlScan.files).sort(), filteredFilesFromFull);
     assert.deepEqual(Object.keys(ctrlScan.dirs).sort(), filteredDirsFromFull);
 
-    // 2. Verify `CYCLES: []` across all 20 `plugin/hooks/*.mjs` modules
+    // 2. Verify `CYCLES: []` across all 29 `plugin/hooks/*.mjs` modules
     const hookFiles = fs
       .readdirSync(HOOKS_DIR)
       .filter((f) => f.endsWith('.mjs'))
       .sort();
-    assert.equal(hookFiles.length, 22);
+    assert.equal(hookFiles.length, 29);
     const adj = new Map();
     for (const file of hookFiles) {
       const src = fs.readFileSync(path.join(HOOKS_DIR, file), 'utf8');

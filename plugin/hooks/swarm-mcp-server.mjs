@@ -26,6 +26,7 @@ import { DECISION_BRIEF_REL_PATH } from './lib-decision-gate.mjs';
 import { RETRO_REPORT_REL_PATH } from './lib-retro-curator.mjs';
 import { promoteRecentWorkspaceStickySession } from './lib-sticky-session.mjs';
 import { commitAcceptedWorkspaceState } from './lib-worktree-guard.mjs';
+import { evaluateStopContract } from './stop-gate.mjs';
 import {
   auditSwarmPostTurnInvariants,
   consumeUnreadDiagnosticsForLiaison,
@@ -99,12 +100,15 @@ import {
   killProcessTree,
   parseRunnerStdout,
   parseWorkerAddSpecsAndCheckGovernance,
+  registerStopContractEvaluator,
   resolveWorkerRunnerAndMode,
   roleToSkillFolderName,
   runEphemeralReactorDaemon,
   sanitizeStderrTail,
   triggerReactorForMainRoot,
 } from './lib-swarm-reactor.mjs';
+
+registerStopContractEvaluator(evaluateStopContract);
 
 export {
   CLUSTER_CONTROLLER_NAME,
@@ -700,6 +704,7 @@ export function handlePostMessage({
         slug,
         priorSubagentTurnId,
         frictionModule: 'plugin/hooks/swarm-mcp-server.mjs:handlePostMessage',
+        evaluateStopContractFn: evaluateStopContract,
       });
       if (gateRes.rejected) return gateRes.rejected;
       preservedConflictFiles = gateRes.preservedConflictFiles;

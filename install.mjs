@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.7.0).
+ * Cross-Platform Multi-Host Installer & Health Doctor for Eureka Research Swarm (v2.8.0).
  *
  * Usage:
  *   node install.mjs                                   # Auto-detects installed CLIs/IDEs and configures all
@@ -1506,6 +1506,13 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
   const launcherBinDir = path.join(hubRoot, 'bin');
   const receiptPath = path.join(hubRoot, 'install-receipt.json');
   const portableBoardMcpReady = fs.existsSync(path.join(runtimeDir, 'hooks', 'swarm-mcp-server.mjs'));
+  const sourceHookFiles = fs.existsSync(path.join(pluginDir, 'hooks'))
+    ? fs
+        .readdirSync(path.join(pluginDir, 'hooks'), { withFileTypes: true })
+        .filter((ent) => ent.isFile() && ent.name.endsWith('.mjs'))
+        .map((ent) => ent.name)
+    : [];
+  const allSourceHooksInstalled = sourceHookFiles.every((f) => fs.existsSync(path.join(runtimeDir, 'hooks', f)));
   const selfUpdateExpected = fs.existsSync(path.join(pluginDir, 'hooks', 'lib-self-update.mjs'));
   const selfUpdateInstalled =
     !selfUpdateExpected ||
@@ -1513,6 +1520,7 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
       fs.existsSync(path.join(runtimeDir, 'hooks', 'self-update-cli.mjs')));
   const runtimeInstalled =
     fs.existsSync(path.join(runtimeDir, 'plugin.json')) &&
+    allSourceHooksInstalled &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'pre-prompt-sticky.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-sticky-session.mjs')) &&
     fs.existsSync(path.join(runtimeDir, 'hooks', 'lib-swarm-diagnostics.mjs')) &&
@@ -1662,7 +1670,7 @@ export function runEurekaDoctor({ pluginDir = PLUGIN_SRC, homeDir, workspaceDir 
 export const runDoctor = runEurekaDoctor;
 
 function printHelp() {
-  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.7.0)
+  console.log(`Eureka Research Swarm Cross-Platform Installer (v2.8.0)
 
 Usage:
   node install.mjs [options]

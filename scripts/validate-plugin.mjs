@@ -5,9 +5,11 @@
  * role/orchestrator SKILL.md line budgets, and 9-host thin-shell adapter contracts
  * (incl. v2.3 Claude/Codex `Bash` PreToolUse lease guard and Codex `tool_timeout_sec = 1800`).
  */
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import { buildAllHostConfigs, parseSkillFrontmatter } from './host-adapters.mjs';
+import { ROLE_SUFFIX_META, buildAllHostConfigs, parseSkillFrontmatter } from './host-adapters.mjs';
 
 const ALLOWED_PLUGIN_FIELDS = new Set([
   'name',
@@ -28,6 +30,56 @@ const GSTACK_COLLISION_RE = /^(pm-|qa-|reviewer)/i;
 const RESERVED_SWARM_ROLE_RE = /^(coordinator|all|narrator|monitor)$/i;
 const FORBIDDEN_ARG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const FORBIDDEN_STATIC_HOST_DIRS = ['.claude', '.claude-plugin', '.codex', '.codex-plugin', '.cursor', '.windsurf', '.opencode'];
+
+export const TOP_LEVEL_HOOK_ENTRYPOINTS = Object.freeze(
+  new Set([
+    'research-ledger-cli.mjs',
+    'resource-steward-cli.mjs',
+    'self-update-cli.mjs',
+    'forge-agent-cli.mjs',
+    'swarm-lock-cli.mjs',
+    'swarm-mcp-server.mjs',
+    'pre-tool-write.mjs',
+    'pre-tool-bash.mjs',
+    'pre-prompt-sticky.mjs',
+    'stop-gate.mjs',
+  ])
+);
+
+export const FOUNDATION_HOOK_MODULES = Object.freeze(
+  new Set([
+    'lib-swarm-scope.mjs',
+    'lib-workspace-policy.mjs',
+    'lib-swarm-diagnostics.mjs',
+    'lib-self-update.mjs',
+    'lib-write-attribution.mjs',
+  ])
+);
+
+export const HIGHER_LAYER_HOOK_MODULES = Object.freeze(
+  new Set([
+    'lib-worktree-guard.mjs',
+    'lib-board-store.mjs',
+    'lib-worktree-sandbox.mjs',
+    'lib-swarm-reactor.mjs',
+    'lib-ledger-budget.mjs',
+    'lib-workspace-layout.mjs',
+    'lib-topic-memory.mjs',
+  ])
+);
+
+export const HOOK_MODULE_LINE_CEILINGS = Object.freeze({
+  'research-ledger-cli.mjs': 1300,
+  'swarm-mcp-server.mjs': 1950,
+  'lib-worktree-guard.mjs': 1750,
+  'lib-workspace-policy.mjs': 650,
+  'lib-board-store.mjs': 1200,
+  'lib-worktree-sandbox.mjs': 1300,
+  'lib-swarm-reactor.mjs': 2000,
+  'lib-ledger-budget.mjs': 2100,
+  'lib-workspace-layout.mjs': 2500,
+  'lib-topic-memory.mjs': 2850,
+});
 
 function parseArgs(argv) {
   const out = Object.create(null);
@@ -77,6 +129,251 @@ function validateMcpManifestFile(mcpFilePath, label, pluginName, errors, warning
   } catch (err) {
     errors.push(`Invalid JSON in ${label}: ${err.message}`);
   }
+}
+
+function stripCommentsPreservingStrings(source) {
+  const len = source.length;
+  let out = '';
+  let i = 0;
+  let quote = '';
+  while (i < len) {
+    const ch = source[i];
+    const next = i + 1 < len ? source[i + 1] : '';
+    if (quote) {
+      if (ch === '\\') {
+        out += source.slice(i, Math.min(len, i + 2));
+        i += 2;
+        continue;
+      }
+      if (ch === quote || ((quote === "'" || quote === '"') && (ch === '\n' || ch === '\r'))) {
+        quote = '';
+      }
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '\\') {
+      out += source.slice(i, Math.min(len, i + 2));
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && source[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] === '\n') out += '\n';
+        i++;
+      }
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function parseRelativeHookImports(source, fileDir, hooksDir) {
+  const cleaned = stripCommentsPreservingStrings(source);
+  const specifiers = new Set();
+  const patterns = [
+    /(?:^|[;\r\n])\s*(?:import|export)\s+(?:[^'"`]*?\bfrom\s+)?['"](\.[^'"]+?\.mjs)['"]/g,
+    /\bimport\s*\(\s*['"](\.[^'"]+?\.mjs)['"]\s*\)/g,
+  ];
+  for (const re of patterns) {
+    for (const match of cleaned.matchAll(re)) {
+      const rawSpec = match[1];
+      const resolvedTarget = path.resolve(fileDir, rawSpec);
+      if (path.dirname(resolvedTarget) === path.resolve(hooksDir)) {
+        specifiers.add(path.basename(resolvedTarget));
+      }
+    }
+  }
+  return [...specifiers];
+}
+
+function loadCanonicalRolePartitionKeys(policyFilePath) {
+  const absPath = path.resolve(policyFilePath);
+  try {
+    const req = createRequire(import.meta.url);
+    if (req.cache && req.cache[absPath]) {
+      delete req.cache[absPath];
+    }
+    const mod = req(absPath);
+    if (mod && mod.CANONICAL_ROLE_PARTITIONS && typeof mod.CANONICAL_ROLE_PARTITIONS === 'object') {
+      return { ok: true, roles: Object.keys(mod.CANONICAL_ROLE_PARTITIONS) };
+    }
+    return { ok: false, error: 'CANONICAL_ROLE_PARTITIONS export missing or not an object' };
+  } catch (err) {
+    if (err && err.code !== 'ERR_REQUIRE_ESM' && err.code !== 'ERR_REQUIRE_ASYNC_MODULE') {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  const probe = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      'import { pathToFileURL } from "node:url"; const m = await import(pathToFileURL(process.argv[1]).href); if (!m.CANONICAL_ROLE_PARTITIONS || typeof m.CANONICAL_ROLE_PARTITIONS !== "object") process.exit(3); console.log(JSON.stringify(Object.keys(m.CANONICAL_ROLE_PARTITIONS)));',
+      absPath,
+    ],
+    { encoding: 'utf8', timeout: 5000 }
+  );
+  if (probe.status !== 0) {
+    return {
+      ok: false,
+      error: (probe.stderr || probe.stdout || `exit ${probe.status}`).trim(),
+    };
+  }
+  try {
+    const parsed = JSON.parse(probe.stdout.trim());
+    return Array.isArray(parsed) ? { ok: true, roles: parsed } : { ok: false, error: 'invalid role keys output' };
+  } catch (parseErr) {
+    return { ok: false, error: parseErr instanceof Error ? parseErr.message : String(parseErr) };
+  }
+}
+
+/**
+ * Pillar 3 Permanent Anti-Bloat Architectural Gates:
+ *   (a) 3-color DFS zero-cycle & strict one-way layering gate across `<pluginDir>/hooks/*.mjs`
+ *   (b) Standardized module & thin-entrypoint line-budget ceiling gate
+ *   (c) SSOT 15-role registry parity gate (`ROLE_SUFFIX_META` <-> `CANONICAL_ROLE_PARTITIONS`)
+ */
+export function validateHooksArchitectureContract(pluginDir, errors = [], _warnings = []) {
+  const root = path.resolve(pluginDir);
+  const hooksDir = path.join(root, 'hooks');
+  if (!fs.existsSync(hooksDir)) {
+    return { checkedModules: 0, cycles: [] };
+  }
+
+  let dirEntries = [];
+  try {
+    dirEntries = fs.readdirSync(hooksDir, { withFileTypes: true });
+  } catch (err) {
+    errors.push(`hooks architecture error: unable to read hooks directory "${hooksDir}": ${err.message}`);
+    return { checkedModules: 0, cycles: [] };
+  }
+
+  const mjsFiles = dirEntries
+    .filter((ent) => ent.isFile() && ent.name.endsWith('.mjs'))
+    .map((ent) => ent.name)
+    .sort();
+  if (mjsFiles.length === 0) {
+    return { checkedModules: 0, cycles: [] };
+  }
+
+  const adj = new Map();
+
+  for (const fileName of mjsFiles) {
+    const fullPath = path.join(hooksDir, fileName);
+    const rawText = fs.readFileSync(fullPath, 'utf8');
+    const lineCount = rawText.length === 0 ? 0 : rawText.replace(/\r?\n$/, '').split(/\r?\n/).length;
+
+    // (b) Standardized Module Line-Budget Ceiling Gate (enforced only on present modules)
+    if (Object.hasOwn(HOOK_MODULE_LINE_CEILINGS, fileName)) {
+      const ceiling = HOOK_MODULE_LINE_CEILINGS[fileName];
+      if (lineCount > ceiling) {
+        errors.push(
+          `hooks architecture error: hooks/${fileName} exceeds standardized line-budget ceiling (${lineCount} lines > ${ceiling} max). Split domain responsibilities instead of growing a God File.`
+        );
+      }
+    }
+
+    const deps = parseRelativeHookImports(rawText, hooksDir, hooksDir);
+    adj.set(fileName, deps);
+
+    const isLibModule = fileName.startsWith('lib-');
+    const isFoundationModule = FOUNDATION_HOOK_MODULES.has(fileName);
+
+    for (const dep of deps) {
+      // (a.1) No `lib-*.mjs` module may ever import a top-level CLI/hook/server entrypoint
+      if (
+        isLibModule &&
+        (TOP_LEVEL_HOOK_ENTRYPOINTS.has(dep) || dep.endsWith('-cli.mjs') || dep.endsWith('-server.mjs'))
+      ) {
+        errors.push(
+          `hooks architecture error: upward entrypoint import forbidden ("hooks/${fileName}" -> "./${dep}"). Domain lib-*.mjs modules must never import top-level CLI/hook/server entrypoints.`
+        );
+      }
+
+      // (a.2) Layer-0/1 foundation modules must never import higher-layer orchestration/ledger/sandbox modules
+      if (isFoundationModule && HIGHER_LAYER_HOOK_MODULES.has(dep)) {
+        errors.push(
+          `hooks architecture error: Layer-0/1 foundation purity violation ("hooks/${fileName}" -> "./${dep}"). Foundation modules must remain decoupled from higher-layer orchestration/ledger modules.`
+        );
+      }
+    }
+  }
+
+  // (a.3) 3-Color DFS Zero-Cycle Gate (`0` = unvisited, `1` = visiting, `2` = visited)
+  const color = new Map();
+  const stack = [];
+  const cycles = [];
+  const recordedCycleSigs = new Set();
+
+  const dfs = (node) => {
+    color.set(node, 1);
+    stack.push(node);
+    for (const nxt of adj.get(node) || []) {
+      if (!adj.has(nxt)) continue;
+      const st = color.get(nxt) || 0;
+      if (st === 1) {
+        const cycleSlice = [...stack.slice(stack.indexOf(nxt)), nxt];
+        const sig = cycleSlice.join('->');
+        if (!recordedCycleSigs.has(sig)) {
+          recordedCycleSigs.add(sig);
+          cycles.push(cycleSlice);
+          errors.push(`hooks architecture error: circular ESM import cycle detected in hooks/: ${cycleSlice.join(' -> ')}`);
+        }
+      } else if (st === 0) {
+        dfs(nxt);
+      }
+    }
+    stack.pop();
+    color.set(node, 2);
+  };
+
+  for (const fileName of mjsFiles) {
+    if (!color.get(fileName)) {
+      dfs(fileName);
+    }
+  }
+
+  // (c) SSOT 15-Role Registry Parity Gate (when `lib-workspace-policy.mjs` exists in `<pluginDir>/hooks/`)
+  const policyPath = path.join(hooksDir, 'lib-workspace-policy.mjs');
+  if (fs.existsSync(policyPath)) {
+    const expectedRoles = Object.values(ROLE_SUFFIX_META)
+      .map((meta) => meta.rosterName)
+      .sort();
+    const loaded = loadCanonicalRolePartitionKeys(policyPath);
+    if (!loaded.ok) {
+      errors.push(
+        `hooks architecture error: unable to load CANONICAL_ROLE_PARTITIONS from hooks/lib-workspace-policy.mjs (${loaded.error}).`
+      );
+    } else {
+      const actualSet = new Set(loaded.roles);
+      const expectedSet = new Set(expectedRoles);
+      const missingRoles = expectedRoles.filter((r) => !actualSet.has(r));
+      const extraRoles = [...actualSet].filter((r) => !expectedSet.has(r)).sort();
+      if (missingRoles.length > 0 || extraRoles.length > 0 || actualSet.size !== expectedSet.size) {
+        errors.push(
+          `hooks architecture error: SSOT 15-role registry parity mismatch between scripts/host-adapters.mjs ROLE_SUFFIX_META and hooks/lib-workspace-policy.mjs CANONICAL_ROLE_PARTITIONS (missing: [${missingRoles.join(', ')}]; extra: [${extraRoles.join(', ')}]).`
+        );
+      }
+    }
+  }
+
+  return { checkedModules: mjsFiles.length, cycles };
 }
 
 export function validateHostAdaptersContract(pluginDir, errors = [], _warnings = []) {
@@ -427,7 +724,12 @@ export function validatePlugin(pluginDir) {
     }
   }
 
-  // 8. Validate 9-host thin-shell adapter generation contracts on full swarm plugins
+  // 8. Validate hooks architectural contracts (3-color DFS zero-cycle, layering purity, line ceilings, 15-role SSOT)
+  if (fs.existsSync(path.join(root, 'hooks'))) {
+    validateHooksArchitectureContract(root, errors, warnings);
+  }
+
+  // 9. Validate 9-host thin-shell adapter generation contracts on full swarm plugins
   if (errors.length === 0 && pluginName && fs.existsSync(path.join(root, 'hooks')) && skillFolders.length > 1) {
     validateHostAdaptersContract(root, errors, warnings);
   }

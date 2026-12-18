@@ -48,7 +48,6 @@ import {
   verifyAndRollbackPostTurn,
   verifyKernelControlPlanePostTurn,
 } from './lib-worktree-guard.mjs';
-import { evaluateStopContract } from './stop-gate.mjs';
 import {
   recordGateFriction,
   recordSwarmDiagnosticIncident,
@@ -723,6 +722,7 @@ export function enforceSubagentPostTurnGateUnlocked({
   slug,
   priorSubagentTurnId = '',
   frictionModule = 'plugin/hooks/swarm-mcp-server.mjs:handlePostMessage',
+  evaluateStopContractFn = null,
 }) {
   const workerCwd = member.cwd || mainRoot;
   const isSharedMain = sameResolvedDir(workerCwd, mainRoot);
@@ -798,8 +798,8 @@ export function enforceSubagentPostTurnGateUnlocked({
   const isHandoffOrFinalPost =
     postMentions.length > 0 || /\[done\]|(?:_STATUS|VERDICT|EVOLVE_DECISION)\s*:/i.test(msgText);
 
-  if (isHandoffOrFinalPost) {
-    const stopCheck = evaluateStopContract(
+  if (isHandoffOrFinalPost && typeof evaluateStopContractFn === 'function') {
+    const stopCheck = evaluateStopContractFn(
       { cwd: workerCwd },
       {
         explicitRole: sender,
