@@ -91,6 +91,8 @@ export const BANNED_DOC_JARGON_PATTERNS = [
   { label: 'decisionId', re: /\bdecisionId\b/ },
   { label: 'approvedDecisionTokens', re: /\bapprovedDecisionTokens\b/ },
   { label: 'awaitingTurnYield', re: /\bawaitingTurnYield\b/ },
+  { label: 'explorationAdvisor', re: /\bexplorationAdvisor\b/ },
+  { label: 'recommendedAxis', re: /\brecommendedAxis\b/ },
 ];
 
 export const VALID_ROUND_MODES = new Set(['search', 'evidence', 'correction']);
@@ -2033,6 +2035,362 @@ export function evaluateAdaptiveChecklist({
 }
 
 // ============================================================================
+// 5b. Deterministic 0-Token 2D Exploration Balance Advisor (Depth × Breadth)
+// ============================================================================
+
+export function computeExplorationBalanceAdvisor({
+  topicId = 'T1',
+  blackboard = {},
+  rounds = [],
+  candidates = [],
+  portfolio = null,
+} = {}) {
+  const bb = isPlainObject(blackboard) ? blackboard : {};
+  const safeRounds = Array.isArray(rounds) ? rounds.filter(isPlainObject) : [];
+  const safeCandidates = Array.isArray(candidates) ? candidates.filter(isPlainObject) : [];
+  const safePortfolio = isPlainObject(portfolio) ? portfolio : null;
+  const safeTopicId = String(topicId || bb.topicId || 'T1').trim() || 'T1';
+
+  const rawCompleted = Number(bb.completedRounds ?? safeRounds.length ?? 0);
+  const completedRounds = Math.max(
+    Number.isFinite(rawCompleted) && rawCompleted >= 0 ? Math.floor(rawCompleted) : 0,
+    safeRounds.length
+  );
+  const rawMaxRounds = Number(bb.roundsPerTopic || safePortfolio?.roundsPerTopic || 10);
+  const roundsPerTopic = Number.isFinite(rawMaxRounds) && rawMaxRounds >= 1 ? Math.floor(rawMaxRounds) : 10;
+  const rawStagnation = Number(bb.stagnationCounter || 0);
+  const stagnationCounter = Number.isFinite(rawStagnation) && rawStagnation >= 0 ? Math.floor(rawStagnation) : 0;
+  const status = String(bb.verdict || bb.status || 'ACTIVE').trim().toUpperCase() || 'ACTIVE';
+
+  const checklist = isPlainObject(bb.evidenceChecklist) ? bb.evidenceChecklist : {};
+  const beatSota = Boolean(checklist.beatSota || bb.champion?.beatSota);
+
+  const layerSet = new Set();
+  const opSet = new Set();
+  const modSet = new Set();
+  for (const item of [...safeRounds, ...safeCandidates]) {
+    const l = String(item.layer || '').trim().toUpperCase();
+    if (VALID_INNOVATION_LAYERS.has(l)) layerSet.add(l);
+    const op = String(item.operator || '').trim().toLowerCase();
+    if (op && !FORBIDDEN_OBJECT_KEYS.has(op)) opSet.add(op);
+    const mod = String(item.modality || '').trim().toLowerCase();
+    if (mod && !FORBIDDEN_OBJECT_KEYS.has(mod)) modSet.add(mod);
+  }
+  if (isPlainObject(bb.champion)) {
+    const champOp = String(bb.champion.operator || '').trim().toLowerCase();
+    if (champOp && !FORBIDDEN_OBJECT_KEYS.has(champOp)) opSet.add(champOp);
+    const champMod = String(bb.champion.modality || '').trim().toLowerCase();
+    if (champMod && !FORBIDDEN_OBJECT_KEYS.has(champMod)) modSet.add(champMod);
+  }
+
+  const triedLayers = ['L1', 'L2', 'L3', 'L4'].filter((l) => layerSet.has(l));
+  const untriedLayers = ['L1', 'L2', 'L3', 'L4'].filter((l) => !layerSet.has(l));
+  const triedOperators = [...opSet].sort();
+  const untriedDataAxis = !modSet.has('data-pipeline');
+
+  const compArchive = Array.isArray(bb.complementaryArchive) ? bb.complementaryArchive.filter(isPlainObject) : [];
+  const complementaryDonorCount = compArchive.length;
+  const hasUnusedCrossoverOpportunity =
+    complementaryDonorCount > 0 && !triedOperators.includes('compatible_crossover');
+
+  const exhaustedSites = isPlainObject(bb.siteTracker)
+    ? Object.entries(bb.siteTracker)
+        .filter(
+          ([siteName, s]) =>
+            !FORBIDDEN_OBJECT_KEYS.has(siteName) &&
+            isPlainObject(s) &&
+            String(s.status || '').toUpperCase() === 'EXHAUSTED'
+        )
+        .map(([siteName]) => siteName)
+    : [];
+
+  const hasVerifiedCeilingOrNoHeadroom =
+    (typeof bb.oracleHeadroom === 'number' && Number.isFinite(bb.oracleHeadroom) && bb.oracleHeadroom <= 0) ||
+    bb.earlyStopAuthorized === true ||
+    (Array.isArray(bb.openChallenges) &&
+      bb.openChallenges.some((c) => isPlainObject(c) && String(c.kind || '').toUpperCase() === 'CEILING_LOCKED'));
+
+  const queuedCandidateTopics = Array.isArray(safePortfolio?.topics)
+    ? safePortfolio.topics
+        .filter(
+          (t) =>
+            isPlainObject(t) &&
+            typeof t.topicId === 'string' &&
+            t.topicId.trim() &&
+            t.topicId.trim() !== safeTopicId &&
+            ['QUEUED', 'CANDIDATE', 'PENDING'].includes(String(t.status || '').trim().toUpperCase())
+        )
+        .map((t) => t.topicId.trim())
+    : [];
+
+  const rawContrib = typeof bb.contributionType === 'string' ? bb.contributionType.trim().toLowerCase() : '';
+  const validContrib = VALID_CONTRIBUTION_TYPES.has(rawContrib) ? rawContrib : null;
+  const adaptiveCheck = validContrib
+    ? evaluateAdaptiveChecklist({
+        contributionType: validContrib,
+        checklist: { ...checklist, beatSota },
+        noveltyStatus: { latest: 'CLEAR' },
+        reproPassed: true,
+        champion: isPlainObject(bb.champion) ? bb.champion : null,
+      })
+    : null;
+  const coreEvidenceReady =
+    (Boolean(checklist.ablation) && Boolean(checklist.multiseed)) ||
+    Boolean(adaptiveCheck && adaptiveCheck.readyForSucceeded);
+
+  const missingEvidenceItems = [];
+  if (beatSota && !coreEvidenceReady) {
+    if (adaptiveCheck && Array.isArray(adaptiveCheck.missingItems) && adaptiveCheck.missingItems.length > 0) {
+      for (const m of adaptiveCheck.missingItems) {
+        if (m !== 'reproPassed' && m !== 'noveltyClear') missingEvidenceItems.push(m);
+      }
+    } else {
+      if (!checklist.leanDown) missingEvidenceItems.push('leanDown');
+      if (!checklist.ablation) missingEvidenceItems.push('ablation');
+      if (!checklist.multiseed) missingEvidenceItems.push('multiseed');
+    }
+  }
+
+  let recommendedAxis = 'VERTICAL_METHOD_ITERATION';
+  if (status === 'SUCCEEDED' || (!CONCLUDED_TOPIC_STATUSES.has(status) && beatSota && coreEvidenceReady)) {
+    recommendedAxis = 'CONVERGED_READY_TO_FINALIZE';
+  } else if (
+    CONCLUDED_TOPIC_STATUSES.has(status) ||
+    hasVerifiedCeilingOrNoHeadroom ||
+    (completedRounds >= roundsPerTopic && !beatSota) ||
+    (!beatSota &&
+      completedRounds >= 3 &&
+      stagnationCounter >= 3 &&
+      (triedLayers.length >= 2 || exhaustedSites.length >= 1) &&
+      !hasUnusedCrossoverOpportunity)
+  ) {
+    recommendedAxis = 'HORIZONTAL_TOPIC_PIVOT';
+  } else if (
+    !beatSota &&
+    completedRounds >= 3 &&
+    (stagnationCounter === 2 ||
+      (stagnationCounter >= 3 && (untriedLayers.length >= 2 || hasUnusedCrossoverOpportunity)))
+  ) {
+    recommendedAxis = 'BALANCED_DUAL_TRACK';
+  } else {
+    recommendedAxis = 'VERTICAL_METHOD_ITERATION';
+  }
+
+  const nextRoundId = `r${String(completedRounds + 1).padStart(2, '0')}`;
+  const championRoundId =
+    isPlainObject(bb.champion) && typeof bb.champion.roundId === 'string' && bb.champion.roundId.trim()
+      ? bb.champion.roundId.trim()
+      : 'R0';
+  const nextCandidateTopic = queuedCandidateTopics[0] || '';
+  const firstDonorId =
+    typeof compArchive[0]?.donorId === 'string' && compArchive[0].donorId.trim()
+      ? compArchive[0].donorId.trim()
+      : '';
+
+  let recommendedOperator = 'local_mutation';
+  let verticalPlanZh = '';
+  let verticalPlanEn = '';
+
+  if (recommendedAxis === 'CONVERGED_READY_TO_FINALIZE') {
+    recommendedOperator = 'simplify_replace';
+    verticalPlanZh = `当前最优轮次 ${championRoundId} 已超越开源基线且核心消融与多随机种子实证齐备；若需进一步精简开销，可在 ${nextRoundId} 执行奥卡姆剃刀精简（simplify_replace）或极限分布边界复核。`;
+    verticalPlanEn = `Champion ${championRoundId} has beaten open-source SOTA with core ablation and multi-seed evidence complete; run optional ${nextRoundId} Occam simplification (simplify_replace) or boundary checks only if further compression is needed.`;
+  } else if (CONCLUDED_TOPIC_STATUSES.has(status)) {
+    recommendedOperator = 'novel_exploration';
+    verticalPlanZh = `课题 ${safeTopicId} 已封存（${status}），不再追加同课题纵向轮次；现有受控对比数据直接作为负结果与失效边界证据保留。`;
+    verticalPlanEn = `Topic ${safeTopicId} is sealed (${status}); no further in-topic vertical rounds are scheduled, and existing controlled records serve as boundary evidence.`;
+  } else if (beatSota && !coreEvidenceReady) {
+    if (!checklist.leanDown) {
+      recommendedOperator = 'simplify_replace';
+      verticalPlanZh = `下一轮 ${nextRoundId} 建议基于当前最优轮次 ${championRoundId} 执行奥卡姆瘦身（simplify_replace），剥离冗余模块并依次补齐单变量消融与多随机种子统计核验。`;
+      verticalPlanEn = `In next round ${nextRoundId}, run Occam simplification (simplify_replace) on champion ${championRoundId} to strip redundant modules, then complete controlled ablation and multi-seed verification.`;
+    } else {
+      recommendedOperator = 'local_mutation';
+      verticalPlanZh = `下一轮 ${nextRoundId} 建议锁定当前最优轮次 ${championRoundId} 补齐单变量剥离消融、极端边界压测与多随机种子统计核验，闭合突破开源基线的完整证据链。`;
+      verticalPlanEn = `In next round ${nextRoundId}, run controlled ablation, stress-boundary evaluation, and multi-seed verification on champion ${championRoundId} to complete the SOTA evidence chain.`;
+    }
+  } else if (hasUnusedCrossoverOpportunity) {
+    recommendedOperator = 'compatible_crossover';
+    const donorDescZh = firstDonorId ? `供体池互补分支 ${firstDonorId}` : '供体池中的互补保留分支';
+    const donorDescEn = firstDonorId ? `complementary donor ${firstDonorId}` : 'retained complementary donor branches';
+    verticalPlanZh = `下一轮 ${nextRoundId} 建议以当前最优轮次 ${championRoundId} 为主干，联合${donorDescZh}执行互补分支融合（compatible_crossover），兼取全局主指标与弱切片局部优势。`;
+    verticalPlanEn = `In next round ${nextRoundId}, run complementary fusion (compatible_crossover) combining champion ${championRoundId} with ${donorDescEn} to merge global and weakest-slice gains.`;
+  } else if (stagnationCounter >= 2 || exhaustedSites.length > 0) {
+    recommendedOperator = 'novel_exploration';
+    const layerTargetZh = untriedLayers[0] ? `未尝试的正交机制层 ${untriedLayers[0]}` : '全新正交作用位点';
+    const dataTargetZh = untriedDataAxis ? '或训练集数据管线（data-pipeline）' : '';
+    const layerTargetEn = untriedLayers[0] ? `untried layer ${untriedLayers[0]}` : 'an orthogonal intervention site';
+    const dataTargetEn = untriedDataAxis ? ' or train-split data-pipeline' : '';
+    verticalPlanZh = `下一轮 ${nextRoundId} 建议跳出已趋缓位点，从 ${championRoundId} 出发执行换层正交探索（novel_exploration），切入${layerTargetZh}${dataTargetZh}做破局验证。`;
+    verticalPlanEn = `In next round ${nextRoundId}, pivot out of saturated sites and run orthogonal exploration (novel_exploration) from ${championRoundId} targeting ${layerTargetEn}${dataTargetEn}.`;
+  } else if (completedRounds === 0) {
+    recommendedOperator = 'local_mutation';
+    verticalPlanZh = `下一轮 ${nextRoundId} 建议从地基锚点 ${championRoundId} 出发，对准开发集首要瓶颈位点执行最小核心机制试探（local_mutation），建立同课题首轮受控演化锚点。`;
+    verticalPlanEn = `In next round ${nextRoundId}, launch from baseline anchor ${championRoundId} with a minimal targeted mechanism (local_mutation) on the primary dev-split bottleneck.`;
+  } else {
+    recommendedOperator = 'local_mutation';
+    const nextLayerHintZh = untriedLayers[0]
+      ? `（亦可并行探索未试的 ${untriedLayers[0]} 层${untriedDataAxis ? '或 data-pipeline 数据管线' : ''}）`
+      : untriedDataAxis
+        ? '（亦可并行探索 data-pipeline 训练集数据管线）'
+        : '';
+    const nextLayerHintEn = untriedLayers[0]
+      ? ` (or probe untried layer ${untriedLayers[0]}${untriedDataAxis ? ' / data-pipeline' : ''})`
+      : untriedDataAxis
+        ? ' (or probe the train-split data-pipeline axis)'
+        : '';
+    verticalPlanZh = `下一轮 ${nextRoundId} 建议沿当前最优轮次 ${championRoundId} 继续在同课题内做定向改进（local_mutation），聚焦最弱短板子群切片深挖净增益${nextLayerHintZh}。`;
+    verticalPlanEn = `In next round ${nextRoundId}, continue in-topic targeted refinement (local_mutation) from champion ${championRoundId} on the weakest subgroup slice${nextLayerHintEn}.`;
+  }
+
+  let axisLabelZh = '';
+  let axisLabelEn = '';
+  let rationaleZh = '';
+  let rationaleEn = '';
+  let horizontalPlanZh = '';
+  let horizontalPlanEn = '';
+
+  if (recommendedAxis === 'CONVERGED_READY_TO_FINALIZE') {
+    axisLabelZh = '核心实证已达标（可正式结题或横向扩展）';
+    axisLabelEn = 'Converged · Ready to Finalize or Expand';
+    rationaleZh = `课题 ${safeTopicId} 最优轮次 ${championRoundId} 已公平超越开源基线且核心消融与多随机种子验证齐备，满足正式结题标准。`;
+    rationaleEn = `Topic ${safeTopicId} champion ${championRoundId} has beaten open-source SOTA with core ablation and multi-seed evidence verified, ready for finalization.`;
+    horizontalPlanZh = nextCandidateTopic
+      ? `可正式结题导出精简论文素材包（paper-kit/），或按需横向启动备选课题 ${nextCandidateTopic} 进一步拓宽跨假说对比覆盖面。`
+      : `建议锁定 ${safeTopicId} 胜出方案执行洁净室复现并导出精简论文素材包（paper-kit/），或按需横向拓展正交对比场景。`;
+    horizontalPlanEn = nextCandidateTopic
+      ? `Finalize ${safeTopicId} and export the lean paper-kit/, or optionally activate queued candidate topic ${nextCandidateTopic} to broaden cross-hypothesis coverage.`
+      : `Finalize ${safeTopicId} with clean-room reproduction and export the lean paper-kit/, or optionally expand horizontally into an orthogonal scenario.`;
+  } else if (recommendedAxis === 'HORIZONTAL_TOPIC_PIVOT') {
+    axisLabelZh = '优先横向止损切题（切换正交科学假说）';
+    axisLabelEn = 'Horizontal Topic Pivot';
+    if (hasVerifiedCeilingOrNoHeadroom) {
+      rationaleZh = `课题 ${safeTopicId} 已检出理论/数据上限锁死或无净提升空间信号，继续同题堆叠轮次属于沉没成本空转，应果断横向切换科学假说。`;
+      rationaleEn = `Topic ${safeTopicId} hit a verified theoretical/oracle ceiling with no remaining headroom; cutting losses via a horizontal topic pivot avoids sunk-cost waste.`;
+    } else if (completedRounds >= roundsPerTopic && !beatSota) {
+      rationaleZh = `课题 ${safeTopicId} 已跑满 ${completedRounds}/${roundsPerTopic} 轮仍未超越开源基线，应封存诚实负结果并横向切换至正交课题视角。`;
+      rationaleEn = `Topic ${safeTopicId} completed ${completedRounds}/${roundsPerTopic} rounds without beating open-source SOTA; seal honest negative findings and pivot horizontally.`;
+    } else if (CONCLUDED_TOPIC_STATUSES.has(status)) {
+      rationaleZh = `课题 ${safeTopicId} 已处于封存状态（${status}），宜直接横向推进正交备选课题或完成结题归档。`;
+      rationaleEn = `Topic ${safeTopicId} is already concluded (${status}); proceed horizontally with the next candidate topic or archive deliverables.`;
+    } else {
+      rationaleZh = `课题 ${safeTopicId} 已完成 ${completedRounds} 轮、跨 ${triedLayers.length} 个机制层探索且连续 ${stagnationCounter} 轮停滞（耗尽位点 ${exhaustedSites.length} 处），纵向边际收益已见底。`;
+      rationaleEn = `Topic ${safeTopicId} completed ${completedRounds} rounds across ${triedLayers.length} layers with ${stagnationCounter} consecutive stagnant rounds (${exhaustedSites.length} exhausted site(s)); vertical returns are saturated.`;
+    }
+    horizontalPlanZh = nextCandidateTopic
+      ? `当前主推横向切题：带着 ${safeTopicId} 的失效边界与避坑清单止损封存，立即横向激活备选课题 ${nextCandidateTopic}（零成本复用已锁定的公平评测底座与开源基线）。`
+      : `当前主推横向拓展：及时封存 ${safeTopicId} 阶段性负结果，基于实测暴露的深层瓶颈横向凝练全新正交科学假说立项新课题（或以严谨负结果收官）。`;
+    horizontalPlanEn = nextCandidateTopic
+      ? `Primary recommendation: seal ${safeTopicId} with its verified dead-end lessons and switch horizontally to queued candidate topic ${nextCandidateTopic}, reusing the locked evaluation harness.`
+      : `Primary recommendation: seal ${safeTopicId} to avoid sunk-cost stagnation, and frame an orthogonal candidate topic hypothesis from the exposed bottleneck (or conclude with rigorous negative findings).`;
+  } else if (recommendedAxis === 'BALANCED_DUAL_TRACK') {
+    axisLabelZh = '纵横双轨对等评估（纵向换层一搏 vs 横向切题）';
+    axisLabelEn = 'Balanced Dual-Track (Vertical Breakout vs. Horizontal Pivot)';
+    rationaleZh = `课题 ${safeTopicId} 已演化 ${completedRounds}/${roundsPerTopic} 轮且连续 ${stagnationCounter} 轮增益趋缓，但仍保留未尝试的正交机制空间（未试层级：${untriedLayers.join('/') || '数据管线'}${hasUnusedCrossoverOpportunity ? '，含未融合互补分支' : ''}）${nextCandidateTopic ? `，同时备有正交课题 ${nextCandidateTopic}` : ''}；纵横两轴具对等探索价值。`;
+    rationaleEn = `Topic ${safeTopicId} ran ${completedRounds}/${roundsPerTopic} rounds with ${stagnationCounter} stagnant rounds, yet retains untried orthogonal leverage (${untriedLayers.join('/') || 'data-pipeline'}${hasUnusedCrossoverOpportunity ? ', plus unused donor fusion' : ''})${nextCandidateTopic ? ` alongside queued topic ${nextCandidateTopic}` : ''}; vertical breakout and horizontal pivot carry equal weight.`;
+    horizontalPlanZh = nextCandidateTopic
+      ? `对等横向方案：封存 ${safeTopicId} 当前阶段性成果与避坑记录，零重复基线成本横向切入正交备选课题 ${nextCandidateTopic} 验证新科学假说。`
+      : `对等横向方案：若评估当前假说框架天花板受限，可封存 ${safeTopicId} 阶段性结论并围绕实测暴露病根横向立项正交新课题。`;
+    horizontalPlanEn = nextCandidateTopic
+      ? `Equal-weight horizontal option: archive ${safeTopicId}'s interim findings and switch to orthogonal candidate topic ${nextCandidateTopic} reusing the locked baseline harness.`
+      : `Equal-weight horizontal option: archive ${safeTopicId}'s interim findings and frame an orthogonal candidate topic targeting the empirically exposed bottleneck.`;
+  } else {
+    axisLabelZh = '优先纵向深挖方法（同课题自迭代）';
+    axisLabelEn = 'Vertical Method Self-Iteration';
+    rationaleZh = beatSota
+      ? `课题 ${safeTopicId} 最优轮次 ${championRoundId} 已突破开源基线，当前最高价值动作是在同课题内纵向完成瘦身、消融与多随机种子稳健性闭环。`
+      : `课题 ${safeTopicId} 当前仅演化 ${completedRounds}/${roundsPerTopic} 轮（连续停滞 ${stagnationCounter} 轮），${
+          hasUnusedCrossoverOpportunity
+            ? `尚有 ${complementaryDonorCount} 个互补保留分支未做交叉融合`
+            : `仍有 ${untriedLayers.length} 个正交机制层${untriedDataAxis ? '与数据管线轴' : ''}尚未探索`
+        }，纵向方法潜力远未挖透。`;
+    rationaleEn = beatSota
+      ? `Topic ${safeTopicId} champion ${championRoundId} already beats open-source SOTA; completing in-topic simplification, ablation, and multi-seed verification carries highest priority.`
+      : `Topic ${safeTopicId} is at ${completedRounds}/${roundsPerTopic} rounds (stagnation=${stagnationCounter}) with ${
+          hasUnusedCrossoverOpportunity
+            ? `${complementaryDonorCount} complementary donor branch(es) ready for crossover fusion`
+            : `${untriedLayers.length} untried innovation layer(s)${untriedDataAxis ? ' and the data-pipeline axis' : ''} open`
+        }; vertical method space has strong remaining leverage.`;
+    horizontalPlanZh = nextCandidateTopic
+      ? `暂不建议过早横向切往备选课题 ${nextCandidateTopic}：课题 ${safeTopicId} 处于有效推进或起步窗口（${completedRounds}/${roundsPerTopic} 轮）且无上限锁死，留在 ${safeTopicId} 做纵向方法自迭代的预期收益高于频繁换题。`
+      : `暂不建议过早拆分或切换新课题：课题 ${safeTopicId} 处于有效推进或起步窗口（${completedRounds}/${roundsPerTopic} 轮）且无上限锁死，把同一假说下的方法改进留在当前课题纵向打磨更具科研深度。`;
+    horizontalPlanEn = nextCandidateTopic
+      ? `Hold off switching to queued topic ${nextCandidateTopic}: ${safeTopicId} is at ${completedRounds}/${roundsPerTopic} rounds without a ceiling lock, so in-topic vertical method iteration offers higher expected return than premature topic switching.`
+      : `Hold off splitting into a new topic: ${safeTopicId} is at ${completedRounds}/${roundsPerTopic} rounds without a ceiling lock, making in-topic vertical method refinement higher-value than premature topic switching.`;
+  }
+
+  return {
+    topicId: safeTopicId,
+    recommendedAxis,
+    axisLabelZh,
+    axisLabelEn,
+    rationaleZh,
+    rationaleEn,
+    verticalPlanZh,
+    verticalPlanEn,
+    horizontalPlanZh,
+    horizontalPlanEn,
+    signals: {
+      completedRounds,
+      roundsPerTopic,
+      nextRoundId,
+      championRoundId,
+      stagnationCounter,
+      status,
+      beatSota,
+      coreEvidenceReady,
+      missingEvidenceItems,
+      triedLayers,
+      untriedLayers,
+      triedOperators,
+      untriedDataAxis,
+      complementaryDonorCount,
+      hasUnusedCrossoverOpportunity,
+      exhaustedSites,
+      hasVerifiedCeilingOrNoHeadroom,
+      queuedCandidateTopics,
+      recommendedOperator,
+    },
+  };
+}
+
+function refreshBlackboardExplorationAdvisor(resolvedCwd, slug, topicId, bb) {
+  const topicMemDir = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId);
+  const portPath = path.join(resolvedCwd, `.${slug}`, 'memory', 'portfolio.json');
+  let rounds = [];
+  let candidates = [];
+  let portfolio = null;
+  try {
+    rounds = readJsonLinesSafe(path.join(topicMemDir, 'rounds.jsonl'), 'CORRUPT_ROUNDS_JSONL');
+  } catch {
+    rounds = [];
+  }
+  try {
+    candidates = readJsonLinesSafe(candidatesFilePath(resolvedCwd, topicId), 'CORRUPT_CANDIDATES_JSONL');
+  } catch {
+    candidates = [];
+  }
+  try {
+    const pSt = safeLstat(portPath);
+    if (pSt && !pSt.isSymbolicLink() && pSt.isFile()) {
+      const parsed = JSON.parse(fs.readFileSync(portPath, 'utf8'));
+      if (isPlainObject(parsed)) portfolio = sanitizeObj(parsed);
+    }
+  } catch {
+    portfolio = null;
+  }
+  const advisor = computeExplorationBalanceAdvisor({
+    topicId,
+    blackboard: bb,
+    rounds,
+    candidates,
+    portfolio,
+  });
+  bb.explorationAdvisor = advisor;
+  return advisor;
+}
+
+// ============================================================================
 // 6. Dream-RSI Historical Replay (`memoryReplay`) & Lineage Export (DP-4)
 // ============================================================================
 
@@ -3484,6 +3842,7 @@ export function evolutionChallenge({
 
   const openChallenges = [...existing.filter((c) => c.status === 'OPEN'), challengeRecord];
   bb.openChallenges = openChallenges;
+  refreshBlackboardExplorationAdvisor(resolvedCwd, slug, topicId, bb);
   bb.updatedAt = now;
   atomicWriteJson(bbPath, bb);
 
@@ -3566,6 +3925,14 @@ export function evolutionAuditChallenge({
   const boolQ3 = parseStrictBoolFlag(q3SunkCostChecked, 'q3-sunk-cost-checked', false);
   const boolReopenKickoff = parseStrictBoolFlag(reopenKickoff, 'reopen-kickoff', false);
 
+  const bbPath = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId, 'blackboard.json');
+  const bbStat = safeLstat(bbPath);
+  if (!bbStat || bbStat.isSymbolicLink() || !bbStat.isFile()) {
+    throw makeError('UNKNOWN_TOPIC', `Topic "${topicId}" blackboard.json is missing or invalid.`);
+  }
+  const bb = sanitizeObj(JSON.parse(fs.readFileSync(bbPath, 'utf8')));
+  const target = challenges[idx];
+
   let verifiedReviewerRel = null;
   let nextChallengeStatus = 'CLOSED';
 
@@ -3580,6 +3947,16 @@ export function evolutionAuditChallenge({
     }
     nextChallengeStatus = 'APPROVED_TACTICAL_PIVOT';
   } else if (normVerdict === 'EARLY_STOP_SWITCH_TOPIC') {
+    const completedRounds = Number(bb.completedRounds || 0);
+    if (
+      (target.kind === 'BOTTLENECK_MISMATCH' || target.kind === 'SERENDIPITY' || target.kind === 'EVAL_FLAW') &&
+      completedRounds < 2
+    ) {
+      throw makeError(
+        'PREMATURE_TOPIC_SWITCH_NEEDS_METHOD_ITERATION',
+        `Topic "${topicId}" has completed only ${completedRounds} round(s) and challenge "${target.challengeId}" is "${target.kind}" (an in-topic method/evaluation signal, not a proven ceiling). Run in-topic vertical method iteration via "--verdict APPROVE_TACTICAL_PIVOT" before switching topics.`
+      );
+    }
     if (!boolQ1 || !boolQ2 || !boolQ3) {
       throw makeError(
         'UNVERIFIED_CHALLENGE_ACCEPTANCE',
@@ -3604,14 +3981,7 @@ export function evolutionAuditChallenge({
     nextChallengeStatus = 'ESCALATED_STRATEGIC_REFRAME';
   }
 
-  const bbPath = path.join(resolvedCwd, `.${slug}`, 'memory', 'topics', topicId, 'blackboard.json');
-  const bbStat = safeLstat(bbPath);
-  if (!bbStat || bbStat.isSymbolicLink() || !bbStat.isFile()) {
-    throw makeError('UNKNOWN_TOPIC', `Topic "${topicId}" blackboard.json is missing or invalid.`);
-  }
-  const bb = sanitizeObj(JSON.parse(fs.readFileSync(bbPath, 'utf8')));
   const now = new Date().toISOString();
-  const target = challenges[idx];
 
   const auditObj = {
     verdict: normVerdict,
@@ -3698,6 +4068,7 @@ export function evolutionAuditChallenge({
   }
 
   bb.openChallenges = challenges.filter((c) => c.status === 'OPEN');
+  const explorationAdvisor = refreshBlackboardExplorationAdvisor(resolvedCwd, slug, topicId, bb);
   bb.updatedAt = now;
   atomicWriteJson(bbPath, bb);
 
@@ -3768,6 +4139,7 @@ export function evolutionAuditChallenge({
     earlyStopAuthorized: Boolean(bb.earlyStopAuthorized === true),
     strategicReframePending: Boolean(bb.strategicReframePending === true),
     reopenKickoff: normVerdict === 'ESCALATE_STRATEGIC_REFRAME' ? boolReopenKickoff : false,
+    explorationAdvisor,
     ...(decRes
       ? {
           decisionId: decRes.decisionId,

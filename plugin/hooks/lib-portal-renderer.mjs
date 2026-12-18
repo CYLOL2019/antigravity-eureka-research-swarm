@@ -786,6 +786,15 @@ function buildInlinePortalStyles() {
     '.pillar-col { background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 5px; padding: 11px 13px; }',
     '.pillar-title { font-size: 12px; font-weight: 600; color: var(--ink-secondary); margin-bottom: 4px; }',
     '.pillar-body { font-size: 13px; color: var(--ink); margin: 0; line-height: 1.55; }',
+    '.advisor-nav-box { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 14px 18px; margin-top: 12px; }',
+    '.advisor-nav-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }',
+    '.advisor-nav-title { font-size: 13.5px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 8px; }',
+    '.advisor-rationale { font-size: 13px; color: var(--ink-secondary); margin: 0 0 10px; line-height: 1.55; }',
+    '.advisor-axes-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }',
+    '.advisor-axis-card { background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 5px; padding: 11px 13px; }',
+    '.advisor-axis-card.axis-primary { background: var(--accent-soft); border-color: var(--accent-border); }',
+    '.advisor-axis-head { font-size: 12.5px; font-weight: 600; color: var(--ink); margin-bottom: 4px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }',
+    '.advisor-axis-body { font-size: 12.5px; color: var(--ink); margin: 0; line-height: 1.55; }',
     '.chart-wrap { position: relative; overflow-x: auto; padding-bottom: 4px; }',
     '.chart-svg { width: 100%; min-width: 620px; height: auto; display: block; user-select: none; }',
     '.chart-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--ink-muted); margin-bottom: 8px; align-items: center; }',
@@ -830,7 +839,7 @@ function buildInlinePortalStyles() {
     '.toast { position: fixed; bottom: 20px; right: 20px; z-index: 90; background: var(--ink); color: var(--surface); padding: 8px 14px; border-radius: 5px; font-size: 12.5px; font-weight: 500; display: none; }',
     '@media (max-width: 960px) {',
     '  .scorecard-grid, .seals-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }',
-    '  .pillars-grid { grid-template-columns: 1fr; }',
+    '  .pillars-grid, .advisor-axes-grid { grid-template-columns: 1fr; }',
     '}',
     '@media (max-width: 560px) {',
     '  .shell { padding: 0 12px 48px; }',
@@ -1479,6 +1488,45 @@ function buildInlinePortalClientScript() {
     '      ])',
     '    ]);',
     '',
+    '    var advisorNavBox = null;',
+    '    if (topic.explorationAdvisor && topic.explorationAdvisor.recommendedAxis) {',
+    '      var adv = topic.explorationAdvisor;',
+    '      var ax = String(adv.recommendedAxis || "VERTICAL_METHOD_ITERATION").toUpperCase();',
+    '      var axBadgeCls = ax === "CONVERGED_READY_TO_FINALIZE" ? "badge badge-emerald" : (ax === "HORIZONTAL_TOPIC_PIVOT" ? "badge badge-coral" : (ax === "BALANCED_DUAL_TRACK" ? "badge badge-amber" : "badge badge-accent"));',
+    '      var vPrimary = ax === "VERTICAL_METHOD_ITERATION" || ax === "BALANCED_DUAL_TRACK";',
+    '      var hPrimary = ax === "HORIZONTAL_TOPIC_PIVOT" || ax === "BALANCED_DUAL_TRACK" || ax === "CONVERGED_READY_TO_FINALIZE";',
+    '      var vRoleText = ax === "VERTICAL_METHOD_ITERATION" ? tr("当前主推", "Primary") : (ax === "BALANCED_DUAL_TRACK" ? tr("对等双选", "Equal Option") : tr("备选参考", "Alternative"));',
+    '      var hRoleText = ax === "HORIZONTAL_TOPIC_PIVOT" ? tr("当前主推", "Primary") : (ax === "BALANCED_DUAL_TRACK" ? tr("对等双选", "Equal Option") : (ax === "CONVERGED_READY_TO_FINALIZE" ? tr("结题 / 扩展", "Finalize / Expand") : tr("备选参考", "Alternative")));',
+    '      advisorNavBox = el("div", { className: "advisor-nav-box", id: "topic-exploration-advisor" }, [',
+    '        el("div", { className: "advisor-nav-head" }, [',
+    '          el("div", { className: "advisor-nav-title" }, [',
+    '            el("span", { text: tr("纵横探索导航 / Depth \\u00d7 Breadth Advisor", "Depth \\u00d7 Breadth Advisor / 纵横探索导航") })',
+    '          ]),',
+    '          el("div", { style: "display:flex;flex-wrap:wrap;align-items:center;gap:6px;" }, [',
+    '            el("span", { className: axBadgeCls, text: tr(adv.axisLabelZh || ax, adv.axisLabelEn || ax) }),',
+    '            el("span", { className: "badge num", text: ax })',
+    '          ])',
+    '        ]),',
+    '        el("p", { className: "advisor-rationale", text: tr(adv.rationaleZh || "", adv.rationaleEn || adv.rationaleZh || "") }),',
+    '        el("div", { className: "advisor-axes-grid" }, [',
+    '          el("div", { className: "advisor-axis-card" + (vPrimary ? " axis-primary" : "") }, [',
+    '            el("div", { className: "advisor-axis-head" }, [',
+    '              el("span", { text: tr("\\ud83d\\udd2c 纵向方法自迭代", "\\ud83d\\udd2c Vertical Method Self-Iteration") }),',
+    '              el("span", { className: vPrimary ? "badge badge-accent" : "badge", text: vRoleText })',
+    '            ]),',
+    '            el("p", { className: "advisor-axis-body", text: tr(adv.verticalPlanZh || "", adv.verticalPlanEn || adv.verticalPlanZh || "") })',
+    '          ]),',
+    '          el("div", { className: "advisor-axis-card" + (hPrimary ? " axis-primary" : "") }, [',
+    '            el("div", { className: "advisor-axis-head" }, [',
+    '              el("span", { text: tr("\\ud83e\\udded 横向课题拓展", "\\ud83e\\udded Horizontal Topic Breadth") }),',
+    '              el("span", { className: hPrimary ? "badge badge-accent" : "badge", text: hRoleText })',
+    '            ]),',
+    '            el("p", { className: "advisor-axis-body", text: tr(adv.horizontalPlanZh || "", adv.horizontalPlanEn || adv.horizontalPlanZh || "") })',
+    '          ])',
+    '        ])',
+    '      ]);',
+    '    }',
+    '',
     '    shell.appendChild(el("section", { className: "layer-section", id: "layer-1-advisor" }, [',
     '      el("div", { className: "layer-header" }, [',
     '        el("div", {}, [',
@@ -1492,7 +1540,8 @@ function buildInlinePortalClientScript() {
     '      ]),',
     '      el("div", { className: "scorecard-grid" }, cards),',
     '      el("div", { className: "seals-grid" }, sealNodes),',
-    '      findingBox',
+    '      findingBox,',
+    '      advisorNavBox',
     '    ]));',
     '  }',
     '',
@@ -2280,9 +2329,35 @@ export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '', wo
       ? `${safeDataset.topics[0].topicId} · ${safeDataset.topics[0].title} — Eureka Experiment Explorer`
       : `${safeDataset.project?.title || 'Eureka Research Project'} — Experiment Portal`;
 
-  const safeTitle = escapeHtmlText(scrubPortalText(rawTitle, 180));
+  const esc = escapeHtmlText;
+  const safeTitle = esc(scrubPortalText(rawTitle, 180));
   const cleanWsId = /^[a-f0-9]{16}$/i.test(String(workspaceId || '')) ? String(workspaceId).toLowerCase() : '';
   const serializedJson = safeSerializeJsonForHtmlScript(safeDataset);
+
+  const primaryTopic =
+    Array.isArray(safeDataset.topics) && safeDataset.topics.length > 0
+      ? safeDataset.topics.find((t) => t.topicId === safeDataset.defaultTopicId) || safeDataset.topics[0]
+      : null;
+  const noscriptAdvisor =
+    primaryTopic && isPlainObject(primaryTopic.explorationAdvisor) ? primaryTopic.explorationAdvisor : null;
+  const noscriptBlock = noscriptAdvisor
+    ? [
+        '<noscript><section class="shell"><div class="advisor-nav-box">',
+        '<div class="advisor-nav-head">',
+        '<span class="advisor-nav-title">纵横探索导航 / Depth &times; Breadth Advisor</span>',
+        `<span class="badge num">${esc(scrubPortalText(noscriptAdvisor.recommendedAxis || '', 64))}</span>`,
+        '</div>',
+        `<p class="advisor-rationale">${esc(scrubPortalText(noscriptAdvisor.rationaleZh || noscriptAdvisor.rationaleEn || '', 600))}</p>`,
+        '<div class="advisor-axes-grid">',
+        `<div class="advisor-axis-card"><div class="advisor-axis-head"><span>🔬 纵向方法自迭代</span></div><p class="advisor-axis-body">${esc(
+          scrubPortalText(noscriptAdvisor.verticalPlanZh || noscriptAdvisor.verticalPlanEn || '', 600)
+        )}</p></div>`,
+        `<div class="advisor-axis-card"><div class="advisor-axis-head"><span>🧭 横向课题拓展</span></div><p class="advisor-axis-body">${esc(
+          scrubPortalText(noscriptAdvisor.horizontalPlanZh || noscriptAdvisor.horizontalPlanEn || '', 600)
+        )}</p></div>`,
+        '</div></div></section></noscript>',
+      ].join('')
+    : '';
 
   return [
     '<!DOCTYPE html>',
@@ -2298,7 +2373,7 @@ export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '', wo
     '</style>',
     '</head>',
     '<body>',
-    '<div id="portal-app"></div>',
+    `<div id="portal-app">${noscriptBlock}</div>`,
     '<div id="portal-svg-tooltip" class="svg-tooltip"></div>',
     '<div id="portal-lightbox" class="lightbox"></div>',
     '<div id="portal-toast" class="toast"></div>',

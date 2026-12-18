@@ -38,6 +38,7 @@ import {
   candidatesFilePath as candidatesFilePathCore,
   challengesFilePath as challengesFilePathCore,
   checkRoundCleanroomViolations,
+  computeExplorationBalanceAdvisor,
   deriveCostTier,
   donorsRootDirPath as donorsRootDirPathCore,
   evaluateAdaptiveChecklist,
@@ -261,6 +262,7 @@ export function memoryExportLineage({ cwd = process.cwd(), ...rest } = {}) {
 
 export {
   BANNED_DOC_JARGON_PATTERNS,
+  computeExplorationBalanceAdvisor,
   evolutionFreezeMatrix,
   evolutionPropose,
   projectFilePath,
@@ -3270,6 +3272,26 @@ function readTopicRoundsJsonl(resolvedCwd, topicId) {
   return out;
 }
 
+function readTopicCandidatesJsonlSafe(resolvedCwd, topicId) {
+  const p = candidatesFilePath(resolvedCwd, topicId);
+  const st = safeLstat(p);
+  if (!st || st.isSymbolicLink() || !st.isFile()) return [];
+  const raw = fs.readFileSync(p, 'utf8').trim();
+  if (!raw) return [];
+  const out = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const obj = JSON.parse(trimmed);
+      if (isPlainObject(obj)) out.push(sanitizePlainObject(obj));
+    } catch {
+      /* ignore malformed candidate line in read-only advisor helper */
+    }
+  }
+  return out;
+}
+
 export function memoryAddTopic({
   cwd = process.cwd(),
   topic,
@@ -3643,6 +3665,14 @@ export function memoryLockBaselines({
         ? 'ORACLE_NO_HEADROOM detected in R0: conclude topic early with --early-reason ORACLE_NO_HEADROOM.'
         : 'Start R01 minimal core mechanism targeting top dev-split bottleneck.';
   }
+  const explorationAdvisor = computeExplorationBalanceAdvisor({
+    topicId,
+    blackboard: bb,
+    rounds: readTopicRoundsJsonl(resolvedCwd, topicId),
+    candidates: readTopicCandidatesJsonlSafe(resolvedCwd, topicId),
+    portfolio,
+  });
+  bb.explorationAdvisor = explorationAdvisor;
   bb.updatedAt = now;
   atomicWriteJson(bbPath, bb);
 
@@ -3701,6 +3731,7 @@ export function memoryLockBaselines({
       baselines: normalizedBaselines,
       skippedBaselines: mergedSkipped,
       invariants: manifestInvariants,
+      explorationAdvisor,
       ...(decisionInfo ? { decisionId: decisionInfo.decisionId, decisionStatus: decisionInfo.status } : {}),
     },
     resolvedCwd,
@@ -4674,6 +4705,14 @@ export function memoryRecordRound({
     nextStagnationCounter >= 3 && nextTrack !== 'paper-evidence'
       ? `NOVEL_EXPLORATION_REQUIRED: ${nextStagnationCounter} stagnant search rounds; allocate a novel_exploration branch on an orthogonal L1..L4 layer.`
       : recommendedNextFocus;
+  const explorationAdvisor = computeExplorationBalanceAdvisor({
+    topicId,
+    blackboard: bb,
+    rounds: [...existingRounds, roundEntry],
+    candidates: readTopicCandidatesJsonlSafe(resolvedCwd, topicId),
+    portfolio,
+  });
+  bb.explorationAdvisor = explorationAdvisor;
   bb.updatedAt = now;
   atomicWriteJson(bbPath, bb);
 
@@ -4718,6 +4757,7 @@ export function memoryRecordRound({
       evidenceChecklist: checklist,
       warnings: roundWarnings,
       recommendedNextFocus: bb.recommendedNextFocus,
+      explorationAdvisor,
       blackboard: bb,
     },
     resolvedCwd,
@@ -4817,6 +4857,13 @@ export function memoryConcludeTopic({
   bb.status = verdict;
   bb.verdict = verdict;
   bb.earlyReason = normEarly;
+  bb.explorationAdvisor = computeExplorationBalanceAdvisor({
+    topicId,
+    blackboard: bb,
+    rounds: readTopicRoundsJsonl(resolvedCwd, topicId),
+    candidates: readTopicCandidatesJsonlSafe(resolvedCwd, topicId),
+    portfolio,
+  });
   bb.updatedAt = now;
   atomicWriteJson(bbPath, bb);
 
@@ -5089,6 +5136,43 @@ export function memoryQuery({
     const openChallenges = Array.isArray(bb.openChallenges)
       ? bb.openChallenges
       : readOpenChallengesCore(canonicalCwd, topicId);
+    const currentQueuedTopics = Array.isArray(portfolio?.topics)
+      ? portfolio.topics
+          .filter(
+            (t) =>
+              isPlainObject(t) &&
+              typeof t.topicId === 'string' &&
+              t.topicId.trim() &&
+              t.topicId.trim() !== topicId &&
+              ['QUEUED', 'CANDIDATE', 'PENDING'].includes(String(t.status || '').trim().toUpperCase())
+          )
+          .map((t) => t.topicId.trim())
+      : [];
+    const cachedAdv = isPlainObject(bb.explorationAdvisor) ? bb.explorationAdvisor : null;
+    const cachedSig = isPlainObject(cachedAdv?.signals) ? cachedAdv.signals : null;
+    const cachedValid =
+      Boolean(cachedAdv && cachedSig) &&
+      Number(cachedSig.completedRounds) === Number(bb.completedRounds || 0) &&
+      String(cachedSig.status || '').toUpperCase() === String(bb.verdict || bb.status || 'ACTIVE').toUpperCase() &&
+      Number(cachedSig.stagnationCounter ?? 0) === Number(bb.stagnationCounter || 0) &&
+      Boolean(cachedSig.hasVerifiedCeilingOrNoHeadroom) ===
+        Boolean(
+          (typeof bb.oracleHeadroom === 'number' && bb.oracleHeadroom <= 0) ||
+            bb.earlyStopAuthorized === true ||
+            openChallenges.some((c) => isPlainObject(c) && String(c.kind || '').toUpperCase() === 'CEILING_LOCKED')
+        ) &&
+      Array.isArray(cachedSig.queuedCandidateTopics) &&
+      cachedSig.queuedCandidateTopics.length === currentQueuedTopics.length &&
+      cachedSig.queuedCandidateTopics.every((id, i) => id === currentQueuedTopics[i]);
+    const explorationAdvisor = cachedValid
+      ? cachedAdv
+      : computeExplorationBalanceAdvisor({
+          topicId,
+          blackboard: { ...bb, openChallenges },
+          rounds: readTopicRoundsJsonl(canonicalCwd, topicId),
+          candidates: readTopicCandidatesJsonlSafe(canonicalCwd, topicId),
+          portfolio,
+        });
     return {
       ok: true,
       query: 'brief',
@@ -5113,6 +5197,7 @@ export function memoryQuery({
       noveltyStatus: bb.noveltyStatus,
       warnings: bb.warnings || [],
       recommendedNextFocus: bb.recommendedNextFocus,
+      explorationAdvisor,
     };
   }
 

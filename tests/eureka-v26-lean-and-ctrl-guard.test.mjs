@@ -5,7 +5,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
+import * as vm from 'node:vm';
 
+import { deJargonizeHumanText } from '../plugin/hooks/lib-decision-gate.mjs';
+import { collectTopicExplorationAdvisor } from '../plugin/hooks/lib-portal-collector.mjs';
 import { atomicWriteJson } from '../plugin/hooks/lib-swarm-scope.mjs';
 import {
   commitAcceptedWorkspaceState,
@@ -18,10 +21,20 @@ import {
 import { recordWorkspaceWriteAttribution } from '../plugin/hooks/lib-write-attribution.mjs';
 import { consumeUnreadDiagnosticsForLiaison } from '../plugin/hooks/lib-swarm-diagnostics.mjs';
 import {
+  BANNED_DOC_JARGON_PATTERNS,
   applyRetro,
+  approveDecision,
+  buildProjectPortal,
   checkHumanDocs,
   checkWorkspaceLayout,
+  computeExplorationBalanceAdvisor,
+  configurePortalHost,
+  decisionStatus,
   ensureWisdomInitialized,
+  evolutionAuditChallenge,
+  evolutionChallenge,
+  evolutionFreezeMatrix,
+  evolutionPropose,
   harvestSessionSignals,
   initHumanDocs,
   initProjectWorkspace,
@@ -30,10 +43,10 @@ import {
   memoryConcludeTopic,
   memoryExportLineage,
   memoryLockBaselines,
+  memoryQuery,
   memoryRecordRound,
   proposeRetro,
   requestOrRecordDecision,
-  approveDecision,
 } from '../plugin/hooks/research-ledger-cli.mjs';
 import { runCleanupSweep } from '../plugin/hooks/resource-steward-cli.mjs';
 import { evaluateStopContract, isInterimDialogueTurn } from '../plugin/hooks/stop-gate.mjs';
@@ -867,3 +880,854 @@ test('T245. [v2.6.0 Control-Plane Predicate 1:1 Equivalence & Zero Circular Depe
     sb.cleanup();
   }
 });
+
+test('T246. [v2.6.0 2D Exploration Balance Advisor · computeExplorationBalanceAdvisor] Unbiasedly evaluates all 4 recommendedAxis states, enforces zero banned jargon, and attaches to lock-baselines, record-round & memory query brief', () => {
+  const sb = makeSandbox('eureka-t246-advisor-');
+  try {
+    // 1. Verify internal camelCase terms are registered in BANNED_DOC_JARGON_PATTERNS and scrubbed by deJargonizeHumanText
+    const bannedLabels = new Set(BANNED_DOC_JARGON_PATTERNS.map((p) => p.label));
+    assert.equal(bannedLabels.has('explorationAdvisor'), true);
+    assert.equal(bannedLabels.has('recommendedAxis'), true);
+    const scrubbedDecisionLine = deJargonizeHumanText('根据 explorationAdvisor 的 recommendedAxis 判断推进方向');
+    assert.equal(/\bexplorationAdvisor\b|\brecommendedAxis\b/.test(scrubbedDecisionLine), false);
+
+    const assertZeroJargonInAdvisor = (adv) => {
+      for (const field of [
+        'axisLabelZh',
+        'axisLabelEn',
+        'rationaleZh',
+        'rationaleEn',
+        'verticalPlanZh',
+        'verticalPlanEn',
+        'horizontalPlanZh',
+        'horizontalPlanEn',
+      ]) {
+        assert.equal(typeof adv[field], 'string', `Expected string field ${field}`);
+        assert.ok(adv[field].length > 0, `Expected non-empty ${field}`);
+        for (const pat of BANNED_DOC_JARGON_PATTERNS) {
+          assert.equal(
+            pat.re.test(adv[field]),
+            false,
+            `Advisor field "${field}" leaked banned doc jargon "${pat.label}": ${adv[field]}`
+          );
+        }
+      }
+    };
+
+    const samplePortfolio = {
+      roundsPerTopic: 10,
+      topics: [
+        { topicId: 'T1', status: 'ACTIVE', title: 'Primary Hypothesis' },
+        { topicId: 'T2', status: 'QUEUED', title: 'Orthogonal Candidate Hypothesis' },
+      ],
+    };
+
+    // 2a. State 1: VERTICAL_METHOD_ITERATION (early round <3 + unused complementary donor crossover opportunity)
+    const verticalAdv = computeExplorationBalanceAdvisor({
+      topicId: 'T1',
+      blackboard: {
+        status: 'ACTIVE',
+        completedRounds: 1,
+        roundsPerTopic: 10,
+        stagnationCounter: 1,
+        champion: { roundId: 'r01', primaryMetric: 0.78, beatSota: false },
+        complementaryArchive: [{ donorId: 'T1-r01-b2', site: 'tail-bucket', operator: 'local_mutation' }],
+        evidenceChecklist: { beatSota: false },
+      },
+      rounds: [{ round: 1, roundId: 'r01', layer: 'L3', operator: 'local_mutation', modality: 'code-plugin' }],
+      candidates: [],
+      portfolio: samplePortfolio,
+    });
+    assert.equal(verticalAdv.recommendedAxis, 'VERTICAL_METHOD_ITERATION');
+    assert.equal(verticalAdv.signals.hasUnusedCrossoverOpportunity, true);
+    assert.equal(verticalAdv.signals.recommendedOperator, 'compatible_crossover');
+    assert.match(verticalAdv.verticalPlanZh, /r02/);
+    assert.match(verticalAdv.verticalPlanZh, /r01/);
+    assert.match(verticalAdv.verticalPlanZh, /compatible_crossover/);
+    assert.match(verticalAdv.horizontalPlanZh, /T2/);
+    assertZeroJargonInAdvisor(verticalAdv);
+
+    // 2b. State 2: BALANCED_DUAL_TRACK (completedRounds >= 3, stagnationCounter === 2, untried layers + queued T2, zero bias)
+    const dualAdv = computeExplorationBalanceAdvisor({
+      topicId: 'T1',
+      blackboard: {
+        status: 'ACTIVE',
+        completedRounds: 3,
+        roundsPerTopic: 10,
+        stagnationCounter: 2,
+        champion: { roundId: 'r01', primaryMetric: 0.79, beatSota: false },
+        evidenceChecklist: { beatSota: false },
+      },
+      rounds: [
+        { round: 1, roundId: 'r01', layer: 'L3', operator: 'local_mutation', modality: 'code-plugin' },
+        { round: 2, roundId: 'r02', layer: 'L3', operator: 'local_mutation', modality: 'code-plugin' },
+        { round: 3, roundId: 'r03', layer: 'L2', operator: 'local_mutation', modality: 'code-plugin' },
+      ],
+      portfolio: samplePortfolio,
+    });
+    assert.equal(dualAdv.recommendedAxis, 'BALANCED_DUAL_TRACK');
+    assert.deepEqual(dualAdv.signals.triedLayers, ['L2', 'L3']);
+    assert.deepEqual(dualAdv.signals.untriedLayers, ['L1', 'L4']);
+    assert.equal(dualAdv.signals.untriedDataAxis, true);
+    assert.match(dualAdv.verticalPlanZh, /r04/);
+    assert.match(dualAdv.verticalPlanZh, /L1/);
+    assert.match(dualAdv.horizontalPlanZh, /T2/);
+    assertZeroJargonInAdvisor(dualAdv);
+
+    // 2c. State 3: HORIZONTAL_TOPIC_PIVOT (both multi-layer >=3 stagnation AND R0/R1 verified ceiling lock)
+    const pivotStagnantAdv = computeExplorationBalanceAdvisor({
+      topicId: 'T1',
+      blackboard: {
+        status: 'ACTIVE',
+        completedRounds: 4,
+        roundsPerTopic: 10,
+        stagnationCounter: 3,
+        siteTracker: { 'enc-norm': { status: 'EXHAUSTED', tries: 3, nonSotaTries: 3 } },
+        evidenceChecklist: { beatSota: false },
+      },
+      rounds: [
+        { round: 1, roundId: 'r01', layer: 'L3', operator: 'local_mutation' },
+        { round: 2, roundId: 'r02', layer: 'L2', operator: 'local_mutation' },
+        { round: 3, roundId: 'r03', layer: 'L4', operator: 'novel_exploration' },
+        { round: 4, roundId: 'r04', layer: 'L1', operator: 'novel_exploration' },
+      ],
+      portfolio: samplePortfolio,
+    });
+    assert.equal(pivotStagnantAdv.recommendedAxis, 'HORIZONTAL_TOPIC_PIVOT');
+    assert.deepEqual(pivotStagnantAdv.signals.exhaustedSites, ['enc-norm']);
+    assert.match(pivotStagnantAdv.horizontalPlanZh, /T2/);
+    assertZeroJargonInAdvisor(pivotStagnantAdv);
+
+    const pivotCeilingAdv = computeExplorationBalanceAdvisor({
+      topicId: 'T1',
+      blackboard: {
+        status: 'ACTIVE',
+        completedRounds: 1,
+        oracleHeadroom: 0,
+        evidenceChecklist: { beatSota: false },
+      },
+      portfolio: samplePortfolio,
+    });
+    assert.equal(pivotCeilingAdv.recommendedAxis, 'HORIZONTAL_TOPIC_PIVOT');
+    assert.equal(pivotCeilingAdv.signals.hasVerifiedCeilingOrNoHeadroom, true);
+    assertZeroJargonInAdvisor(pivotCeilingAdv);
+
+    // 2d. State 4: CONVERGED_READY_TO_FINALIZE (beatSota + ablation + multiseed ready before conclude-topic)
+    const convergedAdv = computeExplorationBalanceAdvisor({
+      topicId: 'T1',
+      blackboard: {
+        status: 'ACTIVE',
+        completedRounds: 4,
+        roundsPerTopic: 10,
+        stagnationCounter: 0,
+        champion: { roundId: 'r03', primaryMetric: 0.91, beatSota: true },
+        evidenceChecklist: { beatSota: true, leanDown: true, ablation: true, multiseed: true },
+      },
+      portfolio: samplePortfolio,
+    });
+    assert.equal(convergedAdv.recommendedAxis, 'CONVERGED_READY_TO_FINALIZE');
+    assert.equal(convergedAdv.signals.coreEvidenceReady, true);
+    assertZeroJargonInAdvisor(convergedAdv);
+
+    // 3. Verify `memory lock-baselines`, `memory record-round`, and `memory query brief` persist & return `explorationAdvisor`
+    initProjectWorkspace({
+      cwd: sb.ws,
+      mode: 'greenfield',
+      topics: 'T1,T2',
+      roundsPerTopic: 8,
+      autoApproveKickoff: true,
+    });
+    initHumanDocs({ cwd: sb.ws, topic: 'T1' });
+    const lockRes = memoryLockBaselines({
+      cwd: sb.ws,
+      topic: 'T1',
+      primaryMetricKey: 'acc',
+      baselines: [
+        {
+          slug: 'open-sota',
+          name: 'Open SOTA',
+          role: 'open-sota',
+          repoUrl: 'https://github.com/org/open-sota',
+          commit: '1234567890ab',
+          metrics: { acc: 0.82 },
+        },
+      ],
+    });
+    assert.equal(lockRes.explorationAdvisor.recommendedAxis, 'VERTICAL_METHOD_ITERATION');
+
+    const r01Raw = path.join(sb.ws, 'work', 'experiments', 'T1', 'r01', 'raw', 'metrics.json');
+    fs.mkdirSync(path.dirname(r01Raw), { recursive: true });
+    fs.writeFileSync(r01Raw, '{"acc":0.805}\n', 'utf8');
+    const recRes = memoryRecordRound({
+      cwd: sb.ws,
+      topic: 'T1',
+      round: 1,
+      parent: 'R0',
+      site: 'attn-gate',
+      layer: 'L2',
+      operator: 'local_mutation',
+      beatSota: false,
+      metrics: { acc: 0.805 },
+      summary: 'Initial L2 attention gate probe reached 0.805.',
+    });
+    assert.ok(recRes.explorationAdvisor);
+    assert.equal(recRes.explorationAdvisor.recommendedAxis, 'VERTICAL_METHOD_ITERATION');
+    assert.deepEqual(recRes.explorationAdvisor.signals.queuedCandidateTopics, ['T2']);
+
+    const briefCli = runLedgerCli(['memory', 'query', 'brief', '--cwd', sb.ws, '--topic', 'T1', '--json'], {
+      SWARM_STATE_ROOT: sb.stateDir,
+      PLUGIN_DATA: sb.stateDir,
+      EUREKA_DIAGNOSTICS_HOME: sb.diagHome,
+    });
+    assert.equal(briefCli.status, 0, briefCli.stdout + briefCli.stderr);
+    const briefJson = JSON.parse(briefCli.stdout);
+    assert.equal(briefJson.explorationAdvisor.recommendedAxis, 'VERTICAL_METHOD_ITERATION');
+    assert.equal(briefJson.explorationAdvisor.signals.nextRoundId, 'r02');
+
+    // Verify `doc check` rejects raw `explorationAdvisor` / `recommendedAxis` if leaked into human TOPIC.md
+    const topicMd = path.join(sb.ws, 'work', 'topics', 'T1', 'TOPIC.md');
+    fs.writeFileSync(topicMd, '# T1 报告\n- 当前 explorationAdvisor 的 recommendedAxis 建议继续实验。\n', 'utf8');
+    const badDoc = checkHumanDocs({ cwd: sb.ws, topic: 'T1' });
+    assert.equal(badDoc.ok, false);
+    assert.ok(badDoc.violations.some((v) => v.rule === 'MACHINE_JARGON_FORBIDDEN' && v.term === 'explorationAdvisor'));
+    assert.ok(badDoc.violations.some((v) => v.rule === 'MACHINE_JARGON_FORBIDDEN' && v.term === 'recommendedAxis'));
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('T247. [v2.6.0 Anti-Premature Topic-Switch Guard] PREMATURE_TOPIC_SWITCH_NEEDS_METHOD_ITERATION blocks Round-0/1 BOTTLENECK_MISMATCH/SERENDIPITY/EVAL_FLAW early-stop switches while preserving Round-1 CEILING_LOCKED & Round-2+ VERIFIED_DEAD_END', async () => {
+  const sb = makeSandbox('eureka-t247-anti-premature-switch-');
+  const sbCeiling = makeSandbox('eureka-t247-r1-ceiling-');
+  try {
+    await withIsolatedEnv(
+      {
+        SWARM_STATE_ROOT: sb.stateDir,
+        PLUGIN_DATA: sb.stateDir,
+        EUREKA_DIAGNOSTICS_HOME: sb.diagHome,
+      },
+      () => {
+        initProjectWorkspace({
+          cwd: sb.ws,
+          mode: 'greenfield',
+          topics: 'T1,T2',
+          roundsPerTopic: 10,
+          interactionMode: 'interactive',
+          autoApproveKickoff: true,
+        });
+        memoryLockBaselines({
+          cwd: sb.ws,
+          topic: 'T1',
+          primaryMetricKey: 'acc',
+          baselines: [
+            {
+              slug: 'open-sota',
+              name: 'Open SOTA',
+              role: 'open-sota',
+              repoUrl: 'https://github.com/org/open-sota',
+              commit: '1234567890ab',
+              metrics: { acc: 0.85 },
+            },
+          ],
+        });
+
+        const r01Ev = path.join(sb.ws, 'work', 'experiments', 'T1', 'r01', 'raw', 'metrics.json');
+        fs.mkdirSync(path.dirname(r01Ev), { recursive: true });
+        fs.writeFileSync(r01Ev, '{"acc":0.812}\n', 'utf8');
+        memoryRecordRound({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 1,
+          parent: 'R0',
+          site: 'encoder-norm',
+          layer: 'L3',
+          operator: 'local_mutation',
+          beatSota: false,
+          metrics: { acc: 0.812 },
+          summary: 'Encoder norm tweak missed decoder attention bottleneck.',
+        });
+
+        const chMismatch = evolutionChallenge({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 1,
+          role: 'res-specialist',
+          kind: 'BOTTLENECK_MISMATCH',
+          claim: 'Attribution probe shows bottleneck is in cross-attention routing, not encoder normalization.',
+          evidenceRefs: ['work/experiments/T1/r01/raw/metrics.json'],
+          sanityChecked: true,
+          proposedAction: 'Pivot intervention site to cross-attention routing inside T1.',
+        });
+
+        const revRel = 'work/reviews/T1-r01-premature.md';
+        fs.mkdirSync(path.join(sb.ws, 'work', 'reviews'), { recursive: true });
+        fs.writeFileSync(
+          path.join(sb.ws, revRel),
+          '# Topic: T1 Review\nVerified clean implementation.\nVERDICT: PASS\n',
+          'utf8'
+        );
+
+        // 1. Round-1 BOTTLENECK_MISMATCH attempting EARLY_STOP_SWITCH_TOPIC is HARD-BLOCKED!
+        assert.throws(
+          () =>
+            evolutionAuditChallenge({
+              cwd: sb.ws,
+              topic: 'T1',
+              challengeId: chMismatch.challengeId,
+              verdict: 'EARLY_STOP_SWITCH_TOPIC',
+              q1ImplClean: true,
+              q2FairnessChecked: true,
+              q3SunkCostChecked: true,
+              reviewerRef: revRel,
+              rationale: 'Attempt premature topic switch after only 1 round on a bottleneck mismatch.',
+            }),
+          (err) => err.code === 'PREMATURE_TOPIC_SWITCH_NEEDS_METHOD_ITERATION'
+        );
+
+        // Challenge remains OPEN so controller can properly run APPROVE_TACTICAL_PIVOT in-topic!
+        const chState = memoryQuery({ cwd: sb.ws, mode: 'challenges', topic: 'T1' });
+        assert.equal(chState.openCount, 1);
+
+        const pivotAudit = evolutionAuditChallenge({
+          cwd: sb.ws,
+          topic: 'T1',
+          challengeId: chMismatch.challengeId,
+          verdict: 'APPROVE_TACTICAL_PIVOT',
+          q1ImplClean: true,
+          q3SunkCostChecked: true,
+          rationale: 'Keep T1 active and pivot vertically to cross-attention routing in r02.',
+        });
+        assert.equal(pivotAudit.ok, true);
+        assert.equal(pivotAudit.status, 'APPROVED_TACTICAL_PIVOT');
+        assert.equal(pivotAudit.earlyStopAuthorized, false);
+
+        // Verify updated balanced TACTICAL_PIVOT Option A in DECISION_BRIEF.md (<=35 lines, 0 banned jargon)
+        const briefText = fs.readFileSync(path.join(sb.ws, 'work', 'plan', 'DECISION_BRIEF.md'), 'utf8');
+        assert.match(briefText, /在当前课题内做纵向方法自迭代/);
+        assert.ok(briefText.trimEnd().split(/\r?\n/).length <= 35);
+        assert.equal(checkHumanDocs({ cwd: sb.ws, requireTopicDoc: false }).ok, true);
+        approveDecision({ cwd: sb.ws, choice: 'A', note: 'Approve in-topic vertical pivot' });
+        assert.equal(decisionStatus({ cwd: sb.ws }).status, 'CLEAR');
+
+        // 2. After Round 2 (`completedRounds >= 2`), if @res-reviewer confirms VERIFIED_DEAD_END, EARLY_STOP_SWITCH_TOPIC IS allowed
+        const r02Ev = path.join(sb.ws, 'work', 'experiments', 'T1', 'r02', 'raw', 'metrics.json');
+        fs.mkdirSync(path.dirname(r02Ev), { recursive: true });
+        fs.writeFileSync(r02Ev, '{"acc":0.813}\n', 'utf8');
+        memoryRecordRound({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 2,
+          parent: 'r01',
+          site: 'cross-attn-routing',
+          layer: 'L2',
+          operator: 'novel_exploration',
+          beatSota: false,
+          metrics: { acc: 0.813 },
+          summary: 'Cross-attention routing also saturated at 0.813.',
+        });
+        const chR2 = evolutionChallenge({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 2,
+          role: 'res-specialist',
+          kind: 'BOTTLENECK_MISMATCH',
+          claim: 'Both encoder and cross-attention sites verified unable to close representation gap.',
+          evidenceRefs: ['work/experiments/T1/r02/raw/metrics.json'],
+          sanityChecked: true,
+          proposedAction: 'Authorize early stop after 2 verified rounds.',
+        });
+        const r2Stop = evolutionAuditChallenge({
+          cwd: sb.ws,
+          topic: 'T1',
+          challengeId: chR2.challengeId,
+          verdict: 'EARLY_STOP_SWITCH_TOPIC',
+          q1ImplClean: true,
+          q2FairnessChecked: true,
+          q3SunkCostChecked: true,
+          reviewerRef: revRel,
+          rationale: 'Two full rounds across orthogonal sites verified dead end with independent reviewer confirmation.',
+        });
+        assert.equal(r2Stop.earlyStopAuthorized, true);
+        const switchBrief = fs.readFileSync(path.join(sb.ws, 'work', 'plan', 'DECISION_BRIEF.md'), 'utf8');
+        assert.match(switchBrief, /暂不切题，留在当前课题换用未尝试的正交机制层或互补分支融合再深挖一轮方法自迭代/);
+        assert.equal(checkHumanDocs({ cwd: sb.ws, requireTopicDoc: false }).ok, true);
+      }
+    );
+
+    // 3. Round-1 `CEILING_LOCKED` verified by `@res-reviewer` MUST still allow immediate early stop at Round 1!
+    await withIsolatedEnv(
+      {
+        SWARM_STATE_ROOT: sbCeiling.stateDir,
+        PLUGIN_DATA: sbCeiling.stateDir,
+        EUREKA_DIAGNOSTICS_HOME: sbCeiling.diagHome,
+      },
+      () => {
+        initProjectWorkspace({
+          cwd: sbCeiling.ws,
+          mode: 'greenfield',
+          topics: 'T1,T2',
+          roundsPerTopic: 10,
+          interactionMode: 'autonomous',
+          autoApproveKickoff: true,
+        });
+        memoryLockBaselines({
+          cwd: sbCeiling.ws,
+          topic: 'T1',
+          primaryMetricKey: 'acc',
+          baselines: [
+            {
+              slug: 'open-sota',
+              name: 'Open SOTA',
+              role: 'open-sota',
+              repoUrl: 'https://github.com/org/open-sota',
+              commit: '1234567890ab',
+              metrics: { acc: 0.90 },
+            },
+          ],
+        });
+        const r01Ev = path.join(sbCeiling.ws, 'work', 'experiments', 'T1', 'r01', 'raw', 'metrics.json');
+        fs.mkdirSync(path.dirname(r01Ev), { recursive: true });
+        fs.writeFileSync(r01Ev, '{"acc":0.75}\n', 'utf8');
+        memoryRecordRound({
+          cwd: sbCeiling.ws,
+          topic: 'T1',
+          round: 1,
+          parent: 'R0',
+          site: 'linear-proj',
+          beatSota: false,
+          metrics: { acc: 0.75 },
+          summary: 'Hit exact rank-constrained upper bound 0.750.',
+        });
+        const chCeil = evolutionChallenge({
+          cwd: sbCeiling.ws,
+          topic: 'T1',
+          round: 1,
+          role: 'res-specialist',
+          kind: 'CEILING_LOCKED',
+          claim: 'Exact spectral rank bound proves T1 formulation cannot exceed 0.750.',
+          evidenceRefs: ['work/experiments/T1/r01/raw/metrics.json'],
+          sanityChecked: true,
+          proposedAction: 'Cut losses at Round 1 and pivot to orthogonal candidate topic T2.',
+        });
+        const ceilRev = 'work/reviews/T1-r01-ceiling.md';
+        fs.mkdirSync(path.join(sbCeiling.ws, 'work', 'reviews'), { recursive: true });
+        fs.writeFileSync(
+          path.join(sbCeiling.ws, ceilRev),
+          '# Topic: T1 Ceiling Verification\nVerified mathematical rank bound and clean implementation.\nVERIFIED_DEAD_END\nVERDICT: PASS\n',
+          'utf8'
+        );
+        const ceilAudit = evolutionAuditChallenge({
+          cwd: sbCeiling.ws,
+          topic: 'T1',
+          challengeId: chCeil.challengeId,
+          verdict: 'EARLY_STOP_SWITCH_TOPIC',
+          q1ImplClean: true,
+          q2FairnessChecked: true,
+          q3SunkCostChecked: true,
+          reviewerRef: ceilRev,
+          rationale: 'Independent reviewer verified mathematical rank ceiling at Round 1.',
+        });
+        assert.equal(ceilAudit.earlyStopAuthorized, true);
+        const concluded = memoryConcludeTopic({
+          cwd: sbCeiling.ws,
+          topic: 'T1',
+          earlyReason: 'VERIFIED_DEAD_END',
+        });
+        assert.equal(concluded.verdict, 'PIVOTED_EARLY_VERIFIED');
+        assert.equal(concluded.nextActiveTopic, 'T2');
+      }
+    );
+  } finally {
+    sb.cleanup();
+    sbCeiling.cleanup();
+  }
+});
+
+test('T248. [v2.6.0 Multi-Round In-Topic Vertical Method Self-Iteration] Seamless r01 -> r02 compatible_crossover -> r03 simplify_replace progression across MILESTONE_READY pauses without premature conclude-topic sealing', async () => {
+  const sb = makeSandbox('eureka-t248-vertical-lineage-');
+  try {
+    await withIsolatedEnv(
+      {
+        SWARM_STATE_ROOT: sb.stateDir,
+        PLUGIN_DATA: sb.stateDir,
+        PLUGIN_ROOT: PLUGIN_DIR,
+        EUREKA_DIAGNOSTICS_HOME: sb.diagHome,
+      },
+      () => {
+        initProjectWorkspace({
+          cwd: sb.ws,
+          mode: 'greenfield',
+          topics: 'T1,T2',
+          roundsPerTopic: 6,
+          autoApproveKickoff: true,
+        });
+        initHumanDocs({ cwd: sb.ws, topic: 'T1' });
+        memoryLockBaselines({
+          cwd: sb.ws,
+          topic: 'T1',
+          primaryMetricKey: 'throughput',
+          higherIsBetter: true,
+          baselines: [
+            {
+              slug: 's3-fifo-e1',
+              name: 'S3-FIFO (E1 Matched)',
+              role: 'open-sota',
+              repoUrl: 'https://github.com/Thesys-lab/s3fifo',
+              commit: 'abcdef123456',
+              metrics: { throughput: 150.0, worstSlice: 92.0 },
+            },
+          ],
+        });
+
+        // --- Round 1 (`r01`): 2 parallel branches (`b1` global winner + `b2` weakest-slice complementary donor) ---
+        evolutionPropose({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 1,
+          branch: 'b1',
+          layer: 'L2',
+          operator: 'local_mutation',
+          modality: 'code-plugin',
+          site: 'hot-queue-admission',
+          parent: 'R0',
+          hypothesis: 'Frequency-sketched hot queue admission boosts mean throughput.',
+        });
+        evolutionPropose({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 1,
+          branch: 'b2',
+          layer: 'L4',
+          operator: 'novel_exploration',
+          modality: 'code-plugin',
+          site: 'burst-tail-guard',
+          parent: 'R0',
+          hypothesis: 'Dedicated burst-tail ring buffer protects worst-slice tail latency.',
+        });
+        evolutionFreezeMatrix({ cwd: sb.ws, topic: 'T1', round: 1 });
+
+        fs.writeFileSync(
+          path.join(sb.ws, 'work', 'topics', 'T1', 'methods', 'r01', 'b1', 'solver.py'),
+          'def admit_hot(x):\n    return x\n',
+          'utf8'
+        );
+        fs.writeFileSync(
+          path.join(sb.ws, 'work', 'topics', 'T1', 'methods', 'r01', 'b2', 'tail_guard.py'),
+          'def guard_tail(x):\n    return x\n',
+          'utf8'
+        );
+        const r01RawDir = path.join(sb.ws, 'work', 'experiments', 'T1', 'r01', 'raw');
+        fs.mkdirSync(path.join(r01RawDir, 'b1'), { recursive: true });
+        fs.mkdirSync(path.join(r01RawDir, 'b2'), { recursive: true });
+        fs.writeFileSync(path.join(r01RawDir, 'b1', 'metrics.json'), '{"throughput":148.5,"worstSlice":91.0}\n', 'utf8');
+        fs.writeFileSync(path.join(r01RawDir, 'b2', 'metrics.json'), '{"throughput":142.0,"worstSlice":108.4}\n', 'utf8');
+
+        const r1 = memoryRecordRound({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 1,
+          winner: 'b1',
+          complementary: 'b2',
+          beatSota: false,
+          metrics: { throughput: 148.5, worstSlice: 91.0 },
+          summary: 'b1 reached 148.5 globally while b2 lifted worstSlice to 108.4.',
+        });
+        assert.equal(r1.complementaryArchive.length, 1);
+        assert.equal(r1.complementaryArchive[0].donorId, 'T1-r01-b2');
+        assert.equal(r1.explorationAdvisor.recommendedAxis, 'VERTICAL_METHOD_ITERATION');
+        assert.equal(r1.explorationAdvisor.signals.hasUnusedCrossoverOpportunity, true);
+        assert.equal(r1.explorationAdvisor.signals.recommendedOperator, 'compatible_crossover');
+        assert.match(r1.explorationAdvisor.verticalPlanZh, /T1-r01-b2/);
+
+        const topicMdAbs = path.join(sb.ws, 'work', 'topics', 'T1', 'TOPIC.md');
+        fs.writeFileSync(
+          topicMdAbs,
+          [
+            '# T1 课题进展：偏斜流自适应缓存淘汰（R01）',
+            '## 1. 核心结论与实测表',
+            '- **一句话核心结论**：R01 主干吞吐达 148.5，互补分支最弱切片提升至 108.4。',
+            '- **支撑依据**：`work/experiments/T1/r01/raw/metrics.json`。',
+            '- **适用条件与成立边界**：长尾请求并发场景。',
+            '- **未决问题**：下一轮拟将主干与互补分支融合冲击开源基线 150.0。',
+            '## 3. 下一步纵横推进建议',
+            '- **🔬 纵向方法自迭代（当前主推）**：下一轮 r02 基于 r01 主干与互补分支做融合改进。',
+            '- **🧭 横向课题拓展（备选）**：当前仅跑 1 轮且无上限锁死，暂不切往 T2。',
+            '',
+          ].join('\n'),
+          'utf8'
+        );
+        assert.equal(checkHumanDocs({ cwd: sb.ws, topic: 'T1' }).ok, true);
+
+        // Pause 1 at `MILESTONE_READY` WITHOUT calling `conclude-topic`: topic stays ACTIVE & unsealed!
+        const stopAfterR1 = evaluateStopContract(
+          { cwd: sb.ws },
+          {
+            explicitRole: 'res-controller',
+            cwd: sb.ws,
+            assistantText: '@user-liaison [done] T1 R01 milestone ready. CONTROLLER_STATUS: MILESTONE_READY',
+            turnId: 't248-stop-r1',
+            stateless: true,
+          }
+        );
+        assert.equal(stopAfterR1.decision, undefined);
+        const projAfterR1 = JSON.parse(fs.readFileSync(path.join(sb.ws, `.${SLUG}`, 'project.json'), 'utf8'));
+        assert.equal(projAfterR1.sealedPaths.includes('work/topics/T1'), false, 'Active topic T1 must NEVER be sealed at MILESTONE_READY');
+
+        // --- Round 2 (`r02`): Seamless vertical continuation on `T1` using `compatible_crossover` with `T1-r01-b2` ---
+        evolutionPropose({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 2,
+          branch: 'b1',
+          layer: 'L2',
+          operator: 'compatible_crossover',
+          modality: 'code-plugin',
+          site: 'hybrid-hot-tail-admission',
+          parent: 'r01',
+          donors: ['T1-r01-b2'],
+          hypothesis: 'Fuse r01 frequency sketch with donor T1-r01-b2 burst-tail guard to beat SOTA globally and on tail.',
+        });
+        evolutionFreezeMatrix({ cwd: sb.ws, topic: 'T1', round: 2 });
+        fs.writeFileSync(
+          path.join(sb.ws, 'work', 'topics', 'T1', 'methods', 'r02', 'b1', 'solver.py'),
+          'def hybrid_admit(x):\n    return x\n',
+          'utf8'
+        );
+        const r02Raw = path.join(sb.ws, 'work', 'experiments', 'T1', 'r02', 'raw', 'b1', 'metrics.json');
+        fs.mkdirSync(path.dirname(r02Raw), { recursive: true });
+        fs.writeFileSync(r02Raw, '{"throughput":164.8,"worstSlice":109.2}\n', 'utf8');
+
+        const r2 = memoryRecordRound({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 2,
+          parent: 'r01',
+          winner: 'b1',
+          operator: 'compatible_crossover',
+          donors: 'T1-r01-b2',
+          beatSota: true,
+          metrics: { throughput: 164.8, worstSlice: 109.2 },
+          summary: 'Complementary crossover of r01 + T1-r01-b2 beat SOTA at 164.8 (+9.87%).',
+        });
+        assert.equal(r2.explorationAdvisor.recommendedAxis, 'VERTICAL_METHOD_ITERATION');
+        assert.equal(r2.explorationAdvisor.signals.hasUnusedCrossoverOpportunity, false);
+        assert.equal(r2.explorationAdvisor.signals.recommendedOperator, 'simplify_replace');
+        assert.match(r2.explorationAdvisor.verticalPlanZh, /simplify_replace/);
+
+        // Pause 2 at `MILESTONE_READY` -> still ACTIVE for Round 3 Occam lean-down & multiseed verification!
+        const stopAfterR2 = evaluateStopContract(
+          { cwd: sb.ws },
+          {
+            explicitRole: 'res-controller',
+            cwd: sb.ws,
+            assistantText: '@user-liaison [done] T1 R02 beat SOTA; ready for r03 lean-down. CONTROLLER_STATUS: MILESTONE_READY',
+            turnId: 't248-stop-r2',
+            stateless: true,
+          }
+        );
+        assert.equal(stopAfterR2.decision, undefined);
+
+        // --- Round 3 (`r03`): In-topic Occam `simplify_replace` (`lean-down` + `ablation` + `multiseed`) -> CONVERGED_READY_TO_FINALIZE ---
+        const r03Method = path.join(sb.ws, 'work', 'topics', 'T1', 'methods', 'r03', 'solver.py');
+        const r03Raw = path.join(sb.ws, 'work', 'experiments', 'T1', 'r03', 'raw', 'metrics.json');
+        fs.mkdirSync(path.dirname(r03Method), { recursive: true });
+        fs.mkdirSync(path.dirname(r03Raw), { recursive: true });
+        fs.writeFileSync(r03Method, 'def lean_hybrid_admit(x):\n    return x\n', 'utf8');
+        fs.writeFileSync(r03Raw, '{"throughput":165.4,"std":0.6,"worstSlice":110.1}\n', 'utf8');
+
+        const r3 = memoryRecordRound({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 3,
+          parent: 'r02',
+          site: 'hybrid-hot-tail-admission',
+          kind: 'lean-down',
+          operator: 'simplify_replace',
+          checklistItems: 'leanDown,ablation,multiseed',
+          beatSota: true,
+          metrics: { throughput: 165.4, std: 0.6, worstSlice: 110.1 },
+          summary: 'Removed redundant counter table while preserving 165.4 ± 0.6 across 5 seeds.',
+        });
+        assert.equal(r3.explorationAdvisor.recommendedAxis, 'CONVERGED_READY_TO_FINALIZE');
+        assert.equal(r3.champion.roundId, 'r03');
+        assert.equal(checkWorkspaceLayout({ cwd: sb.ws, strict: true }).ok, true);
+      }
+    );
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('T249. [v2.6.0 Zero-Token Portal Depth × Breadth Card & Single-Topic Sibling Redaction] Renders bilingual advisor card, strips all sibling topic IDs from isolated explore.html, and preserves Layer 2a boundary & CYCLES: []', async () => {
+  const sb = makeSandbox('eureka-t249-portal-advisor-');
+  const webRoot = path.join(sb.base, 'clean-www');
+  fs.mkdirSync(webRoot, { recursive: true });
+  try {
+    await withIsolatedEnv(
+      {
+        SWARM_STATE_ROOT: sb.stateDir,
+        PLUGIN_DATA: sb.stateDir,
+        EUREKA_DIAGNOSTICS_HOME: sb.diagHome,
+      },
+      () => {
+        configurePortalHost({
+          baseUrl: 'https://lab.example.edu/r',
+          webRoot,
+          prefix: '/r',
+        });
+
+        initProjectWorkspace({
+          cwd: sb.ws,
+          mode: 'greenfield',
+          topic: 'T1',
+          title: 'Adaptive KV Cache Compression',
+          roundsPerTopic: 6,
+          autoApproveKickoff: true,
+        });
+        memoryAddTopic({
+          cwd: sb.ws,
+          topic: 'T2_STEALTH_SIBLING',
+          title: 'CANARY_T2_ORTHOGONAL_SPECULATIVE_DECODING',
+        });
+        memoryAddTopic({
+          cwd: sb.ws,
+          topic: 'T9_FUTURE_TOPIC',
+          title: 'CANARY_T9_UNPUBLISHED_MOE_ROUTING',
+        });
+
+        memoryLockBaselines({
+          cwd: sb.ws,
+          topic: 'T1',
+          primaryMetricKey: 'score',
+          baselines: [
+            {
+              slug: 'h2o-base',
+              name: 'H2O Baseline',
+              role: 'open-sota',
+              repoUrl: 'https://github.com/FMInference/H2O',
+              commit: '112233445566',
+              metrics: { score: 0.84 },
+            },
+          ],
+        });
+
+        for (const [r, layer, val] of [
+          [1, 'L3', 0.75],
+          [2, 'L3', 0.80],
+          [3, 'L2', 0.801],
+          [4, 'L2', 0.802],
+        ]) {
+          const rId = `r0${r}`;
+          const rawFile = path.join(sb.ws, 'work', 'experiments', 'T1', rId, 'raw', 'metrics.json');
+          fs.mkdirSync(path.dirname(rawFile), { recursive: true });
+          fs.writeFileSync(rawFile, JSON.stringify({ score: val }) + '\n', 'utf8');
+          memoryRecordRound({
+            cwd: sb.ws,
+            topic: 'T1',
+            round: r,
+            parent: r === 1 ? 'R0' : `r0${r - 1}`,
+            site: `kv-head-group-${r} <img src=x onerror=alert(1)>`,
+            layer,
+            operator: 'local_mutation',
+            beatSota: false,
+            metrics: { score: val },
+            summary: `Round ${r} probed ${layer} at ${val}.`,
+          });
+        }
+
+        // After 3 rounds with stagnationCounter === 2 (`r01` -> +1, `r02` -> +2? wait: r01 had prevChampMetric=null & !beatSota -> stag=1, r02 delta=0.001 < 0.005 -> stag=2, r03 delta=0.001 < 0.005 -> stag=3 with untriedLayers=['L1','L4'] length=2 -> BALANCED_DUAL_TRACK!)
+        const briefT1 = memoryQuery({ cwd: sb.ws, mode: 'brief', topic: 'T1' });
+        assert.equal(briefT1.explorationAdvisor.recommendedAxis, 'BALANCED_DUAL_TRACK');
+        assert.ok(briefT1.explorationAdvisor.signals.queuedCandidateTopics.includes('T2_STEALTH_SIBLING'));
+        assert.match(briefT1.explorationAdvisor.horizontalPlanZh, /T2_STEALTH_SIBLING/);
+
+        const built = buildProjectPortal({ cwd: sb.ws, includeDeliverables: true });
+        const expLineage = memoryExportLineage({ cwd: sb.ws, topic: 'T1' });
+        assert.equal(expLineage.ok, true);
+
+        // 1. Multi-topic portal (`portal/index.html`) renders the bilingual Depth × Breadth Advisor card & escapes XSS
+        const multiHtml = fs.readFileSync(built.controlPortalPath, 'utf8');
+        assert.match(multiHtml, /纵横探索导航/);
+        assert.match(multiHtml, /Depth/);
+        assert.match(multiHtml, /纵向方法自迭代/);
+        assert.match(multiHtml, /横向课题拓展/);
+        assert.match(multiHtml, /BALANCED_DUAL_TRACK/);
+        assert.match(multiHtml, /T2_STEALTH_SIBLING/);
+        assert.equal(multiHtml.includes('<img src=x'), false, 'HTML must safely escape raw <img tags');
+        assert.equal([...multiHtml.matchAll(/<script\b/gi)].length, 2);
+
+        // Verify client JS parses & exposes EurekaPortalEngine cleanly in Node `vm`
+        const scripts = [...multiHtml.matchAll(/<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi)];
+        const multiDs = JSON.parse(scripts[0][1]);
+        const t1PortalObj = multiDs.topics.find((t) => t.topicId === 'T1');
+        assert.equal(t1PortalObj.explorationAdvisor.recommendedAxis, 'BALANCED_DUAL_TRACK');
+        const vmCtx = vm.createContext({});
+        vm.runInContext(scripts[1][1], vmCtx);
+        assert.ok(vmCtx.EurekaPortalEngine);
+
+        // 2. Single-topic isolated `explore.html` MUST strip/anonymize ALL sibling topic IDs & titles!
+        const isolatedTargets = [
+          built.controlIsolatedPaths.T1,
+          path.join(built.webProjectDir, 'topics', 'T1', 'explore.html'),
+          path.join(sb.ws, 'work', 'deliverables', 'paper-kit', 'results', 'explore.html'),
+        ];
+        for (const isoPath of isolatedTargets) {
+          assert.equal(fs.existsSync(isoPath), true, `Expected isolated explorer at ${isoPath}`);
+          const isoHtml = fs.readFileSync(isoPath, 'utf8');
+          const isoMatch = /<script id="eureka-portal-data" type="application\/json">([\s\S]*?)<\/script>/.exec(isoHtml);
+          assert.ok(isoMatch);
+          const isoDs = JSON.parse(isoMatch[1]);
+          assert.equal(isoDs.isolatedSingleTopic, true);
+          assert.equal(isoDs.topics.length, 1);
+          assert.equal(isoDs.topics[0].explorationAdvisor.recommendedAxis, 'BALANCED_DUAL_TRACK');
+          assert.deepEqual(isoDs.topics[0].explorationAdvisor.signals.queuedCandidateTopics, []);
+
+          for (const siblingSecret of [
+            'T2_STEALTH_SIBLING',
+            'T9_FUTURE_TOPIC',
+            'CANARY_T2_ORTHOGONAL_SPECULATIVE_DECODING',
+            'CANARY_T9_UNPUBLISHED_MOE_ROUTING',
+          ]) {
+            assert.equal(
+              isoHtml.includes(siblingSecret),
+              false,
+              `Isolated T1 explore.html ("${isoPath}") leaked sibling identifier "${siblingSecret}"!`
+            );
+          }
+        }
+
+        // Also test direct `collectTopicExplorationAdvisor` fallback synthesis when `bb.explorationAdvisor` is absent
+        const synthIso = collectTopicExplorationAdvisor({
+          topicId: 'T1',
+          bb: { completedRounds: 1, stagnationCounter: 0, status: 'ACTIVE' },
+          rounds: [{ round: 1, roundId: 'r01', layer: 'L2', operator: 'local_mutation' }],
+          portfolio: {
+            topics: [
+              { topicId: 'T1', status: 'ACTIVE' },
+              { topicId: 'T2_STEALTH_SIBLING', status: 'QUEUED', title: 'CANARY_T2_TITLE' },
+            ],
+          },
+          allDiscoveredTopicIds: ['T1', 'T2_STEALTH_SIBLING'],
+          isolatedMode: true,
+        });
+        assert.equal(synthIso.recommendedAxis, 'VERTICAL_METHOD_ITERATION');
+        assert.deepEqual(synthIso.signals.queuedCandidateTopics, []);
+        assert.equal(JSON.stringify(synthIso).includes('T2_STEALTH_SIBLING'), false);
+
+        // 3. Strict Layer 2a import boundary & 3-color DFS `CYCLES: []` check
+        const collectorSrc = fs.readFileSync(path.join(HOOKS_DIR, 'lib-portal-collector.mjs'), 'utf8');
+        const collectorImports = [...collectorSrc.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
+        assert.ok(collectorImports.length >= 3);
+        for (const imp of collectorImports) {
+          assert.ok(
+            imp.startsWith('node:') || imp === './lib-swarm-scope.mjs' || imp === './lib-swarm-diagnostics.mjs',
+            `Forbidden import "${imp}" inside Layer 2a lib-portal-collector.mjs`
+          );
+        }
+      }
+    );
+  } finally {
+    sb.cleanup();
+  }
+});
+

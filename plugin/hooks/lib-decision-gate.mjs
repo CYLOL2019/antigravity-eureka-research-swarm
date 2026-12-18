@@ -78,6 +78,8 @@ const DECISION_JARGON_REPLACEMENTS = [
   [/\bauditVerdict\b/g, '独立核查结论'],
   [/\bsanityChecked\b/g, '基础排错核验'],
   [/\bearlyStopAuthorized\b/g, '提前止损许可'],
+  [/\bexplorationAdvisor\b/g, '纵横探索态势诊断'],
+  [/\brecommendedAxis\b/g, '当前推荐推进主轴'],
 ];
 
 const DECISION_KIND_LABELS = {
@@ -1065,7 +1067,7 @@ function buildDefaultOptionsForKind(kind, context = {}) {
       return [
         {
           key: 'A',
-          label: '采纳实测改道方案，转向新定位的瓶颈切口推进下一轮（收益：直击真实瓶颈；代价：放弃旧猜想局部改动）',
+          label: '在当前课题内做纵向方法自迭代：转向实测新定位的瓶颈位点，结合最优分支与互补供体推进下一轮（收益：直击真实病根且不断血缘；代价：放弃旧局部设想）',
         },
         {
           key: 'B',
@@ -1087,7 +1089,7 @@ function buildDefaultOptionsForKind(kind, context = {}) {
           label:
             context?.alreadyConcluded === true
               ? `切换至备选课题${nextTopic}，但重新独立校准基线与评测范围（收益：基线更贴合新题；代价：额外一轮校准开销）`
-              : '暂不切题，在当前课题补做一轮边界排查实验（收益：再次确认上限；代价：额外消耗一轮预算）',
+              : '暂不切题，留在当前课题换用未尝试的正交机制层或互补分支融合再深挖一轮方法自迭代（收益：充分挖透纵向潜力；代价：多投入一轮预算）',
         },
         {
           key: 'C',
