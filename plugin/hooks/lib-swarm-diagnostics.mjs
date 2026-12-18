@@ -1355,11 +1355,13 @@ export function auditSwarmPostTurnInvariants({ mainRoot = process.cwd(), slug = 
               target.pid = null;
               target.updatedAt = nowIso;
               list.push({ name: item.name, deadPid: oldPid });
-              const leaseFile = path.join(stateRoot(), 'guards', 'active-cli-workers', `${oldPid}.json`);
-              try {
-                if (fs.existsSync(leaseFile)) fs.rmSync(leaseFile, { force: true });
-              } catch {
-                /* ignore */
+              if (Number.isInteger(oldPid) && oldPid > 0) {
+                const leaseFile = path.join(stateRoot(), 'guards', 'active-cli-workers', `${oldPid}.json`);
+                try {
+                  if (fs.existsSync(leaseFile)) fs.rmSync(leaseFile, { force: true });
+                } catch {
+                  /* ignore */
+                }
               }
             }
           }

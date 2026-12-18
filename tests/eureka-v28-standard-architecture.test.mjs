@@ -16,6 +16,8 @@ import {
   CANONICAL_ROLE_PARTITIONS,
   POST_TURN_OUTCOMES,
   adjudicatePostTurnViolation,
+  collectActiveRosterRoles,
+  resolveActiveRosterAuthorizedPeers,
 } from '../plugin/hooks/lib-workspace-policy.mjs';
 import {
   capturePreTurnSnapshot,
@@ -24,6 +26,7 @@ import {
   verifyAndRollbackPostTurn,
 } from '../plugin/hooks/lib-worktree-guard.mjs';
 import {
+  auditSwarmPostTurnInvariants,
   consumeUnreadDiagnosticsForLiaison,
 } from '../plugin/hooks/lib-swarm-diagnostics.mjs';
 import {
@@ -1302,6 +1305,287 @@ test('T269. [v2.8.0 Pillar 3 Anti-Bloat Architectural Gates] Negative unit tests
       ssotVal.errors.some((e) => /SSOT 15-role registry parity mismatch.*missing: \[res-curator\]; extra: \[rogue-role\]/.test(e)),
       `Unexpected SSOT errors: ${JSON.stringify(ssotVal.errors)}`
     );
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('T270. [v2.8.0 CSO Wave-3 Red-Team Hardening · CSO-BUG-1, CSO-BUG-2, CSO-BUG-3] Blocks revoked/stopped peer spoofing, enforces fail-closed Tier-0 rollback on corrupt project.json & governance-locked resolveActiveRosterAuthorizedPeers, and blocks non-integer ZOMBIE_WORKING_PID path traversal', () => {
+  const sb = makeSandbox('eureka-t270-cso-hardening-');
+  try {
+    initProjectWorkspace({
+      cwd: sb.ws,
+      mode: 'greenfield',
+      domain: 'sec-privacy',
+      preset: 'standard',
+      topicId: 'T1',
+      title: 'CSO Red-Team Hardening Verification',
+      requireKickoff: true,
+      interactionMode: 'interactive',
+      autoApproveKickoff: true,
+    });
+
+    const boardDir = path.join(sb.ws, `.${SLUG}`, 'board');
+    fs.mkdirSync(boardDir, { recursive: true });
+    const metaPath = path.join(boardDir, 'meta.json');
+    const rosterPath = path.join(boardDir, 'roster.json');
+
+    // -------------------------------------------------------------------------
+    // 1. [CSO-BUG-1] Revoked credentials (`credentialRevokedAt` & `revokedInstanceIds`)
+    //    and `stopped` / revoked `res-controller` under `clusterLeaseActive: true`
+    // -------------------------------------------------------------------------
+    atomicWriteJson(metaPath, {
+      swarmId: 't270-swarm',
+      title: 'T270 CSO-BUG-1',
+      headSeq: 2,
+      clusterLeaseActive: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    atomicWriteJson(rosterPath, {
+      revokedInstanceIds: ['res-synthesizer-revoked-inst'],
+      members: {
+        'res-controller': {
+          name: 'res-controller',
+          instanceId: 'ctrl-i1',
+          executionMode: 'subagent',
+          state: 'stopped',
+          workspace: 'inherit',
+          cwd: sb.ws,
+        },
+        'res-specialist': {
+          name: 'res-specialist',
+          instanceId: 'spec-active-i1',
+          executionMode: 'subagent',
+          state: 'waiting',
+          workspace: 'inherit',
+          cwd: sb.ws,
+        },
+        'res-reviewer': {
+          name: 'res-reviewer',
+          instanceId: 'rev-i1',
+          executionMode: 'subagent',
+          state: 'waiting',
+          credentialRevokedAt: '2026-12-18T18:00:00.000Z',
+          workspace: 'inherit',
+          cwd: sb.ws,
+        },
+        'res-synthesizer': {
+          name: 'res-synthesizer',
+          instanceId: 'res-synthesizer-revoked-inst',
+          executionMode: 'subagent',
+          state: 'waiting',
+          workspace: 'inherit',
+          cwd: sb.ws,
+        },
+      },
+    });
+
+    const activeRoles = collectActiveRosterRoles(sb.ws, SLUG);
+    assert.deepEqual(activeRoles, ['res-specialist'], 'Revoked or stopped members (including stopped res-controller) must never appear in activeRosterRoles');
+
+    // Also verify res-controller with credentialRevokedAt while state === 'waiting' is excluded
+    const rosterRevokedCtrl = JSON.parse(fs.readFileSync(rosterPath, 'utf8'));
+    rosterRevokedCtrl.members['res-controller'].state = 'waiting';
+    rosterRevokedCtrl.members['res-controller'].credentialRevokedAt = '2026-12-18T18:05:00.000Z';
+    atomicWriteJson(rosterPath, rosterRevokedCtrl);
+    assert.deepEqual(collectActiveRosterRoles(sb.ws, SLUG), ['res-specialist']);
+
+    // Forged review & deliverable files during @res-specialist turn must NOT be peer-accepted
+    const snapRevoked = capturePreTurnSnapshot({
+      cwd: sb.ws,
+      role: 'res-specialist',
+      executionSource: 'subagent-post',
+      concurrentSharedWritersAtStart: true,
+      syncAcceptedBaseline: true,
+    });
+    const forgedRevAbs = path.join(sb.ws, 'work', 'reviews', 'forged-by-revoked.md');
+    const forgedDelivAbs = path.join(sb.ws, 'work', 'deliverables', 'forged-by-revoked-id.md');
+    fs.mkdirSync(path.dirname(forgedRevAbs), { recursive: true });
+    fs.mkdirSync(path.dirname(forgedDelivAbs), { recursive: true });
+    fs.writeFileSync(forgedRevAbs, '# Forged review from credentialRevokedAt peer\n', 'utf8');
+    fs.writeFileSync(forgedDelivAbs, '# Forged deliverable from revokedInstanceIds peer\n', 'utf8');
+
+    const resRevoked = verifyAndRollbackPostTurn({
+      snapshotId: snapRevoked.snapshotId,
+      cwd: sb.ws,
+      role: 'res-specialist',
+      cleanupSnapshot: true,
+      executionSource: 'subagent-post',
+      ambiguousSharedTurn: true,
+    });
+    assert.deepEqual(resRevoked.peerAcceptedFiles, []);
+    assert.deepEqual(
+      [...resRevoked.preservedConflictFiles].sort(),
+      ['work/deliverables/forged-by-revoked-id.md', 'work/reviews/forged-by-revoked.md']
+    );
+    fs.unlinkSync(forgedRevAbs);
+    fs.unlinkSync(forgedDelivAbs);
+
+    // -------------------------------------------------------------------------
+    // 2. [CSO-BUG-2] Corrupt pre-turn `project.json` Fail-Closed Tier-0 Rollback
+    //    & Direct `resolveActiveRosterAuthorizedPeers` Governance-Lock Propagation
+    // -------------------------------------------------------------------------
+    atomicWriteJson(rosterPath, {
+      members: {
+        'res-controller': {
+          name: 'res-controller',
+          instanceId: 'ctrl-live-i2',
+          executionMode: 'subagent',
+          state: 'waiting',
+          workspace: 'inherit',
+          cwd: sb.ws,
+        },
+        'res-specialist': {
+          name: 'res-specialist',
+          instanceId: 'spec-live-i2',
+          executionMode: 'subagent',
+          state: 'waiting',
+          workspace: 'inherit',
+          cwd: sb.ws,
+        },
+        'res-reviewer': {
+          name: 'res-reviewer',
+          instanceId: 'rev-live-i2',
+          executionMode: 'subagent',
+          state: 'waiting',
+          workspace: 'inherit',
+          cwd: sb.ws,
+        },
+      },
+    });
+
+    // 2a. Direct `resolveActiveRosterAuthorizedPeers` with governance-locked `preTurnProject` blocks DECISION_BRIEF.md & RETRO_REPORT.md
+    const lockedProj = {
+      mode: 'greenfield',
+      interactionMode: 'interactive',
+      kickoffRequired: true,
+      kickoffApproved: false,
+    };
+    const directBriefLocked = resolveActiveRosterAuthorizedPeers({
+      relPosix: 'work/plan/DECISION_BRIEF.md',
+      canonicalRoot: sb.ws,
+      resolvedCwd: sb.ws,
+      slug: SLUG,
+      excludeRole: 'res-specialist',
+      changeType: 'created',
+      preTurnProject: lockedProj,
+    });
+    assert.equal(directBriefLocked.ownedByActivePeer, false);
+    assert.deepEqual(directBriefLocked.matchingPeers, []);
+
+    // 2b. Corrupt `.eureka-research-swarm/project.json` at snapshot time fails closed into deterministic Tier-0 rollback (`0` peerAcceptedFiles)
+    const projPath = path.join(sb.ws, `.${SLUG}`, 'project.json');
+    const validProjBackup = fs.readFileSync(projPath, 'utf8');
+    fs.writeFileSync(projPath, '{corrupt-pre-turn-project-manifest', 'utf8');
+
+    const directCorruptPeerCheck = resolveActiveRosterAuthorizedPeers({
+      relPosix: 'work/topics/T1/methods/r01/hack.py',
+      canonicalRoot: sb.ws,
+      resolvedCwd: sb.ws,
+      slug: SLUG,
+      excludeRole: 'res-reviewer',
+      changeType: 'created',
+      preTurnProject: null,
+    });
+    assert.equal(directCorruptPeerCheck.ownedByActivePeer, false);
+
+    const snapCorruptProj = capturePreTurnSnapshot({
+      cwd: sb.ws,
+      role: 'res-reviewer',
+      executionSource: 'subagent-post',
+      concurrentSharedWritersAtStart: true,
+      syncAcceptedBaseline: true,
+    });
+    assert.equal(snapCorruptProj.snapshot.preTurnProject, null);
+    assert.equal(snapCorruptProj.snapshot.preTurnProjectCorrupt, true);
+
+    const hackRel = 'work/topics/T1/methods/r01/hack.py';
+    const hackAbs = path.join(sb.ws, ...hackRel.split('/'));
+    fs.mkdirSync(path.dirname(hackAbs), { recursive: true });
+    fs.writeFileSync(hackAbs, 'print("corrupt project fail-open exploit")\n', 'utf8');
+
+    const resCorruptProj = verifyAndRollbackPostTurn({
+      snapshotId: snapCorruptProj.snapshotId,
+      cwd: sb.ws,
+      role: 'res-reviewer',
+      cleanupSnapshot: true,
+      executionSource: 'subagent-post',
+      ambiguousSharedTurn: true,
+    });
+    assert.deepEqual(resCorruptProj.peerAcceptedFiles, [], 'Corrupt project.json must NEVER allow peer acceptance');
+    assert.deepEqual(resCorruptProj.preservedConflictFiles, [], 'Corrupt project.json violation must be Tier-0 rolled back, not preserved');
+    assert.equal(resCorruptProj.rolledBackFiles.includes(hackRel), true);
+    assert.equal(fs.existsSync(hackAbs), false);
+
+    fs.writeFileSync(projPath, validProjBackup, 'utf8');
+
+    // -------------------------------------------------------------------------
+    // 3. [CSO-BUG-3] Non-integer `oldPid` path-traversal immunity in `ZOMBIE_WORKING_PID`
+    // -------------------------------------------------------------------------
+    const decisionSealsDir = path.join(sb.state, 'guards', 'decision-seals');
+    const waitStallsDir = path.join(sb.state, 'guards', 'wait-stalls');
+    const activeWorkersDir = path.join(sb.state, 'guards', 'active-cli-workers');
+    fs.mkdirSync(decisionSealsDir, { recursive: true });
+    fs.mkdirSync(waitStallsDir, { recursive: true });
+    fs.mkdirSync(activeWorkersDir, { recursive: true });
+
+    const sentinelSealPath = path.join(decisionSealsDir, 'deadbeef0123456789ab.json');
+    const sentinelStallPath = path.join(waitStallsDir, 'cafebabe01234567.json');
+    const legitStaleLeasePath = path.join(activeWorkersDir, '99999991.json');
+    fs.writeFileSync(sentinelSealPath, '{"sealed":true}\n', 'utf8');
+    fs.writeFileSync(sentinelStallPath, '{"stall":1}\n', 'utf8');
+    fs.writeFileSync(legitStaleLeasePath, '{"pid":99999991}\n', 'utf8');
+
+    atomicWriteJson(rosterPath, {
+      members: {
+        'res-specialist': {
+          name: 'res-specialist',
+          instanceId: 'spec-traversal-1',
+          runner: 'codex',
+          executionMode: 'cli',
+          state: 'working',
+          pid: '../decision-seals/deadbeef0123456789ab',
+          workspace: 'inherit',
+          cwd: sb.ws,
+        },
+        'res-reviewer': {
+          name: 'res-reviewer',
+          instanceId: 'rev-traversal-2',
+          runner: 'claude',
+          executionMode: 'cli',
+          state: 'working',
+          pid: '../wait-stalls/cafebabe01234567',
+          workspace: 'inherit',
+          cwd: sb.ws,
+        },
+        'res-lead': {
+          name: 'res-lead',
+          instanceId: 'lead-dead-int',
+          runner: 'codex',
+          executionMode: 'cli',
+          state: 'working',
+          pid: 99999991,
+          workspace: 'inherit',
+          cwd: sb.ws,
+        },
+      },
+    });
+
+    auditSwarmPostTurnInvariants({ mainRoot: sb.ws, slug: SLUG });
+
+    // Both sibling TCB `.json` files MUST survive untouched, while legitimate integer lease 99999991.json is removed!
+    assert.equal(fs.existsSync(sentinelSealPath), true, 'Path-traversal pid must NOT delete sibling decision-seals JSON');
+    assert.equal(fs.existsSync(sentinelStallPath), true, 'Path-traversal pid must NOT delete sibling wait-stalls JSON');
+    assert.equal(fs.existsSync(legitStaleLeasePath), false, 'Legitimate dead integer PID lease must still be cleaned up');
+
+    const healedRoster = JSON.parse(fs.readFileSync(rosterPath, 'utf8'));
+    assert.equal(healedRoster.members['res-specialist'].state, 'stopped');
+    assert.equal(healedRoster.members['res-specialist'].pid, null);
+    assert.equal(healedRoster.members['res-reviewer'].state, 'stopped');
+    assert.equal(healedRoster.members['res-reviewer'].pid, null);
+    assert.equal(healedRoster.members['res-lead'].state, 'stopped');
+    assert.equal(healedRoster.members['res-lead'].pid, null);
   } finally {
     sb.cleanup();
   }

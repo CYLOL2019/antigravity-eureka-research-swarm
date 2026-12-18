@@ -820,6 +820,7 @@ export function capturePreTurnSnapshot({
   }
 
   const projState = readProjectConfig(resolvedCwd, slug);
+  const preTurnProjectCorrupt = Boolean(projState.exists && projState.corrupt);
   const preTurnProject = projState.exists && !projState.corrupt ? projState.project : null;
   const preTurnOwnershipMap = readCurrentOwnershipMapSafe(resolvedCwd);
 
@@ -862,6 +863,7 @@ export function capturePreTurnSnapshot({
     createdAtMs: nowMs,
     createdAt: new Date(nowMs).toISOString(),
     preTurnProject,
+    preTurnProjectCorrupt,
     preTurnOwnershipMap,
     files,
     symlinks,
@@ -999,6 +1001,16 @@ export function verifyAndRollbackPostTurn({
   const oldFiles = isPlainObject(snap.files) ? snap.files : {};
   const oldSymlinks = isPlainObject(snap.symlinks) ? snap.symlinks : {};
   const oldDirs = isPlainObject(snap.dirs) ? snap.dirs : {};
+  const projManifestRel = `.${slug}/project.json`;
+  const effectivePreTurnProjectCorrupt =
+    !isPlainObject(effectivePreTurnProject) &&
+    Boolean(
+      snap.preTurnProjectCorrupt ||
+        Object.hasOwn(oldFiles, projManifestRel) ||
+        (acceptedFiles && Object.hasOwn(acceptedFiles, projManifestRel)) ||
+        readProjectConfig(canonicalRoot, slug).corrupt
+    );
+  const effectivePreTurnProjectArg = effectivePreTurnProjectCorrupt ? undefined : effectivePreTurnProject;
   const oldDirSet = new Set(Object.keys(oldDirs));
   const effectiveKeepDirSet = acceptedDirs ? new Set([...oldDirSet, ...Object.keys(acceptedDirs)]) : new Set(oldDirSet);
   const current = scanGuardedWorkspaceTree(resolvedCwd, slug, false, { onlyControlPlane });
@@ -1106,7 +1118,8 @@ export function verifyAndRollbackPostTurn({
     const baselineEntryForAppend = epochAdvanced && acceptedFiles ? accEntry : oldEntry;
     const preRetroLocked = isPlainObject(effectivePreTurnProject?.pendingRetroApproval);
     const preGovernanceLocked = Boolean(
-      isPlainObject(effectivePreTurnProject?.pendingUserDecision) ||
+      effectivePreTurnProjectCorrupt ||
+        isPlainObject(effectivePreTurnProject?.pendingUserDecision) ||
         preRetroLocked ||
         (effectivePreTurnProject?.kickoffRequired === true && effectivePreTurnProject?.kickoffApproved !== true)
     );
@@ -1156,7 +1169,7 @@ export function verifyAndRollbackPostTurn({
         toolName,
         appendMode,
         explicitRole: effectiveRole || 'coordinator',
-        _preTurnProject: effectivePreTurnProject,
+        _preTurnProject: effectivePreTurnProjectArg,
         _preTurnOwnershipMap: effectivePreTurnOwnershipMap !== null ? effectivePreTurnOwnershipMap : undefined,
         _skipDiskRawExistCheck: skipDiskRawExistCheck,
       });
@@ -1211,7 +1224,7 @@ export function verifyAndRollbackPostTurn({
         oldEntry,
         accEntry,
         preGovernanceLocked,
-        preTurnProject: effectivePreTurnProject,
+        preTurnProject: effectivePreTurnProjectArg,
         preTurnOwnershipMap: effectivePreTurnOwnershipMap,
         onlyControlPlane,
         isIsolatedWorktree,
@@ -1358,7 +1371,7 @@ export function verifyAndRollbackPostTurn({
         toolName: 'write_file',
         appendMode: false,
         explicitRole: effectiveRole || 'coordinator',
-        _preTurnProject: effectivePreTurnProject,
+        _preTurnProject: effectivePreTurnProjectArg,
         _preTurnOwnershipMap: effectivePreTurnOwnershipMap !== null ? effectivePreTurnOwnershipMap : undefined,
         _skipDiskRawExistCheck: true,
       });
@@ -1415,7 +1428,7 @@ export function verifyAndRollbackPostTurn({
         toolName: 'edit_file',
         appendMode: false,
         explicitRole: effectiveRole || 'coordinator',
-        _preTurnProject: effectivePreTurnProject,
+        _preTurnProject: effectivePreTurnProjectArg,
         _preTurnOwnershipMap: effectivePreTurnOwnershipMap !== null ? effectivePreTurnOwnershipMap : undefined,
         _skipDiskRawExistCheck: true,
       });

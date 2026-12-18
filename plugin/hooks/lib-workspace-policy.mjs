@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   FORBIDDEN_OBJECT_KEYS, VALID_RETRO_MODES, areAllRosterMembersTerminated, baseShardRole, checkSwarmOwnership,
-  isCuratorRole, isPlainObject, isReproducerRole, isVerifierRole, pluginSlug, validateProjectManifestObject,
+  isCuratorRole, isPlainObject, isReproducerRole, isVerifierRole, pluginSlug, readProjectConfig, validateProjectManifestObject,
 } from './lib-swarm-scope.mjs';
 
 const ROLE_PARTITION_SPECS = [
@@ -88,7 +88,7 @@ export const CONTROL_ARTIFACT_DESCRIPTORS = Object.freeze([
 ]);
 
 const GLOBAL_TIER0_REASON_RE =
-  /Round-Seal Immutability Guard|Baseline & Referee Lock Guard|Baseline Lock Guard|Mounted Read-Only Guard|Read-Only Mounted Data Guard|KICKOFF_APPROVAL_REQUIRED|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED|DECISION_GOVERNANCE_TAMPERED|RETRO_GOVERNANCE_TAMPERED|DECISION_TOKEN_TAMPERED|SELF_APPROVAL_SAME_TURN_BLOCKED|FORBIDDEN_WORKER_GOVERNANCE_APPROVAL|FORBIDDEN_WORKER_RETRO_PROPOSAL/i;
+  /Round-Seal Immutability Guard|Baseline & Referee Lock Guard|Baseline Lock Guard|Mounted Read-Only Guard|Read-Only Mounted Data Guard|KICKOFF_APPROVAL_REQUIRED|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED|DECISION_GOVERNANCE_TAMPERED|RETRO_GOVERNANCE_TAMPERED|DECISION_TOKEN_TAMPERED|SELF_APPROVAL_SAME_TURN_BLOCKED|FORBIDDEN_WORKER_GOVERNANCE_APPROVAL|FORBIDDEN_WORKER_RETRO_PROPOSAL|Corrupt project manifest|Unreadable project manifest|Corrupt ownership manifest|Corrupt worktree-link|Unreadable worktree-link/i;
 
 function safeLstat(targetPath) {
   try { return fs.lstatSync(targetPath); } catch { return null; }
@@ -496,25 +496,63 @@ export function collectActiveRosterRoles(canonicalRoot, slug = pluginSlug()) {
   const boardDir = path.join(path.resolve(canonicalRoot), `.${slug}`, 'board');
   const roster = readJsonObjectSafe(path.join(boardDir, 'roster.json'));
   const meta = readJsonObjectSafe(path.join(boardDir, 'meta.json'));
+  const revokedSet = new Set(
+    Array.isArray(roster?.revokedInstanceIds)
+      ? roster.revokedInstanceIds.filter((x) => typeof x === 'string' && x.trim())
+      : []
+  );
   const active = new Set();
-  const killed = new Set();
+  const inactiveOrRevoked = new Set();
   if (roster && isPlainObject(roster.members)) {
     for (const [rawName, m] of Object.entries(roster.members)) {
       if (FORBIDDEN_OBJECT_KEYS.has(rawName) || !isPlainObject(m)) continue;
       const norm = String(rawName).trim().replace(/^@+/, '').toLowerCase();
       if (!norm) continue;
-      if (m.state === 'killed') killed.add(norm);
-      else if (m.state !== 'stopped') active.add(norm);
+      const isRevokedOrInactive =
+        m.state === 'killed' ||
+        m.state === 'stopped' ||
+        Boolean(m.credentialRevokedAt) ||
+        (typeof m.instanceId === 'string' && Boolean(m.instanceId) && revokedSet.has(m.instanceId));
+      if (isRevokedOrInactive) inactiveOrRevoked.add(norm);
+      else active.add(norm);
     }
   }
   const staleTerminated = meta?.manualLeaseOverride !== true && areAllRosterMembersTerminated(roster);
-  if (meta?.clusterLeaseActive === true && !killed.has('res-controller') && !staleTerminated) active.add('res-controller');
+  if (meta?.clusterLeaseActive === true && !inactiveOrRevoked.has('res-controller') && !staleTerminated) {
+    active.add('res-controller');
+  }
   return [...active];
 }
 
 export function resolveActiveRosterAuthorizedPeers(opts = {}) {
-  const { relPosix = '', canonicalRoot = process.cwd(), resolvedCwd = canonicalRoot, slug = pluginSlug(), excludeRole = '', changeType = 'created', isPureRawAppend = false, preTurnProject = undefined, preTurnOwnershipMap = undefined, activeRosterRoles = null } = opts;
-  if (changeType === 'deleted' || typeof relPosix !== 'string' || !relPosix.startsWith('work/') || classifyGlobalTier0Violation({ relPosix, slug, isPureRawAppend })) {
+  const { relPosix = '', canonicalRoot = process.cwd(), resolvedCwd = canonicalRoot, slug = pluginSlug(), excludeRole = '', changeType = 'created', isPureRawAppend = false, preGovernanceLocked, preTurnProject = undefined, preTurnOwnershipMap = undefined, activeRosterRoles = null } = opts;
+  if (changeType === 'deleted' || typeof relPosix !== 'string' || !relPosix.startsWith('work/')) {
+    return { ownedByActivePeer: false, matchingPeers: [] };
+  }
+  const effectiveProjArg =
+    preTurnProject === null
+      ? safeLstat(path.join(path.resolve(canonicalRoot), `.${slug}`, 'project.json'))
+        ? undefined
+        : null
+      : preTurnProject;
+  const projState = isPlainObject(effectiveProjArg)
+    ? { exists: true, corrupt: false, project: effectiveProjArg }
+    : effectiveProjArg === null
+      ? { exists: false, corrupt: false, project: null }
+      : readProjectConfig(canonicalRoot, slug);
+  if (projState.exists && projState.corrupt) {
+    return { ownedByActivePeer: false, matchingPeers: [] };
+  }
+  const projObj = projState.project;
+  const effectiveGovLocked =
+    preGovernanceLocked !== undefined
+      ? Boolean(preGovernanceLocked)
+      : Boolean(
+          isPlainObject(projObj?.pendingUserDecision) ||
+            isPlainObject(projObj?.pendingRetroApproval) ||
+            (projObj?.kickoffRequired === true && projObj?.kickoffApproved !== true)
+        );
+  if (classifyGlobalTier0Violation({ relPosix, slug, isPureRawAppend, preGovernanceLocked: effectiveGovLocked })) {
     return { ownedByActivePeer: false, matchingPeers: [] };
   }
   const excludeNorm = String(excludeRole || '').trim().replace(/^@+/, '').toLowerCase();
@@ -533,7 +571,7 @@ export function resolveActiveRosterAuthorizedPeers(opts = {}) {
   const toolName = changeType === 'created' || isPureRawAppend ? 'write_file' : 'edit_file';
   const appendMode = Boolean(changeType === 'modified' && isPureRawAppend);
   const matchingPeers = candidatePeers.filter((peerName) =>
-    checkSwarmOwnership({ filePath: relPosix, cwd: resolvedCwd, toolName, appendMode, explicitRole: peerName, _preTurnProject: preTurnProject, _preTurnOwnershipMap: effectiveOwnershipMap, _skipDiskRawExistCheck: true }).allowed
+    checkSwarmOwnership({ filePath: relPosix, cwd: resolvedCwd, toolName, appendMode, explicitRole: peerName, _preTurnProject: effectiveProjArg, _preTurnOwnershipMap: effectiveOwnershipMap, _skipDiskRawExistCheck: true }).allowed
   );
   return { ownedByActivePeer: matchingPeers.length > 0, matchingPeers };
 }
@@ -564,7 +602,7 @@ export function adjudicatePostTurnViolation(opts = {}) {
     else return rollbackOutcome(POST_TURN_OUTCOMES.ROLLBACK_CONFIRMED_SELF, 'exclusive-auditor-invariant');
   }
   if (!forbidStaleWorkRollback && changeType !== 'deleted') {
-    const peerRes = resolveActiveRosterAuthorizedPeers({ relPosix, canonicalRoot, resolvedCwd, slug, excludeRole: normRole, changeType, isPureRawAppend, preTurnProject, preTurnOwnershipMap, activeRosterRoles });
+    const peerRes = resolveActiveRosterAuthorizedPeers({ relPosix, canonicalRoot, resolvedCwd, slug, excludeRole: normRole, changeType, isPureRawAppend, preGovernanceLocked, preTurnProject, preTurnOwnershipMap, activeRosterRoles });
     if (peerRes.ownedByActivePeer) {
       return { outcome: POST_TURN_OUTCOMES.ACCEPT_ACTIVE_PEER_CONCURRENT_ARTIFACT, confirmed: false, attributionSource: unconfirmedSource, ownedByActivePeer: true, matchingPeers: peerRes.matchingPeers };
     }

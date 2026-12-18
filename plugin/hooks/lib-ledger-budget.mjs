@@ -1683,13 +1683,26 @@ export function parseDataManifestInvariantsStrict(dmObj) {
   return { ok: true, canonicalTestCount, canonicalTestIdsSha256 };
 }
 
+const plainJsonStatCache = new Map();
+
 export function readJsonPlainOrThrow(filePath, code, label) {
-  const lst = safeLstat(filePath);
+  let lst = null;
+  try {
+    lst = fs.lstatSync(filePath, { bigint: true });
+  } catch {
+    lst = null;
+  }
   if (!lst) {
     throw makeError(code, `${label} not found at "${filePath}". Run "project-init" first.`);
   }
   if (lst.isSymbolicLink() || !lst.isFile()) {
     throw makeError(`CORRUPT_${code}`, `${label} ("${filePath}") cannot be a symbolic link or non-file.`);
+  }
+  const absKey = path.resolve(filePath);
+  const statKey = `${lst.ino}\0${lst.size}\0${lst.mtimeNs}\0${lst.ctimeNs}`;
+  const prev = plainJsonStatCache.get(absKey);
+  if (prev && prev.statKey === statKey) {
+    return structuredClone(prev.parsed);
   }
   let parsed;
   try {
@@ -1700,6 +1713,8 @@ export function readJsonPlainOrThrow(filePath, code, label) {
   if (!isPlainObject(parsed)) {
     throw makeError(`CORRUPT_${code}`, `${label} ("${filePath}") must be a JSON object.`);
   }
+  if (plainJsonStatCache.size > 128) plainJsonStatCache.clear();
+  plainJsonStatCache.set(absKey, { statKey, parsed: structuredClone(parsed) });
   return parsed;
 }
 
