@@ -197,6 +197,16 @@ function decodeQuotedOrEscapedPatchPath(rawToken) {
             i += step;
             continue;
           }
+          if ((next === 'x' || next === 'X') && i + 3 < s.length && /^[0-9a-fA-F]{2}$/.test(s.slice(i + 2, i + 4))) {
+            bytes.push(parseInt(s.slice(i + 2, i + 4), 16) & 0xff);
+            i += 4;
+            continue;
+          }
+          if (next === 'u' && i + 5 < s.length && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) {
+            out += flushBytes() + String.fromCharCode(parseInt(s.slice(i + 2, i + 6), 16));
+            i += 6;
+            continue;
+          }
           out += flushBytes();
           const map = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', '\\': '\\', '"': '"' };
           out += Object.hasOwn(map, next) ? map[next] : next;
@@ -257,6 +267,43 @@ function splitDiffGitPaths(restLine) {
   return tokens;
 }
 
+const MAX_PATCH_ADDED_CONTENT_CHARS = 262144;
+
+function collectPatchAddedBody(lines, startIdx, mode) {
+  let cursor = startIdx;
+  if (mode === 'diff-git') {
+    while (cursor < lines.length) {
+      const l = lines[cursor];
+      if (/^diff --git\s+/.test(l) || /^\*\*\*\s+(?:Add File|Update File|Delete File|Move to|End Patch)\b/.test(l)) {
+        return undefined;
+      }
+      cursor++;
+      if (/^\+\+\+\s+/.test(l)) break;
+    }
+  }
+  const added = [];
+  let totalChars = 0;
+  for (let k = cursor; k < lines.length; k++) {
+    const l = lines[k];
+    if (/^\*\*\*\s+(?:Add File|Update File|Delete File|Move to|End Patch)\b/.test(l) || /^diff --git\s+/.test(l)) {
+      break;
+    }
+    if (mode !== 'v4a' && /^---\s+.+/.test(l) && k + 1 < lines.length && /^\+\+\+\s+.+/.test(lines[k + 1])) {
+      break;
+    }
+    if (mode !== 'v4a' && (/^@@\b/.test(l) || /^\\\s/.test(l))) {
+      continue;
+    }
+    if (l.startsWith('+')) {
+      const bodyLine = l.slice(1);
+      totalChars += bodyLine.length + (added.length > 0 ? 1 : 0);
+      if (totalChars > MAX_PATCH_ADDED_CONTENT_CHARS) return undefined;
+      added.push(bodyLine);
+    }
+  }
+  return added.length > 0 ? added.join('\n') : undefined;
+}
+
 /**
  * Extracts all target file operations from a Codex / OpenCode / Git `apply_patch` body.
  * Parses V4A headers (`*** Add|Update|Delete File:`, `*** Move to:`), `diff --git`,
@@ -268,18 +315,22 @@ export function extractApplyPatchPaths(rawPatchText) {
   const results = [];
   const seen = new Set();
 
-  const recordCandidate = (rawPath, op, normalizedTool) => {
+  const recordCandidate = (rawPath, op, normalizedTool, addedContent) => {
     const decoded = decodeQuotedOrEscapedPatchPath(rawPath);
     for (const filePath of expandPatchPathVariants(decoded)) {
       const dedupeKey = `${normalizedTool}::${filePath}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
-      results.push({
+      const item = {
         filePath,
         toolName: normalizedTool,
         appendMode: false,
         patchOp: op,
-      });
+      };
+      if (typeof addedContent === 'string') {
+        item.addedContent = addedContent;
+      }
+      results.push(item);
     }
   };
 
@@ -296,7 +347,8 @@ export function extractApplyPatchPaths(rawPatchText) {
     if (v4a) {
       inHunk = false;
       const op = v4a[1];
-      recordCandidate(v4a[2], op, op === 'Add File' ? 'write_file' : 'edit_file');
+      const addedBody = op === 'Add File' ? collectPatchAddedBody(lines, idx + 1, 'v4a') : undefined;
+      recordCandidate(v4a[2], op, op === 'Add File' ? 'write_file' : 'edit_file', addedBody);
       continue;
     }
 
@@ -305,8 +357,9 @@ export function extractApplyPatchPaths(rawPatchText) {
       inHunk = false;
       const nextLines = lines.slice(idx + 1, idx + 6);
       const isNewFile = nextLines.some((nl) => /^new file mode\b/.test(nl) || /^---\s+\/?dev\/null\b/.test(nl));
+      const addedBody = isNewFile ? collectPatchAddedBody(lines, idx + 1, 'diff-git') : undefined;
       for (const tok of splitDiffGitPaths(diffGit[1])) {
-        recordCandidate(tok, isNewFile ? 'Add File' : 'Update File', isNewFile ? 'write_file' : 'edit_file');
+        recordCandidate(tok, isNewFile ? 'Add File' : 'Update File', isNewFile ? 'write_file' : 'edit_file', addedBody);
       }
       continue;
     }
@@ -322,10 +375,10 @@ export function extractApplyPatchPaths(rawPatchText) {
       const nextPlus = idx + 1 < lines.length ? /^\+\+\+\s+(.+?)\s*$/.exec(lines[idx + 1]) : null;
       if (unifiedMinus && nextPlus) {
         const oldDecoded = decodeQuotedOrEscapedPatchPath(unifiedMinus[1]);
-        const newDecoded = decodeQuotedOrEscapedPatchPath(nextPlus[1]);
         const isAdd = oldDecoded === '/dev/null' || oldDecoded === 'dev/null';
+        const addedBody = isAdd ? collectPatchAddedBody(lines, idx + 2, 'unified') : undefined;
         if (!isAdd) recordCandidate(unifiedMinus[1], 'Update File', 'edit_file');
-        recordCandidate(nextPlus[1], isAdd ? 'Add File' : 'Update File', isAdd ? 'write_file' : 'edit_file');
+        recordCandidate(nextPlus[1], isAdd ? 'Add File' : 'Update File', isAdd ? 'write_file' : 'edit_file', addedBody);
         idx++;
       }
     }
@@ -439,6 +492,7 @@ export function extractPreWriteTargets(payload = {}, host = 'antigravity') {
     if (typeof payload.args.patch === 'string') candidatePatchStrings.push(payload.args.patch);
     if (typeof payload.args.patchText === 'string') candidatePatchStrings.push(payload.args.patchText);
     if (typeof payload.args.command === 'string') candidatePatchStrings.push(payload.args.command);
+    else if (Array.isArray(payload.args.command)) candidatePatchStrings.push(payload.args.command.map(String).join('\n'));
   }
   if (typeof payload.patch === 'string') candidatePatchStrings.push(payload.patch);
   if (typeof payload.input === 'string') candidatePatchStrings.push(payload.input);

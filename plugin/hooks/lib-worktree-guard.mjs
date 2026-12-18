@@ -24,6 +24,7 @@ import {
   readProjectConfig,
   readWorktreeLink,
   resolveCanonicalProjectRoot,
+  sanitizeAcceptedWorkspaceRelPath,
   stateRoot,
 } from './lib-swarm-scope.mjs';
 import {
@@ -517,6 +518,11 @@ export function commitAcceptedWorkspaceState(
   const resolvedCwd = path.resolve(cwd);
   const targetFile = acceptedTreeFilePath(resolvedCwd);
   const prev = readAcceptedWorkspaceState(resolvedCwd);
+  try {
+    if (fs.lstatSync(resolvedCwd).isSymbolicLink()) return prev;
+  } catch {
+    if (!Array.isArray(deletedPaths)) return prev;
+  }
   const prevEpoch = typeof prev?.epoch === 'number' && prev.epoch >= 0 ? prev.epoch : 0;
 
   if (!Array.isArray(onlyPaths) && !Array.isArray(onlyDirs) && !Array.isArray(deletedPaths)) {
@@ -566,12 +572,23 @@ export function commitAcceptedWorkspaceState(
     return record;
   }
 
-  const updList = Array.isArray(onlyPaths) ? onlyPaths.filter((p) => typeof p === 'string' && p && !FORBIDDEN_OBJECT_KEYS.has(p)) : [];
-  const dirList = Array.isArray(onlyDirs) ? onlyDirs.filter((d) => typeof d === 'string' && d && !FORBIDDEN_OBJECT_KEYS.has(d)) : [];
-  const delList = Array.isArray(deletedPaths)
-    ? deletedPaths.filter((p) => typeof p === 'string' && p && !FORBIDDEN_OBJECT_KEYS.has(p))
-    : [];
-  if (updList.length === 0 && dirList.length === 0 && delList.length === 0 && prev) {
+  const sanitizeUniqueList = (arr, opts) => {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of arr) {
+      const clean = sanitizeAcceptedWorkspaceRelPath(resolvedCwd, item, opts);
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+    return out;
+  };
+  const updList = sanitizeUniqueList(onlyPaths, { expectDir: false });
+  const dirList = sanitizeUniqueList(onlyDirs, { expectDir: true });
+  const delList = sanitizeUniqueList(deletedPaths, { allowMissingLeaf: true });
+  if (updList.length === 0 && dirList.length === 0 && delList.length === 0) {
     return prev;
   }
 
@@ -581,16 +598,15 @@ export function commitAcceptedWorkspaceState(
 
   for (const dirRel of dirList) {
     if (shouldSkipRelativePath(dirRel, slug)) continue;
-    const absDir = path.join(resolvedCwd, ...dirRel.split('/'));
     try {
-      const st = fs.lstatSync(absDir);
-      if (st.isSymbolicLink() || !st.isDirectory()) continue;
       const parts = dirRel.split('/');
       let accDir = '';
       for (let i = 0; i < parts.length; i++) {
         accDir = accDir ? `${accDir}/${parts[i]}` : parts[i];
         if (!Object.hasOwn(nextDirs, accDir)) {
-          nextDirs[accDir] = fs.lstatSync(path.join(resolvedCwd, ...accDir.split('/'))).mode & 0o777;
+          const dSt = fs.lstatSync(path.join(resolvedCwd, ...accDir.split('/')));
+          if (dSt.isSymbolicLink() || !dSt.isDirectory()) break;
+          nextDirs[accDir] = dSt.mode & 0o777;
           changed = true;
         }
       }

@@ -98,6 +98,9 @@ function safeHasActiveWorkspaceGuard(cwd, sessionId) {
 
 function extractProposedWriteContent(payload, target, targetsCount) {
   if (!target || target.toolName !== 'write_file') return undefined;
+  if (typeof target.addedContent === 'string' && target.addedContent.length <= 262144) {
+    return target.addedContent;
+  }
   if (targetsCount === 1) {
     const candidates = [
       payload?.tool_input?.content,
@@ -111,32 +114,6 @@ function extractProposedWriteContent(payload, target, targetsCount) {
     ];
     for (const c of candidates) {
       if (typeof c === 'string' && c.length <= 262144) return c;
-    }
-  }
-  if (target.patchOp === 'Add File' && /\.json$/i.test(target.filePath)) {
-    const ti = payload?.tool_input;
-    const rawPatch =
-      (typeof ti === 'string' ? ti : ti?.command ?? ti?.input ?? ti?.patch ?? ti?.patchText) ??
-      payload?.args?.patch ??
-      payload?.args?.patchText ??
-      payload?.patch ??
-      payload?.input;
-    if (typeof rawPatch === 'string' && rawPatch.length <= 262144) {
-      const lines = rawPatch.split(/\r?\n/);
-      let capturing = false;
-      const added = [];
-      for (const line of lines) {
-        const hdr = /^\*\*\*\s+(Add File|Update File|Delete File|Move to|End Patch)\b(?::\s*(.+?))?\s*$/.exec(line);
-        if (hdr) {
-          if (capturing) break;
-          if (hdr[1] === 'Add File' && hdr[2] && hdr[2].trim().replace(/^["']|["']$/g, '') === target.filePath) {
-            capturing = true;
-          }
-          continue;
-        }
-        if (capturing && line.startsWith('+')) added.push(line.slice(1));
-      }
-      if (added.length > 0) return added.join('\n');
     }
   }
   return undefined;

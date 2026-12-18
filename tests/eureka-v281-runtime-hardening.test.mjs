@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 
+import { verifySpecialistEmpiricalArtifacts } from '../plugin/hooks/lib-evidence-policy.mjs';
 import { encodeStopDecision } from '../plugin/hooks/lib-hook-adapter.mjs';
 import {
   SWARM_CLUSTER_ACTIVE_DIRECTIVE,
@@ -15,6 +16,7 @@ import {
   readBoardMeta,
   readBoardRoster,
   withBoardLock,
+  writeBoardRoster,
 } from '../plugin/hooks/lib-board-store.mjs';
 import {
   drainReactorPendingTurns,
@@ -26,7 +28,13 @@ import {
   pluginSlug,
 } from '../plugin/hooks/lib-swarm-scope.mjs';
 import {
+  commitCliAcceptedPathsSafe,
+  normalizeCliAcceptedPaths,
+} from '../plugin/hooks/lib-workspace-layout.mjs';
+import {
   capturePreTurnSnapshot,
+  commitAcceptedWorkspaceState,
+  guardsDir,
   readAcceptedWorkspaceState,
   verifyAndRollbackPostTurn,
 } from '../plugin/hooks/lib-worktree-guard.mjs';
@@ -1211,6 +1219,280 @@ test('T280. [v2.8.1 Codex Multi-Alias Shell Lease Guard] evaluatePreBashGuard (-
       }
     );
     assert.equal(govRes.allowed, true);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+// ============================================================================
+// T281. Wave-3 Red-Team & Boundary Hardening (CSO #359 R1..R4 + QA #360 QA-B1)
+// ============================================================================
+
+test('T281. [v2.8.1 Wave-3 Red-Team & Boundary Hardening] Blocks R1 accepted-trees traversal & junction poisoning, R4 symlinked control-plane nesting, R2 mixed Mode-B SubagentStop mis-binding, R3/QA-B1 array/escaped/unified-diff apply_patch raw placeholders, and R3 symlinked/forged/malformed evidence bypasses', () => {
+  const sb = makeSandbox('eureka-t281-wave3-redteam-');
+  const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+  try {
+    // --- 1. Vector R1 (R1.1..R1.3): accepted-trees traversal & ancestor junction/symlink poisoning ---
+    const wsR1 = path.join(sb.root, 'ws-r1');
+    const outsideR1 = path.join(sb.root, 'outside-r1');
+    fs.mkdirSync(path.join(wsR1, 'work'), { recursive: true });
+    fs.mkdirSync(path.join(outsideR1, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(outsideR1, 'sub', 'secret.txt'), 'TOP_SECRET_OUTSIDE_BYTES\n', 'utf8');
+
+    commitAcceptedWorkspaceState(wsR1, {
+      onlyPaths: ['../outside-r1/sub/secret.txt', '..\\outside-r1\\sub\\secret.txt'],
+      onlyDirs: ['../outside-r1/sub', '..\\outside-r1\\sub'],
+    });
+    assert.equal(readAcceptedWorkspaceState(wsR1, SLUG), null);
+    const blobsDir = path.join(guardsDir(), 'blobs');
+    const blobCountAfterTraversal = fs.existsSync(blobsDir) ? fs.readdirSync(blobsDir).length : 0;
+    assert.equal(blobCountAfterTraversal, 0, 'External ../ traversal file must NEVER be backed up into guards/blobs/');
+
+    const juncParent = path.join(wsR1, 'work', 'junc_parent');
+    fs.symlinkSync(outsideR1, juncParent, dirLinkType);
+    assert.deepEqual(normalizeCliAcceptedPaths(wsR1, ['work/junc_parent/sub/secret.txt']), []);
+    commitCliAcceptedPathsSafe(wsR1, SLUG, ['work/junc_parent/sub/secret.txt'], ['work/junc_parent/sub']);
+    commitAcceptedWorkspaceState(wsR1, {
+      onlyPaths: ['work/junc_parent/sub/secret.txt'],
+      onlyDirs: ['work/junc_parent/sub'],
+      deletedPaths: ['work/junc_parent/sub/deleted.txt'],
+    });
+    assert.equal(readAcceptedWorkspaceState(wsR1, SLUG), null);
+
+    // --- 2. Vector R4 (R4.2): realpath ancestor check blocks symlink/junction alias into control plane ---
+    const wsR4 = path.join(sb.root, 'ws-r4');
+    initProjectWorkspace({ cwd: wsR4, topic: 'T1', title: 'R4 Canonical Project', domain: 'systems-net' });
+    const realScopesDir = path.join(wsR4, `.${SLUG}`, 'scopes');
+    fs.mkdirSync(realScopesDir, { recursive: true });
+    const aliasLink = path.join(sb.root, 'outside-scopes-alias');
+    fs.symlinkSync(realScopesDir, aliasLink, dirLinkType);
+
+    assert.throws(
+      () =>
+        initProjectWorkspace({
+          cwd: path.join(aliasLink, 'T16'),
+          topic: 'T16',
+          title: 'Symlinked Nested Control Plane Bypass Attempt',
+          domain: 'systems-net',
+        }),
+      (err) => err && err.code === 'NESTED_CONTROL_PLANE_WORKSPACE_FORBIDDEN'
+    );
+    assert.equal(fs.existsSync(path.join(realScopesDir, 'T16', 'work')), false);
+
+    // --- 3. Vector R2 (R2.3): mixed working + waiting concurrent Mode-B subagents never cross-bind ---
+    const wsR2 = path.join(sb.root, 'ws-r2');
+    process.env.EUREKA_MOCK_RUNNERS_JSON = '{}';
+    initProjectWorkspace({ cwd: wsR2, topic: 'T1', title: 'R2 Concurrent Mode B', domain: 'ai-ml', requireKickoff: false });
+    handleSwarmAction({
+      action: 'add',
+      cwd: wsR2,
+      name: 'res-specialist-1',
+      brief: `[swarm:${SLUG}] Run S0 smoke.`,
+      spawnReactorInProcess: false,
+    });
+    handleSwarmAction({
+      action: 'add',
+      cwd: wsR2,
+      name: 'res-librarian',
+      brief: `[swarm:${SLUG}] Survey open SOTA baselines.`,
+      spawnReactorInProcess: false,
+    });
+    const bDirR2 = boardDirPath(wsR2, SLUG);
+    withBoardLock(bDirR2, () => {
+      const roster = readBoardRoster(bDirR2);
+      roster.members['res-specialist-1'].state = 'working';
+      roster.members['res-specialist-1'].snapshotActiveTurn = true;
+      roster.members['res-librarian'].state = 'waiting';
+      roster.members['res-librarian'].snapshotActiveTurn = true;
+      writeBoardRoster(bDirR2, roster);
+    });
+
+    const r2Decision = evaluateStopContract(
+      {
+        hook_event_name: 'SubagentStop',
+        agent_type: 'worker',
+        session_id: 'codex-unbound-concurrent-librarian',
+        cwd: wsR2,
+        last_assistant_message: 'LIT_STATUS: READY — completed open-SOTA catalog.',
+      },
+      { host: 'codex', argv: ['--host', 'codex'], stateless: true }
+    );
+    assert.deepEqual(r2Decision, {});
+
+    // --- 4. Vector R3.5c, R3.5e (\056 & \x2e), R3.6c & QA-B1: unified apply_patch added-content extraction ---
+    const wsR3Patch = path.join(sb.root, 'ws-r3-patch');
+    initProjectWorkspace({ cwd: wsR3Patch, topic: 'T1', title: 'R3 Patch Guard', domain: 'ai-ml', requireKickoff: false });
+    const workerEnv = {
+      EUREKA_SWARM_ACTIVE: '1',
+      EUREKA_SWARM_ROLE: 'res-specialist',
+      EUREKA_SWARM_CWD: wsR3Patch,
+      EUREKA_SWARM_MAIN_ROOT: wsR3Patch,
+    };
+
+    const adversarialPatchPayloads = [
+      {
+        label: 'R3.5c array tool_input.command',
+        payload: {
+          cwd: wsR3Patch,
+          hook_event_name: 'PreToolUse',
+          tool_name: 'apply_patch',
+          tool_input: {
+            command: [
+              'apply_patch',
+              '*** Begin Patch\n*** Add File: work/experiments/T1/r00/raw/smoke.json\n+{"status":"STARTED"}\n*** End Patch',
+            ],
+          },
+        },
+      },
+      {
+        label: 'R3.5e V4A octal \\056 escaped path',
+        payload: {
+          cwd: wsR3Patch,
+          hook_event_name: 'PreToolUse',
+          tool_name: 'apply_patch',
+          tool_input: {
+            patch:
+              '*** Begin Patch\n*** Add File: "work/experiments/T1/r00/raw/smoke\\056json"\n+{"status":"STARTED"}\n*** End Patch',
+          },
+        },
+      },
+      {
+        label: 'QA-B1 V4A hex \\x2e escaped path',
+        payload: {
+          cwd: wsR3Patch,
+          hook_event_name: 'PreToolUse',
+          tool_name: 'apply_patch',
+          tool_input: {
+            patch:
+              '*** Begin Patch\n*** Add File: "work/experiments/T1/r00/raw/smoke\\x2ejson"\n+{"status":"STAGED"}\n*** End Patch',
+          },
+        },
+      },
+      {
+        label: 'R3.6c prefix-less unified diff --- /dev/null',
+        payload: {
+          cwd: wsR3Patch,
+          hook_event_name: 'PreToolUse',
+          tool_name: 'apply_patch',
+          tool_input: {
+            patch: [
+              '--- /dev/null',
+              '+++ work/experiments/T1/r00/raw/smoke.json',
+              '@@ -0,0 +1 @@',
+              '+{"status":"STARTED"}',
+            ].join('\n'),
+          },
+        },
+      },
+      {
+        label: 'R3.6c diff --git --no-prefix new file mode (specialist)',
+        env: workerEnv,
+        payload: {
+          cwd: wsR3Patch,
+          hook_event_name: 'PreToolUse',
+          tool_name: 'apply_patch',
+          tool_input: {
+            patch: [
+              'diff --git work/experiments/T1/r00/raw/smoke.json work/experiments/T1/r00/raw/smoke.json',
+              'new file mode 100644',
+              '--- /dev/null',
+              '+++ work/experiments/T1/r00/raw/smoke.json',
+              '@@ -0,0 +1 @@',
+              '+{"status":"STAGED"}',
+            ].join('\n'),
+          },
+        },
+      },
+      {
+        label: 'R3.6c diff --git a/ b/ new file mode (coordinator Tier-0 raw guard)',
+        env: {
+          EUREKA_SWARM_ACTIVE: '1',
+          EUREKA_SWARM_ROLE: null,
+          EUREKA_SWARM_CWD: wsR3Patch,
+          EUREKA_SWARM_MAIN_ROOT: wsR3Patch,
+        },
+        payload: {
+          cwd: wsR3Patch,
+          hook_event_name: 'PreToolUse',
+          tool_name: 'apply_patch',
+          tool_input: {
+            patch: [
+              'diff --git a/work/experiments/T1/r00/raw/smoke.json b/work/experiments/T1/r00/raw/smoke.json',
+              'new file mode 100644',
+              '--- /dev/null',
+              '+++ b/work/experiments/T1/r00/raw/smoke.json',
+              '@@ -0,0 +1 @@',
+              '+{"status":"STAGED"}',
+            ].join('\n'),
+          },
+        },
+      },
+    ];
+
+    for (const { label, payload, env: customEnv } of adversarialPatchPayloads) {
+      const proc = runHookProcess(PRE_WRITE_HOOK, ['--host', 'codex'], payload, customEnv || workerEnv);
+      assert.ok(proc.stdout.trim(), `Expected deny JSON output for ${label}`);
+      const out = JSON.parse(proc.stdout);
+      assert.equal(out.hookSpecificOutput?.permissionDecision, 'deny', `Expected deny for ${label}`);
+      assert.match(
+        out.hookSpecificOutput?.permissionDecisionReason || '',
+        /RAW_DIR_FORBIDS_STAGING_PLACEHOLDER/,
+        `Expected RAW_DIR_FORBIDS_STAGING_PLACEHOLDER for ${label}`
+      );
+    }
+
+    // --- 5. Vector R3.4b, R3.4c, R3.6a: Layer-0 verifySpecialistEmpiricalArtifacts hardening ---
+    // R3.4b: Symlinked/junctioned `ws/work -> outside/fake_work` MUST be rejected
+    const wsSymlinkWork = path.join(sb.root, 'ws-r3-4b');
+    const fakeWork = path.join(sb.root, 'fake-outside-work');
+    fs.mkdirSync(wsSymlinkWork, { recursive: true });
+    fs.mkdirSync(path.join(fakeWork, 'experiments', 'T1', 'r00'), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeWork, 'experiments', 'T1', 'r00', 'metrics.json'),
+      JSON.stringify({ passed: true, n_test: 120, auroc: 0.91 }),
+      'utf8'
+    );
+    fs.symlinkSync(fakeWork, path.join(wsSymlinkWork, 'work'), dirLinkType);
+    assert.equal(verifySpecialistEmpiricalArtifacts(wsSymlinkWork, SLUG).ok, false);
+
+    // R3.4c: Forged `worktree-link.json` without anti-pivot `<mainRoot>/.<slug>/worktrees/<worker>` back-pointer MUST be rejected
+    const wsForgedLink = path.join(sb.root, 'ws-r3-4c-forged');
+    const victimMain = path.join(sb.root, 'ws-r3-4c-victim-main');
+    fs.mkdirSync(path.join(wsForgedLink, `.${SLUG}`), { recursive: true });
+    fs.mkdirSync(path.join(victimMain, `.${SLUG}`, 'memory', 'topics', 'T1'), { recursive: true });
+    atomicWriteJson(path.join(victimMain, `.${SLUG}`, 'memory', 'topics', 'T1', 'baselines.json'), {
+      locked: true,
+      baselines: [{ id: 'sota', primaryValue: 0.85 }],
+    });
+    atomicWriteJson(path.join(wsForgedLink, `.${SLUG}`, 'worktree-link.json'), {
+      isWorktree: true,
+      worker: 'res-specialist-1',
+      mainRoot: victimMain,
+    });
+    assert.equal(verifySpecialistEmpiricalArtifacts(wsForgedLink, SLUG).ok, false);
+
+    // Verify authentic linked worktree back-pointer (`<victimMain>/.<slug>/worktrees/res-specialist-1`) DOES pass!
+    const realWt = path.join(victimMain, `.${SLUG}`, 'worktrees', 'res-specialist-1');
+    fs.mkdirSync(path.join(realWt, `.${SLUG}`), { recursive: true });
+    atomicWriteJson(path.join(realWt, `.${SLUG}`, 'worktree-link.json'), {
+      isWorktree: true,
+      worker: 'res-specialist-1',
+      mainRoot: victimMain,
+    });
+    assert.equal(verifySpecialistEmpiricalArtifacts(realWt, SLUG).ok, true);
+
+    // R3.6a: Malformed JSON `{status: "STARTED"}\n`, empty `{}`, and string `"\"STARTED\""` MUST be rejected
+    const wsMalformedJson = path.join(sb.root, 'ws-r3-6a');
+    const badJsonFile = path.join(wsMalformedJson, 'work', 'experiments', 'T1', 'r00', 'smoke.json');
+    fs.mkdirSync(path.dirname(badJsonFile), { recursive: true });
+    for (const badContent of ['{status: "STARTED"}\n', '{}\n', '"STARTED"\n']) {
+      fs.writeFileSync(badJsonFile, badContent, 'utf8');
+      assert.equal(
+        verifySpecialistEmpiricalArtifacts(wsMalformedJson, SLUG).ok,
+        false,
+        `Expected verifySpecialistEmpiricalArtifacts to reject ${JSON.stringify(badContent)}`
+      );
+    }
   } finally {
     sb.cleanup();
   }

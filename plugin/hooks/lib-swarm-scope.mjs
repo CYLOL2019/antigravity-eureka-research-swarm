@@ -2959,3 +2959,60 @@ function checkSwarmOwnershipImpl({
 
   return { allowed: true, resolvedRole: role, isSubagent: isSubagentCaller };
 }
+
+/**
+ * Sanitizes a relative or absolute path against `resolvedCwd` for TCB `accepted-trees` anchoring.
+ * Rejects symlinked workspace roots, `\0` bytes, `..` / external paths, prototype-pollution keys,
+ * and ANY symlink/junction ancestor or leaf segment via step-by-step `fs.lstatSync`.
+ */
+export function sanitizeAcceptedWorkspaceRelPath(
+  resolvedCwd,
+  rawPath,
+  { expectDir = false, allowMissingLeaf = false } = {}
+) {
+  if (typeof resolvedCwd !== 'string' || !resolvedCwd.trim() || typeof rawPath !== 'string') return null;
+  if (resolvedCwd.includes('\0') || rawPath.includes('\0')) return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  const rootAbs = path.resolve(resolvedCwd);
+  let rootSt;
+  try {
+    rootSt = fs.lstatSync(rootAbs);
+  } catch {
+    return null;
+  }
+  if (!rootSt || rootSt.isSymbolicLink() || !rootSt.isDirectory()) return null;
+
+  const nativeInput = trimmed.replace(/[\\/]+/g, path.sep);
+  const targetAbs = path.isAbsolute(nativeInput) ? path.resolve(nativeInput) : path.resolve(rootAbs, nativeInput);
+  const rel = path.relative(rootAbs, targetAbs);
+  if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)) {
+    return null;
+  }
+  const relPosix = rel.replace(/\\/g, '/');
+  const parts = relPosix.split('/');
+  if (parts.some((seg) => !seg || seg === '.' || seg === '..' || FORBIDDEN_OBJECT_KEYS.has(seg))) {
+    return null;
+  }
+
+  let curAbs = rootAbs;
+  for (let i = 0; i < parts.length; i++) {
+    curAbs = path.join(curAbs, parts[i]);
+    const isLeaf = i === parts.length - 1;
+    let st;
+    try {
+      st = fs.lstatSync(curAbs);
+    } catch {
+      return allowMissingLeaf ? relPosix : null;
+    }
+    if (!st || st.isSymbolicLink()) return null;
+    if (!isLeaf) {
+      if (!st.isDirectory()) return null;
+    } else if (expectDir) {
+      if (!st.isDirectory()) return null;
+    } else if (!allowMissingLeaf && !st.isFile()) {
+      return null;
+    }
+  }
+  return relPosix;
+}

@@ -1235,7 +1235,7 @@ function readPortableBoardContext(cwd, slug, workerRole, sessionId, { isSubagent
           else activeSnapNonCtrl.push([mName, mVal]);
         }
       }
-      if (workingNonCtrl.length === 1) {
+      if (workingNonCtrl.length === 1 && activeSnapNonCtrl.length === 0) {
         [matchedRole, memberEntry] = workingNonCtrl[0];
       } else if (workingNonCtrl.length === 0 && workingCtrl && activeSnapNonCtrl.length === 0) {
         matchedRole = 'res-controller';

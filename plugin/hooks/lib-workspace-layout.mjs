@@ -18,6 +18,7 @@ import {
   readProjectConfig,
   readWorktreeLink,
   resolveCanonicalProjectRoot,
+  sanitizeAcceptedWorkspaceRelPath,
   validateProjectManifestObject,
 } from './lib-swarm-scope.mjs';
 import {
@@ -80,51 +81,24 @@ import {
   validateTopicId,
 } from './lib-ledger-budget.mjs';
 
-export function normalizeCliAcceptedPaths(rootCwd, relOrAbsPaths = []) {
+export function normalizeCliAcceptedPaths(rootCwd, relOrAbsPaths = [], expectDir = false) {
   if (!rootCwd || !Array.isArray(relOrAbsPaths) || relOrAbsPaths.length === 0) return [];
   const resolvedRoot = path.resolve(rootCwd);
   const seen = new Set();
-  const onlyPaths = [];
+  const out = [];
   for (const raw of relOrAbsPaths) {
-    if (typeof raw !== 'string') continue;
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    const absTarget = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(resolvedRoot, trimmed);
-    const rel = path.relative(resolvedRoot, absTarget);
-    if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)) {
-      continue;
+    const clean = sanitizeAcceptedWorkspaceRelPath(resolvedRoot, raw, { expectDir });
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
     }
-    if (!fs.existsSync(absTarget)) continue;
-    const st = safeLstat(absTarget);
-    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
-    const relPosix = rel.replace(/\\/g, '/');
-    if (!relPosix || seen.has(relPosix)) continue;
-    seen.add(relPosix);
-    onlyPaths.push(relPosix);
   }
-  return onlyPaths;
+  return out;
 }
 
 export function commitCliAcceptedPathsSafe(rootCwd, slug, relOrAbsPaths = [], relOrAbsDirs = []) {
-  const onlyPaths = normalizeCliAcceptedPaths(rootCwd, relOrAbsPaths);
-  const onlyDirs = [];
-  if (rootCwd && Array.isArray(relOrAbsDirs) && relOrAbsDirs.length > 0) {
-    const resolvedRoot = path.resolve(rootCwd);
-    const seenDirs = new Set();
-    for (const raw of relOrAbsDirs) {
-      if (typeof raw !== 'string' || !raw.trim()) continue;
-      const absDir = path.isAbsolute(raw.trim()) ? path.resolve(raw.trim()) : path.resolve(resolvedRoot, raw.trim());
-      const rel = path.relative(resolvedRoot, absDir);
-      if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)) continue;
-      const st = safeLstat(absDir);
-      if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
-      const relPosix = rel.replace(/\\/g, '/');
-      if (relPosix && !seenDirs.has(relPosix)) {
-        seenDirs.add(relPosix);
-        onlyDirs.push(relPosix);
-      }
-    }
-  }
+  const onlyPaths = normalizeCliAcceptedPaths(rootCwd, relOrAbsPaths, false);
+  const onlyDirs = normalizeCliAcceptedPaths(rootCwd, relOrAbsDirs, true);
   if (onlyPaths.length === 0 && onlyDirs.length === 0) return;
   try {
     commitAcceptedWorkspaceState(path.resolve(rootCwd), { slug, onlyPaths, onlyDirs });
@@ -601,21 +575,32 @@ export function initProjectWorkspace({
 } = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
-  const wtLink = readWorktreeLink(resolvedCwd, slug);
+  let anc = resolvedCwd;
+  while (!fs.existsSync(anc) && path.dirname(anc) !== anc) anc = path.dirname(anc);
+  let realCwd = resolvedCwd;
+  try {
+    const relTail = path.relative(anc, resolvedCwd);
+    realCwd = relTail ? path.join(fs.realpathSync(anc), relTail) : fs.realpathSync(anc);
+  } catch { /* fallback to lexical resolvedCwd */ }
+  let wtLink = readWorktreeLink(resolvedCwd, slug);
+  if (!wtLink.isWorktree && realCwd !== resolvedCwd) wtLink = readWorktreeLink(realCwd, slug);
   const stopAtWtRoot = wtLink.isWorktree === true && wtLink.worktreeRoot ? path.resolve(wtLink.worktreeRoot) : null;
+  let stopAtRealWtRoot = stopAtWtRoot;
+  if (stopAtWtRoot) {
+    try { stopAtRealWtRoot = fs.realpathSync(stopAtWtRoot); } catch { /* ignore */ }
+  }
   const ctrlSegLower = `.${slug}`.toLowerCase();
   const pathEq = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
-  for (let cur = resolvedCwd; !stopAtWtRoot || !pathEq(cur, stopAtWtRoot); ) {
-    if (path.basename(cur).toLowerCase() === ctrlSegLower) {
-      const err = new Error(
-        `NESTED_CONTROL_PLANE_WORKSPACE_FORBIDDEN: Cannot initialize a research workspace inside control-plane directory "${resolvedCwd}". Initialize at the canonical project root and add new topics T2..Tn via "research-ledger-cli.mjs memory add-topic --cwd <projectRoot> --topic <T>".`
-      );
-      err.code = 'NESTED_CONTROL_PLANE_WORKSPACE_FORBIDDEN';
-      throw err;
+  for (const [candCwd, stopRoot] of [[resolvedCwd, stopAtWtRoot], [realCwd, stopAtRealWtRoot]]) {
+    for (let cur = candCwd; !stopRoot || !pathEq(cur, stopRoot); cur = path.dirname(cur)) {
+      if (path.basename(cur).toLowerCase() === ctrlSegLower) {
+        throw makeError(
+          'NESTED_CONTROL_PLANE_WORKSPACE_FORBIDDEN',
+          `Cannot initialize a research workspace inside control-plane directory "${resolvedCwd}". Initialize at the canonical project root and add new topics T2..Tn via "research-ledger-cli.mjs memory add-topic --cwd <projectRoot> --topic <T>".`
+        );
+      }
+      if (path.dirname(cur) === cur) break;
     }
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
   }
   fs.mkdirSync(resolvedCwd, { recursive: true });
   const normInteractionMode = normalizeInteractionMode(interactionMode, 'autonomous');

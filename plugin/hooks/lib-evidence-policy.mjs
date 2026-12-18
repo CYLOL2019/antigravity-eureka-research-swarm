@@ -82,16 +82,20 @@ function hasRealEmpiricalJsonResults(obj) {
   return false;
 }
 
-export function isStagingPlaceholderJsonText(rawText) {
-  if (typeof rawText !== 'string' || rawText.length === 0) return false;
-  if (Buffer.byteLength(rawText, 'utf8') > MAX_COMPACT_JSON_BYTES) return false;
-  let parsed;
-  try { parsed = JSON.parse(rawText); } catch { return false; }
+function isStagingPlaceholderJsonObj(parsed) {
   if (!isPlainObj(parsed)) return false;
   const hasStaging = STAGING_JSON_KEYS.some(
     (k) => Object.hasOwn(parsed, k) && typeof parsed[k] === 'string' && STAGING_JSON_STATUS_SET.has(parsed[k].trim().toUpperCase().replace(/[\s-]+/g, '_'))
   );
   return hasStaging && !hasRealEmpiricalJsonResults(parsed);
+}
+
+export function isStagingPlaceholderJsonText(rawText) {
+  if (typeof rawText !== 'string' || rawText.length === 0) return false;
+  if (Buffer.byteLength(rawText, 'utf8') > MAX_COMPACT_JSON_BYTES) return false;
+  let parsed;
+  try { parsed = JSON.parse(rawText); } catch { return false; }
+  return isStagingPlaceholderJsonObj(parsed);
 }
 
 export function isStageAndBailTurnText(text) {
@@ -112,6 +116,26 @@ function lstatRegularNonEmpty(targetPath) {
   } catch { return null; }
 }
 
+function resolveNonSymlinkDirChain(baseDir, ...segments) {
+  if (typeof baseDir !== 'string' || !baseDir.trim()) return null;
+  let cur = path.resolve(baseDir);
+  if (!lstatDir(cur)) return null;
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') return null;
+    cur = path.join(cur, seg);
+    if (!lstatDir(cur)) return null;
+  }
+  return cur;
+}
+
+function sameRealPath(a, b) {
+  try {
+    const ra = fs.realpathSync(a);
+    const rb = fs.realpathSync(b);
+    return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+  } catch { return false; }
+}
+
 function classifyEmpiricalCandidate(fullPath, lst, inArtifactsScratch) {
   if (isExecutableScriptPath(fullPath)) return { valid: false, rejected: true };
   const ext = path.extname(fullPath).toLowerCase();
@@ -120,14 +144,16 @@ function classifyEmpiricalCandidate(fullPath, lst, inArtifactsScratch) {
       let content = '';
       try { content = fs.readFileSync(fullPath, 'utf8'); } catch { return { valid: false, rejected: false }; }
       if (!content.trim()) return { valid: false, rejected: false };
-      if (isStagingPlaceholderJsonText(content)) return { valid: false, rejected: true };
-      if (inArtifactsScratch) {
-        try { return { valid: hasRealEmpiricalJsonResults(JSON.parse(content)), rejected: false }; } catch { return { valid: false, rejected: false }; }
-      }
-    } else if (inArtifactsScratch) {
-      return { valid: false, rejected: false };
+      let parsed;
+      try { parsed = JSON.parse(content); } catch { return { valid: false, rejected: false }; }
+      if (typeof parsed === 'string' && BARE_TEXT_STAGING_RE.test(parsed.trim())) return { valid: false, rejected: true };
+      if (parsed === null || typeof parsed !== 'object') return { valid: false, rejected: false };
+      if (Array.isArray(parsed)) return { valid: !inArtifactsScratch && parsed.length > 0, rejected: false };
+      if (Object.keys(parsed).length === 0) return { valid: false, rejected: false };
+      if (isStagingPlaceholderJsonObj(parsed)) return { valid: false, rejected: true };
+      return { valid: inArtifactsScratch ? hasRealEmpiricalJsonResults(parsed) : true, rejected: false };
     }
-    return { valid: true, rejected: false };
+    return { valid: !inArtifactsScratch, rejected: false };
   }
   if (ext === '.txt' || ext === '.md' || ext === '.log') {
     if (lst.size <= MAX_BARE_TEXT_PLACEHOLDER_BYTES) {
@@ -143,6 +169,7 @@ function classifyEmpiricalCandidate(fullPath, lst, inArtifactsScratch) {
 }
 
 function scanEmpiricalTree(dirPath, trackArtifactsScratch = false) {
+  if (!dirPath) return { foundValid: false, sawRejected: false };
   let sawRejected = false;
   const visit = (curDir, inArtifacts) => {
     if (!lstatDir(curDir)) return false;
@@ -182,8 +209,8 @@ function isCalibratedBaselinesFile(bFile) {
 }
 
 function hasLockedTopicBaselines(baseRoot, slug) {
-  const topicsDir = path.join(baseRoot, `.${slug}`, 'memory', 'topics');
-  if (!lstatDir(topicsDir)) return false;
+  const topicsDir = resolveNonSymlinkDirChain(baseRoot, `.${slug}`, 'memory', 'topics');
+  if (!topicsDir) return false;
   try {
     for (const ent of fs.readdirSync(topicsDir, { withFileTypes: true })) {
       if (!ent.isSymbolicLink() && ent.isDirectory()) {
@@ -195,7 +222,7 @@ function hasLockedTopicBaselines(baseRoot, slug) {
 }
 
 function hasUpstreamBaselineLock(baselinesDir) {
-  if (!lstatDir(baselinesDir)) return false;
+  if (!baselinesDir || !lstatDir(baselinesDir)) return false;
   try {
     for (const ent of fs.readdirSync(baselinesDir, { withFileTypes: true })) {
       if (ent.isSymbolicLink()) continue;
@@ -215,22 +242,39 @@ export function verifySpecialistEmpiricalArtifacts(cwd, slug = 'eureka-research-
     'claimed EXPERIMENT_STATUS ready, but no non-empty empirical result exists under "work/experiments/" or "work/deliverables/" on disk';
   if (typeof cwd !== 'string' || !cwd.trim()) return { ok: false, onlyScriptsOrPlaceholders: false, detail: emptyDetail };
   const root = path.resolve(cwd);
-  const expScan = scanEmpiricalTree(path.join(root, 'work', 'experiments'), true);
+  if (!lstatDir(root)) return { ok: false, onlyScriptsOrPlaceholders: false, detail: emptyDetail };
+
+  const expScan = scanEmpiricalTree(resolveNonSymlinkDirChain(root, 'work', 'experiments'), true);
   if (expScan.foundValid) return { ok: true };
-  const delivScan = scanEmpiricalTree(path.join(root, 'work', 'deliverables'), false);
+  const delivScan = scanEmpiricalTree(resolveNonSymlinkDirChain(root, 'work', 'deliverables'), false);
   if (delivScan.foundValid) return { ok: true };
 
   if (hasLockedTopicBaselines(root, cleanSlug)) return { ok: true };
-  const linkPath = path.join(root, `.${cleanSlug}`, 'worktree-link.json');
-  if (lstatRegularNonEmpty(linkPath)) {
-    try {
-      const linkObj = JSON.parse(fs.readFileSync(linkPath, 'utf8'));
-      if (isPlainObj(linkObj) && typeof linkObj.mainRoot === 'string' && linkObj.mainRoot.trim()) {
-        if (hasLockedTopicBaselines(path.resolve(root, linkObj.mainRoot.trim()), cleanSlug)) return { ok: true };
-      }
-    } catch { /* ignore */ }
+  const ctrlDir = resolveNonSymlinkDirChain(root, `.${cleanSlug}`);
+  if (ctrlDir) {
+    const linkPath = path.join(ctrlDir, 'worktree-link.json');
+    if (lstatRegularNonEmpty(linkPath)) {
+      try {
+        const linkObj = JSON.parse(fs.readFileSync(linkPath, 'utf8'));
+        const worker = isPlainObj(linkObj) && typeof linkObj.worker === 'string' ? linkObj.worker.trim() : '';
+        if (
+          linkObj.isWorktree !== false &&
+          /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(worker) &&
+          typeof linkObj.mainRoot === 'string' &&
+          linkObj.mainRoot.trim()
+        ) {
+          const absMain = path.resolve(root, linkObj.mainRoot.trim());
+          const expectedWt = resolveNonSymlinkDirChain(absMain, `.${cleanSlug}`, 'worktrees', worker);
+          if (expectedWt && sameRealPath(root, expectedWt) && hasLockedTopicBaselines(absMain, cleanSlug)) {
+            return { ok: true };
+          }
+        }
+      } catch { /* ignore */ }
+    }
   }
-  if (lstatRegularNonEmpty(path.join(root, 'work', 'data', 'DATA_PROFILE.md')) && hasUpstreamBaselineLock(path.join(root, 'work', 'baselines'))) {
+  const dataDir = resolveNonSymlinkDirChain(root, 'work', 'data');
+  const baselinesDir = resolveNonSymlinkDirChain(root, 'work', 'baselines');
+  if (dataDir && baselinesDir && lstatRegularNonEmpty(path.join(dataDir, 'DATA_PROFILE.md')) && hasUpstreamBaselineLock(baselinesDir)) {
     return { ok: true };
   }
 
