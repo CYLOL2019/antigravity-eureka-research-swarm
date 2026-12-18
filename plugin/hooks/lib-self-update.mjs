@@ -19,6 +19,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   FORBIDDEN_OBJECT_KEYS,
   atomicWriteJson,
@@ -167,19 +168,7 @@ export function resolveEurekaHubRoot({
   if (typeof optHubRoot === 'string' && optHubRoot.trim()) {
     return path.resolve(optHubRoot.trim());
   }
-  if (typeof optHomeDir === 'string' && optHomeDir.trim()) {
-    return path.join(path.resolve(optHomeDir.trim()), `.${slug}`);
-  }
-  if (typeof env?.EUREKA_USER_HOME === 'string' && env.EUREKA_USER_HOME.trim()) {
-    return path.join(path.resolve(env.EUREKA_USER_HOME.trim()), `.${slug}`);
-  }
-  const effHome = resolveEffectiveHomeDir({ env });
-  const sysHome = path.resolve(os.homedir());
-  const sameAsSysHome =
-    process.platform === 'win32' ? effHome.toLowerCase() === sysHome.toLowerCase() : effHome === sysHome;
-  if (typeof env?.SWARM_STATE_ROOT === 'string' && env.SWARM_STATE_ROOT.trim() && sameAsSysHome) {
-    return path.join(path.resolve(env.SWARM_STATE_ROOT.trim()), `.${slug}-hub`);
-  }
+  const effHome = resolveEffectiveHomeDir({ homeDir: optHomeDir, env });
   return path.join(effHome, `.${slug}`);
 }
 
@@ -242,13 +231,29 @@ export function validateSafeGitRemoteUrl(rawUrl) {
       if ((proto !== 'https:' && proto !== 'ssh:') || !parsed.hostname) {
         return { ok: false, code: 'UNSAFE_GIT_REMOTE_URL', reason: 'Invalid network git URL host or protocol.' };
       }
+      if (proto === 'ssh:' && parsed.password) {
+        return { ok: false, code: 'UNSAFE_GIT_REMOTE_URL', reason: 'Password in ssh:// git URL is forbidden.' };
+      }
+      const decodedUser = parsed.username ? decodeURIComponent(parsed.username) : '';
+      const decodedHost = decodeURIComponent(parsed.hostname);
+      const decodedPath = parsed.pathname ? decodeURIComponent(parsed.pathname) : '';
+      // eslint-disable-next-line no-control-regex
+      if (/[\x00-\x1f\x7f]/.test(decodedUser) || /[\x00-\x1f\x7f]/.test(decodedHost) || /[\x00-\x1f\x7f]/.test(decodedPath)) {
+        return { ok: false, code: 'UNSAFE_GIT_REMOTE_URL', reason: 'Network git URL contains encoded control characters.' };
+      }
+      if (decodedUser && !/^[a-zA-Z0-9._][a-zA-Z0-9._-]*$/.test(decodedUser)) {
+        return { ok: false, code: 'UNSAFE_GIT_REMOTE_URL', reason: 'Unsafe username in network git URL.' };
+      }
+      if (!/^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?)$/.test(decodedHost)) {
+        return { ok: false, code: 'UNSAFE_GIT_REMOTE_URL', reason: 'Unsafe hostname in network git URL.' };
+      }
       return { ok: true, url: trimmed, kind: proto.slice(0, -1) };
     } catch {
       return { ok: false, code: 'UNSAFE_GIT_REMOTE_URL', reason: 'Malformed https:// or ssh:// git URL.' };
     }
   }
 
-  if (/^git@[a-zA-Z0-9._-]+:[a-zA-Z0-9._/~-]+$/.test(trimmed)) {
+  if (/^git@[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?:[a-zA-Z0-9._~][a-zA-Z0-9._/~-]*$/.test(trimmed)) {
     return { ok: true, url: trimmed, kind: 'scp-ssh' };
   }
 
@@ -258,9 +263,26 @@ export function validateSafeGitRemoteUrl(rawUrl) {
       if (parsed.protocol.toLowerCase() !== 'file:') {
         return { ok: false, code: 'UNSAFE_GIT_REMOTE_URL', reason: 'Invalid file:// URL protocol.' };
       }
+      const fileHost = parsed.hostname.toLowerCase();
+      if (fileHost && fileHost !== 'localhost') {
+        return {
+          ok: false,
+          code: 'UNSAFE_GIT_REMOTE_URL',
+          reason: 'Remote file:// host or SMB/UNC share is forbidden.',
+        };
+      }
+      const localFilePath = fileURLToPath(parsed);
+      const st = safeLstat(localFilePath);
+      if (!st || !st.isDirectory() || st.isSymbolicLink()) {
+        return {
+          ok: false,
+          code: 'UNSAFE_GIT_REMOTE_URL',
+          reason: 'file:// git remote must point to an existing non-symlink local directory.',
+        };
+      }
       return { ok: true, url: trimmed, kind: 'file-url' };
     } catch {
-      return { ok: false, code: 'UNSAFE_GIT_REMOTE_URL', reason: 'Malformed file:// git URL.' };
+      return { ok: false, code: 'UNSAFE_GIT_REMOTE_URL', reason: 'Malformed or unsupported file:// git URL.' };
     }
   }
 
@@ -1145,9 +1167,18 @@ export function postAntigravityCreateConversation({
   if (!addrCheck.ok) {
     return Promise.resolve({ ok: false, code: addrCheck.code, error: addrCheck.reason });
   }
-  const cleanToken = String(csrfToken || '').trim();
-  if (!cleanToken) {
+  const rawToken = typeof csrfToken === 'string' ? csrfToken : String(csrfToken ?? '');
+  if (!rawToken.trim()) {
     return Promise.resolve({ ok: false, code: 'MISSING_CSRF_TOKEN', error: 'Missing ANTIGRAVITY_CSRF_TOKEN.' });
+  }
+  const cleanToken = rawToken.trim();
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(rawToken) || !/^[\x21-\x7e]{1,512}$/.test(cleanToken)) {
+    return Promise.resolve({
+      ok: false,
+      code: 'INVALID_CSRF_TOKEN',
+      error: 'ANTIGRAVITY_CSRF_TOKEN contains invalid, control, or non-printable ASCII characters.',
+    });
   }
 
   const bodyObj = {
@@ -1165,70 +1196,78 @@ export function postAntigravityCreateConversation({
       resolve(resObj);
     };
 
-    const req = http.request(
-      {
-        hostname: addrCheck.hostname,
-        port: addrCheck.port,
-        path: '/product.v1.ConversationService/CreateConversation',
-        method: 'POST',
-        timeout: timeoutMs,
-        headers: {
-          'Content-Type': 'application/json',
-          'Connect-Protocol-Version': '1',
-          'x-antigravity-csrf-token': cleanToken,
-          'Content-Length': bodyBuf.length,
+    try {
+      const req = http.request(
+        {
+          hostname: addrCheck.hostname,
+          port: addrCheck.port,
+          path: '/product.v1.ConversationService/CreateConversation',
+          method: 'POST',
+          timeout: timeoutMs,
+          headers: {
+            'Content-Type': 'application/json',
+            'Connect-Protocol-Version': '1',
+            'x-antigravity-csrf-token': cleanToken,
+            'Content-Length': bodyBuf.length,
+          },
         },
-      },
-      (res) => {
-        const chunks = [];
-        let total = 0;
-        res.on('data', (chunk) => {
-          total += chunk.length;
-          if (total <= 256 * 1024) chunks.push(chunk);
-        });
-        res.on('end', () => {
-          const rawBody = Buffer.concat(chunks).toString('utf8');
-          if (res.statusCode !== 200) {
-            finish({
-              ok: false,
-              code: 'LS_HTTP_ERROR',
-              statusCode: res.statusCode,
-              error: `CreateConversation returned HTTP ${res.statusCode}`,
-            });
-            return;
-          }
-          try {
-            const parsed = scrubForbiddenKeysDeep(JSON.parse(rawBody));
-            const convId =
-              isPlainObject(parsed?.conversation) && typeof parsed.conversation.id === 'string'
-                ? parsed.conversation.id.trim()
-                : '';
-            if (!convId || /[\r\n\0\s<>]/.test(convId)) {
-              finish({ ok: false, code: 'INVALID_LS_RESPONSE', error: 'Missing valid conversation.id in LS response.' });
+        (res) => {
+          const chunks = [];
+          let total = 0;
+          res.on('data', (chunk) => {
+            total += chunk.length;
+            if (total <= 256 * 1024) chunks.push(chunk);
+          });
+          res.on('end', () => {
+            const rawBody = Buffer.concat(chunks).toString('utf8');
+            if (res.statusCode !== 200) {
+              finish({
+                ok: false,
+                code: 'LS_HTTP_ERROR',
+                statusCode: res.statusCode,
+                error: `CreateConversation returned HTTP ${res.statusCode}`,
+              });
               return;
             }
-            finish({ ok: true, conversationId: convId, conversation: parsed.conversation });
-          } catch {
-            finish({ ok: false, code: 'INVALID_LS_JSON', error: 'Unable to parse CreateConversation JSON response.' });
-          }
-        });
-      }
-    );
+            try {
+              const parsed = scrubForbiddenKeysDeep(JSON.parse(rawBody));
+              const convId =
+                isPlainObject(parsed?.conversation) && typeof parsed.conversation.id === 'string'
+                  ? parsed.conversation.id.trim()
+                  : '';
+              if (!convId || /[\r\n\0\s<>]/.test(convId)) {
+                finish({ ok: false, code: 'INVALID_LS_RESPONSE', error: 'Missing valid conversation.id in LS response.' });
+                return;
+              }
+              finish({ ok: true, conversationId: convId, conversation: parsed.conversation });
+            } catch {
+              finish({ ok: false, code: 'INVALID_LS_JSON', error: 'Unable to parse CreateConversation JSON response.' });
+            }
+          });
+        }
+      );
 
-    req.on('timeout', () => {
-      req.destroy();
-      finish({ ok: false, code: 'LS_TIMEOUT', error: `CreateConversation timed out after ${timeoutMs}ms.` });
-    });
-    req.on('error', (err) => {
+      req.on('timeout', () => {
+        req.destroy();
+        finish({ ok: false, code: 'LS_TIMEOUT', error: `CreateConversation timed out after ${timeoutMs}ms.` });
+      });
+      req.on('error', (err) => {
+        finish({
+          ok: false,
+          code: 'LS_CONNECT_ERROR',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+
+      req.write(bodyBuf);
+      req.end();
+    } catch (err) {
       finish({
         ok: false,
-        code: 'LS_CONNECT_ERROR',
+        code: 'LS_REQUEST_ERROR',
         error: err instanceof Error ? err.message : String(err),
       });
-    });
-
-    req.write(bodyBuf);
-    req.end();
+    }
   });
 }
 
@@ -1573,35 +1612,39 @@ export async function runSafeSelfUpgrade(options = {}) {
 
   // Host Branch 1: Antigravity ConversationService/CreateConversation
   const lsAddr = typeof env?.ANTIGRAVITY_LS_ADDRESS === 'string' ? env.ANTIGRAVITY_LS_ADDRESS.trim() : '';
-  const csrfToken = typeof env?.ANTIGRAVITY_CSRF_TOKEN === 'string' ? env.ANTIGRAVITY_CSRF_TOKEN.trim() : '';
-  if (savedHandoff && lsAddr && csrfToken && validateLoopbackLsAddress(lsAddr).ok) {
-    const convTitle =
-      typeof options.title === 'string' && options.title.trim()
-        ? options.title.trim()
-        : `[已升级 v${newVersion}] 科研任务续跑`;
-    const continuationText = buildContinuationPrompt(savedHandoff.handoffPrompt, newVersion, headSha, slug);
-    const agyRes = await postAntigravityCreateConversation({
-      lsAddress: lsAddr,
-      csrfToken,
-      projectId: typeof env?.ANTIGRAVITY_PROJECT_ID === 'string' ? env.ANTIGRAVITY_PROJECT_ID.trim() : '',
-      title: convTitle,
-      promptText: continuationText,
-    });
-    if (agyRes.ok && agyRes.conversationId) {
-      markPendingHandoffDispatched({
-        cwd: resolvedCwd,
-        conversationId: agyRes.conversationId,
-        env,
-        slug,
-        nowMs,
+  const rawCsrfToken = typeof env?.ANTIGRAVITY_CSRF_TOKEN === 'string' ? env.ANTIGRAVITY_CSRF_TOKEN : '';
+  if (savedHandoff && lsAddr && rawCsrfToken.trim() && validateLoopbackLsAddress(lsAddr).ok) {
+    try {
+      const convTitle =
+        typeof options.title === 'string' && options.title.trim()
+          ? options.title.trim()
+          : `[已升级 v${newVersion}] 科研任务续跑`;
+      const continuationText = buildContinuationPrompt(savedHandoff.handoffPrompt, newVersion, headSha, slug);
+      const agyRes = await postAntigravityCreateConversation({
+        lsAddress: lsAddr,
+        csrfToken: rawCsrfToken,
+        projectId: typeof env?.ANTIGRAVITY_PROJECT_ID === 'string' ? env.ANTIGRAVITY_PROJECT_ID.trim() : '',
+        title: convTitle,
+        promptText: continuationText,
       });
-      restartAction = {
-        mode: 'antigravity-auto-conversation',
-        autoRestarted: true,
-        launcherRestartArmed: false,
-        conversationId: agyRes.conversationId,
-        conversationLink: `conversation://${agyRes.conversationId}`,
-      };
+      if (agyRes && agyRes.ok && agyRes.conversationId) {
+        markPendingHandoffDispatched({
+          cwd: resolvedCwd,
+          conversationId: agyRes.conversationId,
+          env,
+          slug,
+          nowMs,
+        });
+        restartAction = {
+          mode: 'antigravity-auto-conversation',
+          autoRestarted: true,
+          launcherRestartArmed: false,
+          conversationId: agyRes.conversationId,
+          conversationLink: `conversation://${agyRes.conversationId}`,
+        };
+      }
+    } catch {
+      /* fail-open: degrade cleanly to launcher signal / pending-handoff without failing completed disk upgrade */
     }
   }
 

@@ -5,6 +5,7 @@ import * as http from 'node:http';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { installEurekaSwarm } from '../install.mjs';
 import {
@@ -13,6 +14,8 @@ import {
   checkRemoteUpdateFast,
   consumePendingUpgradeHandoff,
   peekPendingUpgradeHandoff,
+  postAntigravityCreateConversation,
+  resolveEurekaHubRoot,
   runSafeSelfUpgrade,
   savePendingUpgradeHandoff,
   snoozeUpdateCommit,
@@ -224,14 +227,18 @@ test('T251: [v2.7.0 checkRemoteUpdateFast] Detects behind-remote Commit SHA on m
     const commit2 = fixture.pushNewCommit({ version: '2.6.0', markerNote: 'same-semver-bugfix-1', pushToRemote: true });
     assert.notEqual(commit2, fixture.commit1);
 
-    // Within 15-min cache window without force -> still reads cached up-to-date result in <2ms!
-    const t0 = performance.now();
-    const cachedCheck = checkRemoteUpdateFast({
-      homeDir: fakeHome,
-      env,
-      nowMs: 1_000_000 + 60_000,
-    });
-    const warmElapsedMs = performance.now() - t0;
+    // Within 15-min cache window without force -> still reads cached up-to-date result in <15ms (min of 3 warm reads)
+    let cachedCheck = null;
+    let warmElapsedMs = Infinity;
+    for (let sample = 0; sample < 3; sample++) {
+      const t0 = performance.now();
+      cachedCheck = checkRemoteUpdateFast({
+        homeDir: fakeHome,
+        env,
+        nowMs: 1_000_000 + 60_000 + sample,
+      });
+      warmElapsedMs = Math.min(warmElapsedMs, performance.now() - t0);
+    }
     assert.equal(cachedCheck.fromCache, true);
     assert.equal(cachedCheck.updateAvailable, false);
     assert.ok(warmElapsedMs < 15, `Expected warm cache check to be instant, took ${warmElapsedMs.toFixed(2)}ms`);
@@ -250,14 +257,19 @@ test('T251: [v2.7.0 checkRemoteUpdateFast] Detects behind-remote Commit SHA on m
     assert.equal(behindCheck.shortInstalledSha, fixture.commit1.slice(0, 7));
     assert.equal(behindCheck.shortRemoteSha, commit2.slice(0, 7));
 
-    // Warm cache when behind-remote also returns updateAvailable: true in <2ms
-    const tWarmBehind = performance.now();
-    const warmBehind = checkRemoteUpdateFast({
-      homeDir: fakeHome,
-      env,
-      nowMs: 1_000_000 + DEFAULT_UPDATE_CHECK_TTL_MS + 5000,
-    });
-    assert.ok(performance.now() - tWarmBehind < 15);
+    // Warm cache when behind-remote also returns updateAvailable: true in <15ms (min of 3 consecutive warm reads to isolate OS scheduling spikes)
+    let warmBehind = null;
+    let bestWarmMs = Infinity;
+    for (let sample = 0; sample < 3; sample++) {
+      const tWarmBehind = performance.now();
+      warmBehind = checkRemoteUpdateFast({
+        homeDir: fakeHome,
+        env,
+        nowMs: 1_000_000 + DEFAULT_UPDATE_CHECK_TTL_MS + 5000 + sample,
+      });
+      bestWarmMs = Math.min(bestWarmMs, performance.now() - tWarmBehind);
+    }
+    assert.ok(bestWarmMs < 15, `Expected warm behind-remote check <15ms, got ${bestWarmMs.toFixed(2)}ms`);
     assert.equal(warmBehind.fromCache, true);
     assert.equal(warmBehind.updateAvailable, true);
 
@@ -1215,6 +1227,262 @@ test('T258: [v2.7.0 Handoff Secret Redaction, Signal Path Containment & self-upd
       if (fs.existsSync(outsideSignal)) fs.unlinkSync(outsideSignal);
     }
   } finally {
+    rmrf(sb);
+  }
+});
+
+test('T259: [QA-BUG-1 Unified Hub Resolution] Real subprocesses (install.mjs -> pre-prompt-sticky.mjs -> snooze -> upgrade without --home -> post-upgrade new session) agree on <HOME>/.eureka-research-swarm with SWARM_STATE_ROOT set and NO EUREKA_USER_HOME', () => {
+  const sb = makeTmpDir('eureka-t259-');
+  try {
+    const sandboxHome = path.join(sb, 'home');
+    const sandboxState = path.join(sb, 'state');
+    const wsDir = path.join(sb, 'ws-main');
+    const wsAfter = path.join(sb, 'ws-after-upgrade');
+    fs.mkdirSync(sandboxHome, { recursive: true });
+    fs.mkdirSync(sandboxState, { recursive: true });
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.mkdirSync(wsAfter, { recursive: true });
+
+    const fixture = createOfflineBareRemoteFixture(sb, { initialVersion: '2.7.0' });
+    const bareFileUrl = pathToFileURL(fixture.bareDir).href;
+
+    // Build pure subprocess env with HOME + USERPROFILE + SWARM_STATE_ROOT and NO EUREKA_USER_HOME!
+    const pureEnv = makeIsolatedEnv({ stateDir: sandboxState, homeDir: sandboxHome });
+    delete pureEnv.EUREKA_USER_HOME;
+    pureEnv.HOME = sandboxHome;
+    pureEnv.USERPROFILE = sandboxHome;
+    pureEnv.SWARM_STATE_ROOT = sandboxState;
+    pureEnv.EUREKA_UPDATE_REMOTE_URL = bareFileUrl;
+
+    assert.equal(
+      path.resolve(resolveEurekaHubRoot({ env: pureEnv, slug: SLUG })),
+      path.resolve(path.join(sandboxHome, `.${SLUG}`))
+    );
+    assert.equal(fs.existsSync(path.join(sandboxState, `.${SLUG}-hub`)), false);
+
+    // 1. Spawn real `install.mjs` subprocess (from seeded commit1 authorDir so gitCommitSha === commit1)
+    const installCli = spawnSync(
+      process.execPath,
+      [path.join(fixture.authorDir, 'install.mjs'), '--target', 'antigravity,codex', '--skip-tests'],
+      { cwd: fixture.authorDir, env: pureEnv, encoding: 'utf8', windowsHide: true }
+    );
+    assert.equal(installCli.status, 0, installCli.stderr || installCli.stdout);
+
+    const receiptPath = path.join(sandboxHome, `.${SLUG}`, 'install-receipt.json');
+    assert.equal(fs.existsSync(receiptPath), true);
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, 'utf8')).gitCommitSha, fixture.commit1);
+
+    // 2. Push commit2 to remote -> real `pre-prompt-sticky.mjs` subprocess on Turn 1 MUST detect update!
+    const commit2 = fixture.pushNewCommit({ version: '2.7.0', markerNote: 'qa-bug-1-commit2', pushToRemote: true });
+
+    const turn1Hook = spawnSync(process.execPath, [PRE_PROMPT_HOOK, '--host', 'codex'], {
+      input: JSON.stringify({
+        hook_event_name: 'UserPromptSubmit',
+        thread_id: 'thr-t259-1',
+        session_id: 'ses-t259-1',
+        cwd: wsDir,
+        prompt: `/${SLUG} 研究地震余震预测`,
+      }),
+      cwd: wsDir,
+      env: pureEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(turn1Hook.status, 0, turn1Hook.stderr);
+    assert.notEqual(turn1Hook.stdout.trim(), '', 'Turn 1 subprocess must NOT be blind when SWARM_STATE_ROOT is set');
+    const turn1Out = JSON.parse(turn1Hook.stdout);
+    assert.match(turn1Out.hookSpecificOutput.additionalContext, /\[eureka-research-swarm update available\]/);
+    assert.match(turn1Out.hookSpecificOutput.additionalContext, new RegExp(commit2.slice(0, 7)));
+
+    // 3. Spawn `self-update-cli.mjs snooze --json` WITHOUT `--home` -> suppresses nag on new session_id!
+    const snoozeRun = spawnSync(process.execPath, [SELF_UPDATE_CLI, 'snooze', '--json'], {
+      cwd: wsDir,
+      env: pureEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(snoozeRun.status, 0, snoozeRun.stderr);
+    assert.equal(JSON.parse(snoozeRun.stdout).snoozedCommitSha, commit2);
+
+    const snoozedTurn = spawnSync(process.execPath, [PRE_PROMPT_HOOK, '--host', 'codex'], {
+      input: JSON.stringify({
+        hook_event_name: 'UserPromptSubmit',
+        thread_id: 'thr-t259-snoozed',
+        session_id: 'ses-t259-snoozed',
+        cwd: wsDir,
+        prompt: `/${SLUG} 研究地震余震预测`,
+      }),
+      cwd: wsDir,
+      env: pureEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(snoozedTurn.status, 0, snoozedTurn.stderr);
+    assert.equal(snoozedTurn.stdout.trim(), '', 'Snoozed commit must suppress update nag in new session');
+
+    // 4. Push commit3 and run Option A `self-update-cli.mjs upgrade` WITHOUT `--home`
+    const commit3 = fixture.pushNewCommit({ version: '2.7.0', markerNote: 'qa-bug-1-commit3', pushToRemote: true });
+    const upgradeRun = spawnSync(
+      process.execPath,
+      [SELF_UPDATE_CLI, 'upgrade', '--cwd', wsDir, '--handoff-prompt', '研究地震余震预测', '--skip-doctor', '--json'],
+      { cwd: wsDir, env: pureEnv, encoding: 'utf8', windowsHide: true }
+    );
+    assert.equal(upgradeRun.status, 0, upgradeRun.stderr || upgradeRun.stdout);
+    const upgJson = JSON.parse(upgradeRun.stdout);
+    assert.equal(upgJson.ok, true);
+    assert.equal(upgJson.upgradedToCommit, commit3);
+    assert.equal(path.resolve(upgJson.hubRoot), path.resolve(path.join(sandboxHome, `.${SLUG}`)));
+    assert.equal(JSON.parse(fs.readFileSync(receiptPath, 'utf8')).gitCommitSha, commit3);
+
+    // 5. Post-upgrade brand-new session in clean dir MUST NOT hit an infinite update-available nag loop!
+    const postUpgradeNewSession = spawnSync(process.execPath, [PRE_PROMPT_HOOK, '--host', 'codex'], {
+      input: JSON.stringify({
+        hook_event_name: 'UserPromptSubmit',
+        thread_id: 'thr-t259-after-upg',
+        session_id: 'ses-t259-after-upg',
+        cwd: wsAfter,
+        prompt: `/${SLUG} 开启全新无挂起交接课题`,
+      }),
+      cwd: wsAfter,
+      env: pureEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(postUpgradeNewSession.status, 0, postUpgradeNewSession.stderr);
+    assert.equal(
+      postUpgradeNewSession.stdout.trim(),
+      '',
+      `Post-upgrade new session must NOT nag update available, got: ${postUpgradeNewSession.stdout}`
+    );
+    assert.equal(fs.existsSync(path.join(sandboxState, `.${SLUG}-hub`)), false);
+  } finally {
+    rmrf(sb);
+  }
+});
+
+test('T260: [CSO-BUG-1 validateSafeGitRemoteUrl Hardening] Blocks ssh:// option hosts/users (%2d), git@-... SCP hosts/paths, remote file:// SMB/UNC hosts, and symlink file:// targets', () => {
+  const sb = makeTmpDir('eureka-t260-');
+  try {
+    const realRepoDir = path.join(sb, 'real-bare.git');
+    fs.mkdirSync(realRepoDir, { recursive: true });
+
+    // All 5 red-team bypass vectors + password/encoded control variants must be blocked
+    const forbiddenUrls = [
+      'ssh://-oProxyCommand=calc/repo.git',
+      'ssh://-oProxyCommand=calc@evil.com/repo.git',
+      'ssh://%2doProxyCommand=calc@evil.com/repo.git',
+      'ssh://git:hunter2@evil.com/repo.git',
+      'ssh://git@evil.com/repo%0a-oProxyCommand.git',
+      'git@-oProxyCommand:repo.git',
+      'git@evil.com:-oProxyCommand/repo.git',
+      'file://evil.example.com/share/repo.git',
+      pathToFileURL(path.join(sb, 'non-existent-dir.git')).href,
+    ];
+
+    for (const badUrl of forbiddenUrls) {
+      const res = validateSafeGitRemoteUrl(badUrl);
+      assert.equal(res.ok, false, `Expected URL to be blocked: ${badUrl}`);
+      assert.equal(res.code, 'UNSAFE_GIT_REMOTE_URL');
+    }
+
+    // Symlinked directory via file:// must also be rejected (if symlink creation is permitted on host OS)
+    const linkDir = path.join(sb, 'symlink-bare.git');
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(realRepoDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      symlinkCreated = fs.lstatSync(linkDir).isSymbolicLink();
+    } catch {
+      symlinkCreated = false;
+    }
+    if (symlinkCreated) {
+      const symRes = validateSafeGitRemoteUrl(pathToFileURL(linkDir).href);
+      assert.equal(symRes.ok, false);
+      assert.equal(symRes.code, 'UNSAFE_GIT_REMOTE_URL');
+    }
+
+    // Legitimate remote URLs remain accepted
+    assert.equal(validateSafeGitRemoteUrl('https://github.com/cxbrucewayen/antigravity-eureka-research-swarm.git').ok, true);
+    assert.equal(validateSafeGitRemoteUrl('ssh://git@github.com/cxbrucewayen/antigravity-eureka-research-swarm.git').ok, true);
+    assert.equal(validateSafeGitRemoteUrl('git@github.com:cxbrucewayen/antigravity-eureka-research-swarm.git').ok, true);
+    const validFileRes = validateSafeGitRemoteUrl(pathToFileURL(realRepoDir).href);
+    assert.equal(validFileRes.ok, true);
+    assert.equal(validFileRes.kind, 'file-url');
+  } finally {
+    rmrf(sb);
+  }
+});
+
+test('T261: [CSO-BUG-2 ANTIGRAVITY_CSRF_TOKEN CRLF & Transport Guard] Rejects control/CRLF tokens cleanly with 0 sockets and degrades runSafeSelfUpgrade without crashing', async () => {
+  const sb = makeTmpDir('eureka-t261-');
+  let lsRequests = 0;
+  const mockLs = http.createServer((req, res) => {
+    lsRequests += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ conversation: { id: 'should-never-be-called' } }));
+  });
+  await new Promise((resolve) => mockLs.listen(0, '127.0.0.1', resolve));
+  const lsPort = mockLs.address().port;
+
+  try {
+    // 1. Direct `postAntigravityCreateConversation` resolves `INVALID_CSRF_TOKEN` with 0 outbound HTTP hits
+    for (const badToken of ['abc\r\nX-Evil: 1', 'trailing-crlf\r\n', 'null\x00byte', 'space inside token']) {
+      const direct = await postAntigravityCreateConversation({
+        lsAddress: `127.0.0.1:${lsPort}`,
+        csrfToken: badToken,
+        title: 'Test',
+        promptText: 'Hello',
+      });
+      assert.equal(direct.ok, false);
+      assert.equal(direct.code, 'INVALID_CSRF_TOKEN');
+    }
+    assert.equal(lsRequests, 0, 'Malformed CSRF tokens must be blocked before opening any loopback HTTP request');
+
+    // 2. Full `runSafeSelfUpgrade` with CRLF `ANTIGRAVITY_CSRF_TOKEN` completes disk upgrade and degrades to launcher/pending-handoff
+    const fakeHome = path.join(sb, 'home');
+    const stateDir = path.join(sb, 'state');
+    const wsDir = path.join(sb, 'ws');
+    const sigPath = path.join(sb, 'launcher-signal.json');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(wsDir, { recursive: true });
+
+    const fixture = createOfflineBareRemoteFixture(sb, { initialVersion: '2.6.0' });
+    installEurekaSwarm({
+      pluginDir: path.join(fixture.authorDir, 'plugin'),
+      homeDir: fakeHome,
+      targets: 'antigravity',
+      skipTests: true,
+    });
+    const commit2 = fixture.pushNewCommit({ version: '2.7.0', markerNote: 'cso-bug-2-upgrade', pushToRemote: true });
+
+    const env = makeIsolatedEnv({
+      stateDir,
+      homeDir: fakeHome,
+      extra: {
+        ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${lsPort}`,
+        ANTIGRAVITY_CSRF_TOKEN: 'abc\r\nX-Injected-Header: pwned',
+        EUREKA_LAUNCHER_ACTIVE: '1',
+        EUREKA_RESTART_SIGNAL_FILE: sigPath,
+      },
+    });
+
+    const upg = await runSafeSelfUpgrade({
+      cwd: wsDir,
+      homeDir: fakeHome,
+      remoteUrl: fixture.bareDir,
+      handoffPrompt: '继续执行抗崩溃回归测试',
+      skipDoctor: true,
+      env,
+    });
+    assert.equal(upg.ok, true);
+    assert.equal(upg.upgradedToCommit, commit2);
+    assert.equal(upg.restartAction.mode, 'pending-handoff');
+    assert.equal(upg.restartAction.autoRestarted, false);
+    assert.equal(upg.launcherRestartArmed, true);
+    assert.equal(fs.existsSync(sigPath), true);
+    assert.equal(lsRequests, 0);
+  } finally {
+    await new Promise((resolve) => mockLs.close(resolve));
     rmrf(sb);
   }
 });

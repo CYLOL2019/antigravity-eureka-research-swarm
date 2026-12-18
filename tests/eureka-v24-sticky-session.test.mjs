@@ -42,6 +42,7 @@ function cleanHookEnv(stateDir, extra = {}) {
     ...process.env,
     PLUGIN_ROOT: PLUGIN_DIR,
     SWARM_STATE_ROOT: stateDir,
+    EUREKA_SELF_UPDATE_CHECK: '0',
     ...extra,
   };
   const workerKeys = [

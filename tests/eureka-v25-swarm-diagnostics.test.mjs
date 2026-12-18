@@ -57,6 +57,7 @@ function withSandboxEnv(overrides, fn) {
     'EUREKA_RUNTIME_ROOT',
     'EUREKA_MOCK_RUNNERS_JSON',
     'EUREKA_DISABLE_DETACHED_REACTOR',
+    'EUREKA_SELF_UPDATE_CHECK',
     'EUREKA_SWARM_ROLE',
     'EUREKA_SWARM_WORKER_MODE',
     'EUREKA_SWARM_ACTIVE',
@@ -71,6 +72,7 @@ function withSandboxEnv(overrides, fn) {
   }
   process.env.PLUGIN_ROOT = PLUGIN_DIR;
   process.env.EUREKA_DISABLE_DETACHED_REACTOR = '1';
+  process.env.EUREKA_SELF_UPDATE_CHECK = '0';
   for (const [k, v] of Object.entries(overrides || {})) {
     if (v === undefined || v === null) delete process.env[k];
     else process.env[k] = String(v);
@@ -102,6 +104,7 @@ function buildCleanSubprocessEnv(stateDir, diagHome, extra = {}) {
     SWARM_STATE_ROOT: stateDir,
     EUREKA_DIAGNOSTICS_HOME: diagHome,
     EUREKA_DISABLE_DETACHED_REACTOR: '1',
+    EUREKA_SELF_UPDATE_CHECK: '0',
     ...extra,
   };
   for (const k of [
