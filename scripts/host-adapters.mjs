@@ -518,7 +518,7 @@ export function buildCodexShellSpecs({ meta, hooksDir }) {
           ],
         },
         {
-          matcher: 'Bash',
+          matcher: 'Bash|exec_command|shell|shell_command|local_shell',
           hooks: [
             {
               type: 'command',

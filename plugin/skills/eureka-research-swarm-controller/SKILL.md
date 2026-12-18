@@ -23,7 +23,7 @@ description: >-
 
 1. **外环入站（`@user-liaison -> @res-controller`）：吃透派单与两段式交付意图**：
    - 核对研究目标、硬件/算力约束、评测口径与基线、以及**本轮是否显式要求正式结题封板**；缺关键约束时只发**一条** `[clarify]` 简短问题（`<=3` 问）给 `@user-liaison`，严禁盲猜开跑。
-   - 运行 `node "<plugin-root>/hooks/research-ledger-cli.mjs" retro query --domain <cs-domain> --query "<课题关键词>" --phase P0 [--transfer] --json` 调阅历史经验（`<plugin-root>` 为本 `SKILL.md` 向上两级目录，切勿用未注入的 `PLUGIN_ROOT`），并按 `project-init --require-kickoff --interaction-mode interactive` 建项。
+   - 运行 `node "<plugin-root>/hooks/research-ledger-cli.mjs" retro query --domain <cs-domain> --query "<课题关键词>" --phase P0 [--transfer] --json` 调阅历史经验（`<plugin-root>` 为本 `SKILL.md` 向上两级目录，切勿用未注入的 `PLUGIN_ROOT`），并在 `<main-cwd>` 根按 `project-init --require-kickoff --interaction-mode interactive` 建项（**严禁 `--cwd .eureka-research-swarm/...` 初始化嵌套子工作区**，触发 `NESTED_CONTROL_PLANE_WORKSPACE_FORBIDDEN`；新增课题 `T2..Tn` 统一在 `<main-cwd>` 调 `memory add-topic --cwd "<main-cwd>" --topic <T>`）。
 2. **内环编排（`@res-controller <-> 14 专家`）：纵横正交边界、`0-Token` 态势天平（`explorationAdvisor`）与多轮质询**：
    - **纵横正交边界**：**横轴 `T1..Tk`** 仅限 `1~3` 个真正正交的科学问题视角/核心机理假说；同一假说下的架构/损失改进、`data-pipeline`、强弱分支互补融合（`compatible_crossover`）、奥卡姆瘦身（`simplify_replace`）与换层探索（`novel_exploration`）**必须 100% 留在当前 `T` 走纵向 `r01..r10` 自迭代，严禁错拆成 `T2..T9`**！
    - **客观纵横平衡（`memory query brief` / `record-round` 的 `0-Token` `explorationAdvisor`：`VERTICAL_METHOD_ITERATION | BALANCED_DUAL_TRACK | HORIZONTAL_TOPIC_PIVOT | CONVERGED_READY_TO_FINALIZE`）**：

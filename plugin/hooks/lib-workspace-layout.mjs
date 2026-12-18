@@ -16,6 +16,7 @@ import {
   pluginSlug,
   projectFilePath,
   readProjectConfig,
+  readWorktreeLink,
   resolveCanonicalProjectRoot,
   validateProjectManifestObject,
 } from './lib-swarm-scope.mjs';
@@ -47,7 +48,8 @@ import {
   normalizeRetroMode,
   writeRetroGovernanceSeal,
 } from './lib-retro-curator.mjs';
-import { buildProjectPortal } from './lib-portal-renderer.mjs';
+import { buildProjectPortal as buildProjectPortalCore } from './lib-portal-renderer.mjs';
+import { commitAcceptedWorkspaceState } from './lib-worktree-guard.mjs';
 import {
   VALID_NOVELTY_STAGES,
   VALID_NOVELTY_STATUSES,
@@ -77,6 +79,61 @@ import {
   topicMemoryDirPath,
   validateTopicId,
 } from './lib-ledger-budget.mjs';
+
+export function normalizeCliAcceptedPaths(rootCwd, relOrAbsPaths = []) {
+  if (!rootCwd || !Array.isArray(relOrAbsPaths) || relOrAbsPaths.length === 0) return [];
+  const resolvedRoot = path.resolve(rootCwd);
+  const seen = new Set();
+  const onlyPaths = [];
+  for (const raw of relOrAbsPaths) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const absTarget = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(resolvedRoot, trimmed);
+    const rel = path.relative(resolvedRoot, absTarget);
+    if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)) {
+      continue;
+    }
+    if (!fs.existsSync(absTarget)) continue;
+    const st = safeLstat(absTarget);
+    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    const relPosix = rel.replace(/\\/g, '/');
+    if (!relPosix || seen.has(relPosix)) continue;
+    seen.add(relPosix);
+    onlyPaths.push(relPosix);
+  }
+  return onlyPaths;
+}
+
+export function commitCliAcceptedPathsSafe(rootCwd, slug, relOrAbsPaths = []) {
+  const onlyPaths = normalizeCliAcceptedPaths(rootCwd, relOrAbsPaths);
+  if (onlyPaths.length === 0) return;
+  try {
+    commitAcceptedWorkspaceState(path.resolve(rootCwd), { slug, onlyPaths });
+  } catch {
+    /* non-fatal if symlink guard rejects external path */
+  }
+}
+
+export function buildProjectPortal(opts = {}) {
+  const slug = opts?.slug || pluginSlug();
+  const res = buildProjectPortalCore(opts);
+  if (res && res.canonicalRoot) {
+    const deliverableCandidates = [
+      ...(res.deliverablePortalPath ? [res.deliverablePortalPath] : []),
+      ...(Array.isArray(res.deliverableExplorerPaths) ? res.deliverableExplorerPaths : []),
+    ];
+    if (normalizeCliAcceptedPaths(res.canonicalRoot, deliverableCandidates).length > 0) {
+      commitCliAcceptedPathsSafe(res.canonicalRoot, slug, [
+        ...deliverableCandidates,
+        `.${slug}/portal-config.json`,
+        res.controlPortalPath,
+        ...Object.values(res.controlIsolatedPaths || {}),
+      ]);
+    }
+  }
+  return res;
+}
 
 export function approveDecision(opts = {}) {
   const res = approveDecisionCore(opts);
@@ -526,6 +583,22 @@ export function initProjectWorkspace({
 } = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
+  const wtLink = readWorktreeLink(resolvedCwd, slug);
+  const stopAtWtRoot = wtLink.isWorktree === true && wtLink.worktreeRoot ? path.resolve(wtLink.worktreeRoot) : null;
+  const ctrlSegLower = `.${slug}`.toLowerCase();
+  const pathEq = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  for (let cur = resolvedCwd; !stopAtWtRoot || !pathEq(cur, stopAtWtRoot); ) {
+    if (path.basename(cur).toLowerCase() === ctrlSegLower) {
+      const err = new Error(
+        `NESTED_CONTROL_PLANE_WORKSPACE_FORBIDDEN: Cannot initialize a research workspace inside control-plane directory "${resolvedCwd}". Initialize at the canonical project root and add new topics T2..Tn via "research-ledger-cli.mjs memory add-topic --cwd <projectRoot> --topic <T>".`
+      );
+      err.code = 'NESTED_CONTROL_PLANE_WORKSPACE_FORBIDDEN';
+      throw err;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
   fs.mkdirSync(resolvedCwd, { recursive: true });
   const normInteractionMode = normalizeInteractionMode(interactionMode, 'autonomous');
   const normRetroMode = normalizeRetroMode(retroMode, normInteractionMode);
@@ -832,7 +905,7 @@ export function initProjectWorkspace({
   const activeProject = readProjectManifestStrict(projPath, slug);
   writeDecisionGovernanceSeal(resolvedCwd, activeProject, slug);
   writeRetroGovernanceSeal(resolvedCwd, activeProject, slug);
-  return attachLivePortalMeta(
+  const out = attachLivePortalMeta(
     {
       ok: true,
       mode: activeProject.mode,
@@ -854,6 +927,38 @@ export function initProjectWorkspace({
     resolvedCwd,
     primaryTopic
   );
+
+  const initAnchoredCandidates = [
+    '.gitignore',
+    'PROJECT_STRUCTURE.md',
+    'work/PROJECT_STRUCTURE.md',
+    'work/PORTFOLIO.md',
+    'work/data/DATA_MANIFEST.json',
+    'work/data/DATA_PROFILE.md',
+    `.${slug}/project.json`,
+    `.${slug}/ownership.json`,
+    `.${slug}/budget.json`,
+    `.${slug}/ledger.jsonl`,
+    `.${slug}/cache-index.json`,
+    `.${slug}/memory/portfolio.json`,
+    `.${slug}/portal-config.json`,
+    `.${slug}/portal/index.html`,
+    out.controlPortalPath || '',
+    gitignorePath || '',
+    structurePath || '',
+    ...(Array.isArray(ledgerInit.created) ? ledgerInit.created : []),
+  ];
+  for (const tId of topicIds) {
+    initAnchoredCandidates.push(
+      `work/topics/${tId}/TOPIC.md`,
+      `.${slug}/memory/topics/${tId}/baselines.json`,
+      `.${slug}/memory/topics/${tId}/rounds.jsonl`,
+      `.${slug}/memory/topics/${tId}/blackboard.json`,
+      `.${slug}/portal/topics/${tId}/explore.html`
+    );
+  }
+  commitCliAcceptedPathsSafe(resolvedCwd, slug, initAnchoredCandidates);
+  return out;
 }
 
 function walkWorkspaceSubtree(absDir, relPrefix, cb) {
@@ -1903,6 +2008,13 @@ export function initHumanDocs({
       createdFiles.push(relTopicMd);
     }
   }
+
+  commitCliAcceptedPathsSafe(resolvedCwd, slug, [
+    'work/PORTFOLIO.md',
+    ...createdFiles,
+    ...existingFiles,
+    ...targetTopics.map((tId) => `work/topics/${tId}/TOPIC.md`),
+  ]);
 
   return {
     ok: true,

@@ -48,6 +48,7 @@ export const TOP_LEVEL_HOOK_ENTRYPOINTS = Object.freeze(
 
 export const FOUNDATION_HOOK_MODULES = Object.freeze(
   new Set([
+    'lib-evidence-policy.mjs',
     'lib-swarm-scope.mjs',
     'lib-workspace-policy.mjs',
     'lib-swarm-diagnostics.mjs',
@@ -71,6 +72,8 @@ export const HIGHER_LAYER_HOOK_MODULES = Object.freeze(
 export const HOOK_MODULE_LINE_CEILINGS = Object.freeze({
   'research-ledger-cli.mjs': 1300,
   'swarm-mcp-server.mjs': 1950,
+  'stop-gate.mjs': 2100,
+  'lib-evidence-policy.mjs': 300,
   'lib-worktree-guard.mjs': 1750,
   'lib-workspace-policy.mjs': 650,
   'lib-board-store.mjs': 1200,
@@ -424,8 +427,13 @@ export function validateHostAdaptersContract(pluginDir, errors = [], _warnings =
     errors.push('host-adapters contract error: Codex hooks.json missing commandWindows entry.');
   }
   const codexBash = cfg.codex.hooksJson?.hooks?.PreToolUse?.[1];
-  if (codexBash?.matcher !== 'Bash' || !/pre-tool-bash\.mjs"/.test(codexBash?.hooks?.[0]?.commandWindows || '')) {
-    errors.push('host-adapters contract error: Codex hooks.json PreToolUse[1] must be a "Bash" matcher running pre-tool-bash.mjs (with commandWindows).');
+  if (
+    codexBash?.matcher !== 'Bash|exec_command|shell|shell_command|local_shell' ||
+    !/pre-tool-bash\.mjs"/.test(codexBash?.hooks?.[0]?.commandWindows || '')
+  ) {
+    errors.push(
+      'host-adapters contract error: Codex hooks.json PreToolUse[1] must be a "Bash|exec_command|shell|shell_command|local_shell" matcher running pre-tool-bash.mjs (with commandWindows).'
+    );
   }
   for (const sk of cfg.meta.skills) {
     const yaml = cfg.codex.openAiYamls[sk.folderName] || '';

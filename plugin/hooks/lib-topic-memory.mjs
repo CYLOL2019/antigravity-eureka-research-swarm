@@ -86,8 +86,10 @@ import {
 } from './lib-ledger-budget.mjs';
 import {
   ensureTopicRegistered,
+  normalizeCliAcceptedPaths,
   readOrEnsureProjectAndPortfolio,
 } from './lib-workspace-layout.mjs';
+import { commitAcceptedWorkspaceState } from './lib-worktree-guard.mjs';
 
 export function evolutionChallenge({ cwd = process.cwd(), ...rest } = {}) {
   const resolvedLocal = path.resolve(cwd);
@@ -120,7 +122,51 @@ export function memoryReplay({ cwd = process.cwd(), ...rest } = {}) {
 }
 
 export function memoryExportLineage({ cwd = process.cwd(), ...rest } = {}) {
-  return memoryExportLineageCore({ cwd: resolveCanonicalProjectRoot(cwd), ...rest });
+  const canonical = resolveCanonicalProjectRoot(cwd);
+  const slug = pluginSlug();
+  const res = memoryExportLineageCore({ cwd: canonical, ...rest });
+  if (res && res.ok) {
+    const candidates = [
+      res.csvPath,
+      res.markdownPath,
+      res.seriesPath,
+      res.explorerPath,
+      res.outDir ? `${res.outDir}/lineage_summary.csv` : '',
+      res.outDir ? `${res.outDir}/lineage.json` : '',
+      'work/deliverables/portal/index.html',
+      'work/deliverables/paper-kit/results/explore.html',
+      `.${slug}/portal-config.json`,
+      `.${slug}/portal/index.html`,
+      res.controlPortalPath || '',
+    ];
+    const ctrlTopicsDir = path.join(canonical, `.${slug}`, 'portal', 'topics');
+    const ctrlTopicsSt = safeLstat(ctrlTopicsDir);
+    if (ctrlTopicsSt && !ctrlTopicsSt.isSymbolicLink() && ctrlTopicsSt.isDirectory()) {
+      for (const ent of fs.readdirSync(ctrlTopicsDir, { withFileTypes: true })) {
+        if (!ent.isSymbolicLink() && ent.isDirectory()) {
+          candidates.push(`.${slug}/portal/topics/${ent.name}/explore.html`);
+        }
+      }
+    }
+    const delivDir = path.join(canonical, 'work', 'deliverables');
+    const delivSt = safeLstat(delivDir);
+    if (delivSt && !delivSt.isSymbolicLink() && delivSt.isDirectory()) {
+      for (const ent of fs.readdirSync(delivDir, { withFileTypes: true })) {
+        if (!ent.isSymbolicLink() && ent.isDirectory() && ent.name !== 'portal' && ent.name !== 'paper-kit') {
+          candidates.push(`work/deliverables/${ent.name}/paper-kit/results/explore.html`);
+        }
+      }
+    }
+    const onlyPaths = normalizeCliAcceptedPaths(canonical, candidates);
+    if (onlyPaths.length > 0) {
+      try {
+        commitAcceptedWorkspaceState(canonical, { slug, onlyPaths });
+      } catch {
+        /* non-fatal if symlink guard rejects external path */
+      }
+    }
+  }
+  return res;
 }
 
 function readTopicRoundsJsonl(resolvedCwd, topicId) {

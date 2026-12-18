@@ -35,7 +35,7 @@ description: >-
 2. **`REFINE_THEN_SWARM`（模糊科研想法先聊清优化提示词）**：先 `<5ms` 查 `retro query` 历史经验，用 1~2 轮简短对话帮用户理清目标、硬件约束与评测口径，优化成结构化指令后再派给 Swarm。
 3. **`DELEGATE_TO_SWARM`（系统性科研任务委派独立 Swarm 群体）**：在 CLI/IDE 宿主下，前台主 Agent 作为 **`@user-liaison`（你的科研参谋）**，通过 `swarm({ action: "dispatch" | "talk" })` 将指令移交后台独立持久主控 **`@res-controller`**（激活 `clusterLeaseActive` 动态防抢活租约护栏，物理禁止前台在等待期间手痒偷写 `work/**` 或跑实验；若用户明确要求前台直接微调某处，调 `swarm({ action: "handover" })` 即可释放租约）。*(Antigravity 原生 `/swarm` 下顶层会话按原生看板协议直接调度子 Agent 并同样严守零亲手写码原则)*。
 4. **双环多轮深度对话（Outer-Loop `@user-liaison <-> @res-controller` × Inner-Loop `@res-controller <-> 14 专家`）**：
-   - **外环多轮把关**：`@res-controller` 交回初稿或疑问时，前台参谋可先代表用户用 `swarm({ action: "talk", message: "..." })` 多轮追问、打回漏算约束的半成品，打磨成熟后再端给用户并给出参谋利弊分析；用户任何追问也通过 `talk` 多轮直达 `@res-controller`（挂起等待里程碑用 `swarm_wait({ milestone_only: true })`，只在 `KICKOFF_READY` / `MILESTONE_READY` / `USER_DECISION_REQUIRED` / `RETRO_APPROVAL_REQUIRED` / `[done]` / `[escalate]` 时唤醒）。
+   - **外环多轮把关**：`@res-controller` 交回初稿或疑问时，前台参谋可先代表用户用 `swarm({ action: "talk", message: "..." })` 多轮追问、打回漏算约束的半成品，打磨成熟后再端给用户并给出参谋利弊分析；用户任何追问也通过 `talk` 多轮直达 `@res-controller`（挂起等待里程碑用 `swarm_wait({ milestone_only: true })`，只在 `KICKOFF_READY` / `MILESTONE_READY` / `USER_DECISION_REQUIRED` / `RETRO_APPROVAL_REQUIRED` / `[done]` / `[escalate]` 时唤醒；**凡遇 `woke: false` / `still_running` 心跳返回，`@user-liaison` 必须静默无缝续调 `swarm_wait`，严禁向用户输出任何中间进度播报闲聊**）。
    - **内环多轮探讨与防空谈熔断**：`@res-controller` 与 14 个子 Agent 支持 `[ask]/[discuss]/[clarify]/[revise]` 多轮对话质询（`stop-gate` 放行中间探讨回合，`[done]` 定稿时严查落盘产物；连续 5 轮纯空谈自动触发 `[CONVERGENCE_NUDGE]` 收敛做 10 分钟判决小实验）。
 
 ## 一、跨平台 `/swarm` 协议与多插件共存铁律

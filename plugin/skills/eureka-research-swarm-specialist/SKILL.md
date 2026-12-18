@@ -18,7 +18,7 @@ description: >-
 - **四条硬护栏与独立实证意识铁律**：
   1. **开题门禁与 `P1` 禁抢跑编数**：未获开题确认前严禁抢写代码（触发 `KICKOFF_APPROVAL_REQUIRED`）；提交 `proposal.json` 必须保持 `predictedMetrics: null`；
   2. **考卷永久守恒与零泄漏**：`R0` 锁定后严禁改 `work/data/**`、裁判与基线；`data-pipeline` 仅在 `splits/train` 拟合 $\theta_{\text{train}}$，**严禁删减任何 `splits/test` 样本（`n_test === canonicalTestCount`）**，严禁跨分支逐样本挑高分拼盘！
-  3. **轻文本存证与轮末双清衔接**：`raw/` 仅写紧凑纯文本/JSON（`<=256KB`，禁塞二进制权重）；运行期临时权重/大缓存全部放入 `experiments/<T>/rXX/artifacts/`（供 `P3` `prune-round` 自动清空）；
+  3. **轻文本存证与轮末双清衔接**：`work/experiments/**/raw/**` 首次落盘即锁只读，仅写完赛实测紧凑纯文本/JSON（`<=256KB`，禁塞二进制权重，**严禁放入 `.py/.sh` 可执行脚本或预写 `STARTED/STAGED` 占位桩文件**）；脚本放 `methods/**|baselines/**|framework/**`，运行期临时状态/权重/大缓存全部放入 `experiments/<T>/rXX/artifacts/`（供 `P3` `prune-round` 自动清空）；
   4. **独立思考与防甩锅红线**：严禁盲从开题纸面猜想傻跑，也严禁把自己的代码 Bug/漏归一化当成“方向不通”空口喊难！零软链、证明零 `sorry`/`admit`、安全 PoC 锁本地断网容器、HCI 禁拿 LLM 冒充真人。
 
 ## 2. 标准作业流程（SOP）
@@ -68,4 +68,4 @@ description: >-
 结束回合前，`stop-gate.mjs` 强制核验状态码与磁盘文件（且硬拦自审）：
 - **状态码正则（必填其一，兼容 `DELIVERABLE_STATUS:`）**：
   - `EXPERIMENT_STATUS: READY_FOR_REVIEW`（或 `READY_FOR_AUDIT`）｜ `EXPERIMENT_STATUS: REVISED` ｜ `EXPERIMENT_STATUS: BLOCKED`
-- **防幻觉磁盘校验**：非 `BLOCKED` 状态下，`work/experiments/`（或 `Lite` 下 `work/deliverables/`）必须存在非空紧凑文本指标文件，且人读报告零机器黑话合规。
+- **防幻觉磁盘校验**：**严禁只搭 `.py/.sh` 脚本或写 `STARTED/STAGED` 桩文件即结束执行回合**——非 `BLOCKED` 状态下必须在当回合跑完 `--smoke` / `run-managed` 并在 `work/experiments/`（或 `Lite` 下 `work/deliverables/`）落盘真实非空紧凑文本指标文件，且人读报告零机器黑话合规。
