@@ -4681,9 +4681,121 @@ const MCP_TOOLS_MANIFEST = [
   },
 ];
 
-export function startMcpStdioServer({ cwd = process.cwd(), executionMode = '' } = {}) {
+function computeScriptBootDigest(scriptPath) {
+  try {
+    const st = fs.lstatSync(scriptPath);
+    if (!st.isFile() || st.isSymbolicLink()) {
+      return { mtimeMs: -1, size: -1, ino: -1, sha256: '' };
+    }
+    const sha256 = crypto.createHash('sha256').update(fs.readFileSync(scriptPath)).digest('hex');
+    return { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, sha256 };
+  } catch {
+    return { mtimeMs: -1, size: -1, ino: -1, sha256: '' };
+  }
+}
+
+function forwardMcpRpcToUpgradedDiskScript({ bootScriptPath, effectiveCwd, executionMode = '', req }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
+    const childArgs = [bootScriptPath, '--mcp', '--cwd', effectiveCwd];
+    if (executionMode) childArgs.push('--execution-mode', executionMode);
+
+    let child;
+    try {
+      child = spawn(process.execPath, childArgs, {
+        cwd: effectiveCwd,
+        env: { ...process.env, EUREKA_MCP_HOT_FORWARDED: '1' },
+        stdio: ['pipe', 'pipe', 'ignore'],
+        windowsHide: true,
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+
+    const outChunks = [];
+    let outLen = 0;
+    child.stdout.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      if (outLen + buf.length <= DEFAULT_MAX_STDIO_BYTES) {
+        outChunks.push(buf);
+        outLen += buf.length;
+      }
+    });
+
+    child.on('error', () => finish(null));
+    child.stdin.on('error', () => {});
+
+    child.on('close', () => {
+      try {
+        const text = Buffer.concat(outChunks).toString('utf8');
+        const lines = text
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        for (const line of lines) {
+          try {
+            const parsed = JSON.parse(line);
+            if (isPlainObject(parsed) && parsed.jsonrpc === '2.0') {
+              finish(parsed);
+              return;
+            }
+          } catch {
+            /* skip non-JSON line */
+          }
+        }
+        finish(null);
+      } catch {
+        finish(null);
+      }
+    });
+
+    try {
+      child.stdin.write(`${JSON.stringify(req)}\n`);
+      child.stdin.end();
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+export function startMcpStdioServer({ cwd = process.cwd(), executionMode = '', scriptPath = '' } = {}) {
   const slug = pluginSlug();
   const baseCwd = path.resolve(cwd);
+  const bootScriptPath = path.resolve(scriptPath || import.meta.filename);
+  const bootDigest = computeScriptBootDigest(bootScriptPath);
+  let lastCheckedMtimeMs = bootDigest.mtimeMs;
+  let lastCheckedSize = bootDigest.size;
+  let lastCheckedIno = bootDigest.ino;
+  const bootSha256 = bootDigest.sha256;
+  let cachedUpgraded = false;
+  const isHotForwardedChild = process.env.EUREKA_MCP_HOT_FORWARDED === '1';
+
+  const isOnDiskMcpScriptUpgraded = () => {
+    if (isHotForwardedChild || !bootSha256) return false;
+    try {
+      const st = fs.lstatSync(bootScriptPath);
+      if (!st.isFile() || st.isSymbolicLink()) return false;
+      if (st.mtimeMs === lastCheckedMtimeMs && st.size === lastCheckedSize && st.ino === lastCheckedIno) {
+        return cachedUpgraded;
+      }
+      const diskSha256 = crypto.createHash('sha256').update(fs.readFileSync(bootScriptPath)).digest('hex');
+      lastCheckedMtimeMs = st.mtimeMs;
+      lastCheckedSize = st.size;
+      lastCheckedIno = st.ino;
+      cachedUpgraded = Boolean(diskSha256 && diskSha256 !== bootSha256);
+      return cachedUpgraded;
+    } catch {
+      return false;
+    }
+  };
+
   let rxBuf = Buffer.alloc(0);
   let defaultFraming = 'ndjson';
   let inFlightCount = 0;
@@ -4703,6 +4815,11 @@ export function startMcpStdioServer({ cwd = process.cwd(), executionMode = '' } 
     if (stdinEnded && inFlightCount === 0 && activeReactorState.size === 0) {
       // Allow event loop to drain naturally once stdout flushes
       process.stdin.removeAllListeners();
+      try {
+        process.stdin.pause();
+      } catch {
+        /* ignore */
+      }
     }
   };
 
@@ -4775,20 +4892,34 @@ export function startMcpStdioServer({ cwd = process.cwd(), executionMode = '' } 
       } = rawArgs;
       const effectiveCwd = typeof args.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd) : baseCwd;
 
+      if (activeReactorState.size === 0 && isOnDiskMcpScriptUpgraded()) {
+        const forwardedResp = await forwardMcpRpcToUpgradedDiskScript({
+          bootScriptPath,
+          effectiveCwd,
+          executionMode: args.executionMode || executionMode,
+          req,
+        });
+        if (forwardedResp) {
+          sendFrame({ ...forwardedResp, id }, framing);
+          return;
+        }
+      }
+
       try {
         let out;
         if (toolName === 'swarm') {
+          const isTalk = String(args.action || '').trim().toLowerCase() === 'talk';
           out = await handleSwarmAction({
             ...args,
             cwd: effectiveCwd,
             executionMode: args.executionMode || executionMode,
-            spawnReactorInProcess: true,
+            spawnReactorInProcess: isTalk ? true : !isHotForwardedChild,
           });
         } else if (toolName === 'post_message') {
           out = handlePostMessage({
             ...args,
             cwd: effectiveCwd,
-            spawnReactorInProcess: true,
+            spawnReactorInProcess: !isHotForwardedChild,
           });
         } else if (toolName === 'read_board') {
           out = handleReadBoard({

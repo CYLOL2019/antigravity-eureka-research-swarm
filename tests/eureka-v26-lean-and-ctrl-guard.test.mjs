@@ -845,7 +845,7 @@ test('T245. [v2.6.0 Control-Plane Predicate 1:1 Equivalence & Zero Circular Depe
       .readdirSync(HOOKS_DIR)
       .filter((f) => f.endsWith('.mjs'))
       .sort();
-    assert.equal(hookFiles.length, 20);
+    assert.equal(hookFiles.length, 22);
     const adj = new Map();
     for (const file of hookFiles) {
       const src = fs.readFileSync(path.join(HOOKS_DIR, file), 'utf8');

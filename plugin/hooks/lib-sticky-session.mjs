@@ -35,6 +35,11 @@ import {
   readWorktreeLink,
   stateRoot,
 } from './lib-swarm-scope.mjs';
+import {
+  checkRemoteUpdateFast,
+  consumePendingUpgradeHandoff,
+  peekPendingUpgradeHandoff,
+} from './lib-self-update.mjs';
 import { peekUnreadDiagnosticsSummary } from './lib-swarm-diagnostics.mjs';
 
 export const STICKY_RECENT_CWD_TTL_MS = 15 * 60 * 1000;
@@ -575,6 +580,69 @@ export function buildStickyAutoRecallMessage({
   return lines.join('\n');
 }
 
+export function isExplicitContinueTurn(prompt) {
+  const t = String(prompt || '').trim();
+  if (!t || t.length > 64) return false;
+  return /^(?:(?:\$|\/)?[a-z0-9-]+\s+)?(?:继续|接着(?:跑|做|继续|推进)?|continue|resume)(?:吧|呢|刚才的任务|刚才的科研任务|[!！.。~\s])*$/i.test(
+    t
+  );
+}
+
+export function buildUpgradeHandoffContext({
+  slug = pluginSlug(),
+  pluginDir = pluginRoot(),
+  cwd = process.cwd(),
+  wsState = null,
+  handoff,
+} = {}) {
+  const rootPosix = toPosix(path.resolve(pluginDir));
+  const skillMdPath = `${rootPosix}/skills/${slug}/SKILL.md`;
+  const projDir = toPosix(wsState?.projectRoot || path.resolve(cwd));
+  const toVer = handoff?.toVersion ? `v${String(handoff.toVersion).replace(/^v/i, '')}` : 'latest';
+  const toSha = typeof handoff?.toCommit === 'string' && handoff.toCommit.length >= 7 ? handoff.toCommit.slice(0, 7) : '';
+  const fromVer = handoff?.fromVersion ? `v${String(handoff.fromVersion).replace(/^v/i, '')}` : '';
+  const fromSha =
+    typeof handoff?.fromCommit === 'string' && handoff.fromCommit.length >= 7 ? handoff.fromCommit.slice(0, 7) : '';
+  const fromLabel = [fromVer, fromSha ? `(${fromSha})` : ''].filter(Boolean).join(' ');
+  const toLabel = [toVer, toSha ? `(${toSha})` : ''].filter(Boolean).join(' ');
+  const transitionText = fromLabel ? `from ${fromLabel} to ${toLabel}` : `to ${toLabel}`;
+
+  return [
+    `[${slug} post-upgrade task handoff] Upgraded ${transitionText} in workspace "${projDir}".`,
+    `This session has claimed the user's saved pre-upgrade research request and is active as foreground @user-liaison:`,
+    `1. Immediately read the newly updated orchestrator skill at "${skillMdPath}" (do NOT rely on old cached skill text).`,
+    `2. Proceed directly with the handed-off research request below without asking the user to re-type it or prompting to upgrade again:`,
+    `--- BEGIN HANDED-OFF USER REQUEST ---`,
+    String(handoff?.handoffPrompt || '').trim(),
+    `--- END HANDED-OFF USER REQUEST ---`,
+  ].join('\n');
+}
+
+export function buildUpdateAvailableContext({
+  slug = pluginSlug(),
+  pluginDir = pluginRoot(),
+  cwd = process.cwd(),
+  wsState = null,
+  updateInfo,
+} = {}) {
+  const rootPosix = toPosix(path.resolve(pluginDir));
+  const selfUpdateCliPath = `${rootPosix}/hooks/self-update-cli.mjs`;
+  const projDir = toPosix(wsState?.projectRoot || path.resolve(cwd));
+  const ver = String(updateInfo?.installedVersion || 'unknown').replace(/^v/i, '');
+  const localSha = updateInfo?.shortInstalledSha || 'unknown';
+  const remoteSha = updateInfo?.shortRemoteSha || String(updateInfo?.remoteCommitSha || '').slice(0, 7) || 'latest';
+  const fullRemoteSha = updateInfo?.remoteCommitSha || remoteSha;
+
+  return [
+    `[${slug} update available] Local v${ver} (${localSha}) is behind GitHub origin/main (${remoteSha}).`,
+    `PAUSE before launching heavy research or spawning workers, and ask the user (via ask_question / AskUserQuestion or A/B/C choice, recommending Option A):`,
+    `- Option A (Recommended - 1-Click Self-Upgrade & Auto-Resume): Run: node "${selfUpdateCliPath}" upgrade --cwd "${projDir}" --handoff-prompt "<user's exact research prompt>" --json`,
+    `  (If restartAction.conversationLink is returned, present a clickable link to the auto-started new conversation and stop; otherwise tell the user to open a new chat and type "继续" or continue in place.)`,
+    `- Option B (Continue Now): Proceed immediately with local v${ver} (${localSha}) right now (sticky stamp is active; no repeat update prompt will fire in this conversation).`,
+    `- Option C (Snooze Commit): Run: node "${selfUpdateCliPath}" snooze --commit "${fullRemoteSha}" --json, then proceed with the research request.`,
+  ].join('\n');
+}
+
 export function evaluatePrePromptSticky(payload = {}, options = {}) {
   const env = options.env || process.env;
   const slug = options.slug || pluginSlug();
@@ -644,7 +712,76 @@ export function evaluatePrePromptSticky(payload = {}, options = {}) {
   // 5. Check explicit invocation on this turn & existing session stickiness
   const isExplicit = Boolean(prompt && detectExplicitEurekaActivation(prompt, slug));
   const existing = readStickySession(host, sessionKeys, { env, slug, nowMs });
+  const wasAlreadyStickyActive = Boolean(existing?.active === true);
   const wasExplicitlyOptedOut = Boolean(existing && existing.active === false && existing.deactivatedAt);
+
+  // 5A. Post-upgrade pending handoff auto-claim for a brand-new conversation in `cwd`
+  // (or an explicit `"继续"` / `"continue"` turn in place after self-upgrade).
+  const allowSameSessionContinue = isExplicitContinueTurn(prompt);
+  if (!wasExplicitlyOptedOut && (!wasAlreadyStickyActive || allowSameSessionContinue)) {
+    try {
+      const peeked = peekPendingUpgradeHandoff({
+        cwd,
+        sessionKeys,
+        allowSameSession: allowSameSessionContinue,
+        env,
+        slug,
+        nowMs,
+      });
+      if (peeked && peeked.available) {
+        const claimed = consumePendingUpgradeHandoff({
+          cwd,
+          sessionKey: sessionKeys[0] || `${host}:upgrade-handoff`,
+          sessionKeys,
+          allowSameSession: allowSameSessionContinue,
+          env,
+          slug,
+          nowMs,
+        });
+        if (claimed && claimed.consumed && claimed.handoff) {
+          if (sessionKeys.length > 0) {
+            try {
+              writeStickySession(
+                host,
+                sessionKeys,
+                {
+                  active: true,
+                  activatedBy: 'upgrade-handoff',
+                  activatedAt: wasAlreadyStickyActive ? existing.activatedAt : new Date(nowMs).toISOString(),
+                  cwd,
+                },
+                { env, slug, nowMs }
+              );
+              recordRecentPromptSession({ host, sessionKeys, cwd, env, slug, nowMs });
+            } catch {
+              /* ignore */
+            }
+          }
+          const handoffWsState = inspectWorkspaceResearchState(cwd, slug);
+          const handoffContext = buildUpgradeHandoffContext({
+            slug,
+            pluginDir,
+            cwd,
+            wsState: handoffWsState,
+            handoff: claimed.handoff,
+          });
+          return {
+            inject: true,
+            action: 'upgrade_handoff_resumed',
+            stickyActive: true,
+            handoffResumed: true,
+            host,
+            hookEventName,
+            phaseStatus: handoffWsState.phaseStatus,
+            handoff: claimed.handoff,
+            context: handoffContext,
+          };
+        }
+      }
+    } catch {
+      /* fail-open on transient handoff I/O error */
+    }
+  }
 
   if (isExplicit && sessionKeys.length > 0) {
     try {
@@ -659,6 +796,9 @@ export function evaluatePrePromptSticky(payload = {}, options = {}) {
         },
         { env, slug, nowMs }
       );
+      if (hookEventName !== 'SessionStart') {
+        recordRecentPromptSession({ host, sessionKeys, cwd, env, slug, nowMs });
+      }
     } catch {
       /* fail-open on disk write error */
     }
@@ -672,7 +812,7 @@ export function evaluatePrePromptSticky(payload = {}, options = {}) {
   }
 
   const wsState = inspectWorkspaceResearchState(cwd, slug);
-  const isSessionStickyActive = isExplicit || Boolean(existing?.active === true);
+  const isSessionStickyActive = isExplicit || wasAlreadyStickyActive;
   const unreadHighDiag = wsState.hasProject ? peekUnreadDiagnosticsSummary(wsState.projectRoot, { slug }) : null;
   const hasUnreadHighDiag = Boolean(unreadHighDiag && unreadHighDiag.hasHighPriority);
 
@@ -701,7 +841,7 @@ export function evaluatePrePromptSticky(payload = {}, options = {}) {
   }
 
   // Refresh session timestamp when recalling an active sticky session
-  if (!isExplicit && existing?.active === true && sessionKeys.length > 0) {
+  if (!isExplicit && wasAlreadyStickyActive && sessionKeys.length > 0) {
     try {
       writeStickySession(
         host,
@@ -716,6 +856,49 @@ export function evaluatePrePromptSticky(payload = {}, options = {}) {
       );
     } catch {
       /* ignore */
+    }
+  }
+
+  // 5B. First-activation startup remote update check (<0.05ms unconfigured skip, <0.5ms warm cache, <=1.2s cold)
+  if (
+    !wasAlreadyStickyActive &&
+    isSessionStickyActive &&
+    !wsState.hasActiveGateOrLease &&
+    !hasUnreadHighDiag &&
+    hookEventName !== 'SessionStart'
+  ) {
+    try {
+      const upd = checkRemoteUpdateFast({
+        homeDir: options.homeDir,
+        hubRoot: options.hubRoot,
+        remoteUrl: options.remoteUrl,
+        cwd,
+        pluginDir,
+        slug,
+        env,
+        nowMs,
+      });
+      if (upd && upd.updateAvailable === true) {
+        return {
+          inject: true,
+          action: 'activated_update_available',
+          stickyActive: true,
+          updateAvailable: true,
+          updateInfo: upd,
+          host,
+          hookEventName,
+          phaseStatus: wsState.phaseStatus,
+          context: buildUpdateAvailableContext({
+            slug,
+            pluginDir,
+            cwd,
+            wsState,
+            updateInfo: upd,
+          }),
+        };
+      }
+    } catch {
+      /* fail-open: never block user chat on update check failure */
     }
   }
 
