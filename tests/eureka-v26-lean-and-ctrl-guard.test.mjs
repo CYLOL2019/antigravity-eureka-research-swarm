@@ -1731,3 +1731,303 @@ test('T249. [v2.6.0 Zero-Token Portal Depth × Breadth Card & Single-Topic Sibli
   }
 });
 
+test('T250. [v2.6.0 Cross-Topic Matrix Isolation on T1 -> T2 Pivot] Prevents stale rXX-matrix.json bleed, MISSING_WINNER_BRANCH crash, layer/donor poisoning, and T2 explore.html sibling leak', async () => {
+  const sb = makeSandbox('eureka-t250-cross-topic-matrix-isolation-');
+  const webRoot = path.join(sb.base, 'clean-www');
+  fs.mkdirSync(webRoot, { recursive: true });
+  try {
+    await withIsolatedEnv(
+      {
+        SWARM_STATE_ROOT: sb.stateDir,
+        PLUGIN_DATA: sb.stateDir,
+        PLUGIN_ROOT: PLUGIN_DIR,
+        EUREKA_DIAGNOSTICS_HOME: sb.diagHome,
+      },
+      () => {
+        configurePortalHost({
+          baseUrl: 'https://lab.example.edu/r',
+          webRoot,
+          prefix: '/r',
+        });
+
+        initProjectWorkspace({
+          cwd: sb.ws,
+          mode: 'greenfield',
+          topics: 'T1,T2',
+          roundsPerTopic: 6,
+          interactionMode: 'autonomous',
+          autoApproveKickoff: true,
+        });
+
+        // Tag distinct sibling titles in portfolio.json
+        const portAbs = path.join(sb.ws, `.${SLUG}`, 'memory', 'portfolio.json');
+        const portObj = JSON.parse(fs.readFileSync(portAbs, 'utf8'));
+        for (const t of portObj.topics) {
+          if (t.topicId === 'T1') t.title = 'CANARY_T1_DEAD_END_TOPIC_TITLE';
+          if (t.topicId === 'T2') t.title = 'T2 Orthogonal Speculative Verification';
+        }
+        atomicWriteJson(portAbs, portObj);
+
+        memoryLockBaselines({
+          cwd: sb.ws,
+          topic: 'T1',
+          primaryMetricKey: 'throughput',
+          higherIsBetter: true,
+          baselines: [
+            {
+              slug: 's3-fifo-e1',
+              name: 'S3-FIFO (E1)',
+              role: 'open-sota',
+              repoUrl: 'https://github.com/Thesys-lab/s3fifo',
+              commit: 'abcdef123456',
+              metrics: { throughput: 160.0 },
+            },
+          ],
+        });
+
+        // 1. T1 freezes multi-branch r01 (`b1` L1 + `b2` L4 complementary donor `T1-r01-b2`) & r02 (`b1` L3 crossover)
+        evolutionPropose({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 1,
+          branch: 'b1',
+          layer: 'L1',
+          operator: 'local_mutation',
+          modality: 'code-plugin',
+          site: 'canary-t1-r01-site',
+          parent: 'R0',
+          hypothesis: 'CANARY_T1_R01_B1_HYPOTHESIS_DO_NOT_LEAK',
+        });
+        evolutionPropose({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 1,
+          branch: 'b2',
+          layer: 'L4',
+          operator: 'novel_exploration',
+          modality: 'code-plugin',
+          site: 'canary-t1-r01-donor-site',
+          parent: 'R0',
+          hypothesis: 'CANARY_T1_R01_B2_DONOR_HYPOTHESIS_DO_NOT_LEAK',
+        });
+        const fm1 = evolutionFreezeMatrix({ cwd: sb.ws, topic: 'T1', round: 1 });
+        assert.equal(fm1.matrixPath, 'work/plan/evolution/r01-matrix.json');
+        assert.equal(fm1.topicMatrixPath, 'work/plan/evolution/T1-r01-matrix.json');
+        assert.equal(fs.existsSync(path.join(sb.ws, 'work', 'plan', 'evolution', 'r01-matrix.json')), true);
+        assert.equal(fs.existsSync(path.join(sb.ws, 'work', 'plan', 'evolution', 'T1-r01-matrix.json')), true);
+
+        fs.writeFileSync(path.join(sb.ws, 'work', 'topics', 'T1', 'methods', 'r01', 'b1', 's.py'), 'x = 1\n', 'utf8');
+        fs.writeFileSync(path.join(sb.ws, 'work', 'topics', 'T1', 'methods', 'r01', 'b2', 'd.py'), 'y = 2\n', 'utf8');
+        const t1R01Raw = path.join(sb.ws, 'work', 'experiments', 'T1', 'r01', 'raw');
+        fs.mkdirSync(path.join(t1R01Raw, 'b1'), { recursive: true });
+        fs.mkdirSync(path.join(t1R01Raw, 'b2'), { recursive: true });
+        fs.writeFileSync(path.join(t1R01Raw, 'b1', 'metrics.json'), '{"throughput":140.0}\n', 'utf8');
+        fs.writeFileSync(path.join(t1R01Raw, 'b2', 'metrics.json'), '{"throughput":138.0,"worstSlice":112.0}\n', 'utf8');
+
+        memoryRecordRound({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 1,
+          winner: 'b1',
+          complementary: 'b2',
+          beatSota: false,
+          metrics: { throughput: 140.0 },
+          summary: 'CANARY_T1_R01_SUMMARY',
+        });
+
+        evolutionPropose({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 2,
+          branch: 'b1',
+          layer: 'L3',
+          operator: 'compatible_crossover',
+          modality: 'code-plugin',
+          site: 'canary-t1-r02-crossover-site',
+          parent: 'r01',
+          donors: ['T1-r01-b2'],
+          hypothesis: 'CANARY_T1_R02_CROSSOVER_HYPOTHESIS_DO_NOT_LEAK',
+        });
+        const fm2 = evolutionFreezeMatrix({ cwd: sb.ws, topic: 'T1', round: 2 });
+        assert.equal(fm2.topicMatrixPath, 'work/plan/evolution/T1-r02-matrix.json');
+
+        fs.writeFileSync(path.join(sb.ws, 'work', 'topics', 'T1', 'methods', 'r02', 'b1', 's.py'), 'x = 3\n', 'utf8');
+        const t1R02Raw = path.join(sb.ws, 'work', 'experiments', 'T1', 'r02', 'raw', 'b1', 'metrics.json');
+        fs.mkdirSync(path.dirname(t1R02Raw), { recursive: true });
+        fs.writeFileSync(t1R02Raw, '{"throughput":141.0}\n', 'utf8');
+
+        memoryRecordRound({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 2,
+          parent: 'r01',
+          winner: 'b1',
+          operator: 'compatible_crossover',
+          donors: 'T1-r01-b2',
+          beatSota: false,
+          metrics: { throughput: 141.0 },
+          summary: 'CANARY_T1_R02_SUMMARY',
+        });
+
+        // 2. Pivot horizontally T1 -> T2 after verified ceiling lock
+        const ch = evolutionChallenge({
+          cwd: sb.ws,
+          topic: 'T1',
+          round: 2,
+          role: 'res-specialist',
+          kind: 'CEILING_LOCKED',
+          claim: 'Verified tight information-theoretic ceiling on T1 at 141.0 < 160.0.',
+          evidenceRefs: ['work/experiments/T1/r02/raw/metrics.json'],
+          sanityChecked: true,
+          proposedAction: 'Cut losses on T1 and pivot horizontally to T2.',
+        });
+        const revRel = 'work/reviews/T1-r02-ceiling.md';
+        fs.mkdirSync(path.join(sb.ws, 'work', 'reviews'), { recursive: true });
+        fs.writeFileSync(
+          path.join(sb.ws, revRel),
+          '# Topic: T1 Ceiling Verification\nIndependent derivation confirms T1 ceiling.\nVERIFIED_DEAD_END\nVERDICT: PASS\n',
+          'utf8'
+        );
+        evolutionAuditChallenge({
+          cwd: sb.ws,
+          topic: 'T1',
+          challengeId: ch.challengeId,
+          verdict: 'EARLY_STOP_SWITCH_TOPIC',
+          q1ImplClean: true,
+          q2FairnessChecked: true,
+          q3SunkCostChecked: true,
+          reviewerRef: revRel,
+          rationale: 'Verified T1 dead end; switching horizontally to T2.',
+        });
+        const concluded = memoryConcludeTopic({
+          cwd: sb.ws,
+          topic: 'T1',
+          earlyReason: 'VERIFIED_DEAD_END',
+        });
+        assert.equal(concluded.verdict, 'PIVOTED_EARLY_VERIFIED');
+        assert.equal(concluded.nextActiveTopic, 'T2');
+
+        // 3. On T2: run single-branch T2/r01 AND single-branch T2/r02 WITHOUT calling `freeze-matrix`!
+        memoryLockBaselines({
+          cwd: sb.ws,
+          topic: 'T2',
+          primaryMetricKey: 'throughput',
+          higherIsBetter: true,
+          baselines: [
+            {
+              slug: 's3-fifo-e1',
+              name: 'S3-FIFO (E1)',
+              role: 'open-sota',
+              repoUrl: 'https://github.com/Thesys-lab/s3fifo',
+              commit: 'abcdef123456',
+              metrics: { throughput: 160.0 },
+            },
+          ],
+        });
+
+        const t2R01Raw = path.join(sb.ws, 'work', 'experiments', 'T2', 'r01', 'raw', 'metrics.json');
+        fs.mkdirSync(path.dirname(t2R01Raw), { recursive: true });
+        fs.writeFileSync(t2R01Raw, '{"throughput":174.5}\n', 'utf8');
+
+        // Must NOT throw `MISSING_WINNER_BRANCH` from T1's stale `r01-matrix.json` (which had b1, b2)!
+        const t2r1 = memoryRecordRound({
+          cwd: sb.ws,
+          topic: 'T2',
+          round: 1,
+          parent: 'R0',
+          layer: 'L2',
+          operator: 'local_mutation',
+          site: 't2-orthogonal-verifier-kernel',
+          beatSota: true,
+          metrics: { throughput: 174.5 },
+          summary: 'T2 single-branch r01 cleanly beat SOTA at 174.5 without matrix bleed.',
+        });
+        assert.equal(t2r1.ok, true);
+        assert.deepEqual(t2r1.explorationAdvisor.signals.triedLayers, ['L2']);
+
+        const t2R02Raw = path.join(sb.ws, 'work', 'experiments', 'T2', 'r02', 'raw', 'metrics.json');
+        fs.mkdirSync(path.dirname(t2R02Raw), { recursive: true });
+        fs.writeFileSync(t2R02Raw, '{"throughput":175.2,"std":0.4}\n', 'utf8');
+
+        // Single-branch evidence round (`ablation` + `multiseed`) without `freeze-matrix` must NOT ingest T1's `r02-matrix.json`!
+        const t2r2 = memoryRecordRound({
+          cwd: sb.ws,
+          topic: 'T2',
+          round: 2,
+          parent: 'r01',
+          mode: 'evidence',
+          kind: 'multiseed',
+          layer: 'L2',
+          operator: 'simplify_replace',
+          site: 't2-orthogonal-verifier-kernel',
+          beatSota: true,
+          checklistItems: 'leanDown,ablation,multiseed',
+          metrics: { throughput: 175.2, std: 0.4 },
+          summary: 'T2 single-branch r02 multiseed + ablation verified 175.2 +- 0.4.',
+        });
+        assert.equal(t2r2.ok, true);
+        assert.equal(t2r2.explorationAdvisor.recommendedAxis, 'CONVERGED_READY_TO_FINALIZE');
+        assert.deepEqual(t2r2.explorationAdvisor.signals.triedLayers, ['L2']);
+
+        // 4. Verify zero T1 layer/donor/hypothesis bleed in `T2/candidates.jsonl` & `memory query brief --topic T2`
+        const t2CandPath = path.join(sb.ws, `.${SLUG}`, 'memory', 'topics', 'T2', 'candidates.jsonl');
+        const t2CandRaw = fs.existsSync(t2CandPath) ? fs.readFileSync(t2CandPath, 'utf8') : '';
+        const t2Cands = t2CandRaw
+          .split(/\r?\n/)
+          .filter((l) => l.trim().length > 0)
+          .map((l) => JSON.parse(l));
+        for (const c of t2Cands) {
+          assert.equal(c.topicId, 'T2');
+          assert.equal(c.layer, 'L2');
+          assert.equal((c.donors || []).includes('T1-r01-b2'), false);
+        }
+
+        const briefT2 = memoryQuery({ cwd: sb.ws, mode: 'brief', topic: 'T2' });
+        assert.deepEqual(briefT2.explorationAdvisor.signals.triedLayers, ['L2']);
+
+        // 5. Verify zero T1 leak in T2's isolated single-topic `explore.html`
+        const built = buildProjectPortal({ cwd: sb.ws, includeDeliverables: true });
+        const expT2 = memoryExportLineage({ cwd: sb.ws, topic: 'T2' });
+        assert.equal(expT2.ok, true);
+
+        // Also confirm T1's historical topic-scoped matrix files remained intact
+        const t1Mat1 = JSON.parse(
+          fs.readFileSync(path.join(sb.ws, 'work', 'plan', 'evolution', 'T1-r01-matrix.json'), 'utf8')
+        );
+        assert.equal(t1Mat1.topicId, 'T1');
+        assert.equal(t1Mat1.branchCount, 2);
+
+        const isolatedT2Paths = [
+          built.controlIsolatedPaths.T2,
+          path.join(built.webProjectDir, 'topics', 'T2', 'explore.html'),
+          path.join(sb.ws, 'work', 'deliverables', 'paper-kit', 'results', 'explore.html'),
+        ];
+        for (const isoPath of isolatedT2Paths) {
+          assert.equal(fs.existsSync(isoPath), true, `Expected T2 isolated explorer at ${isoPath}`);
+          const isoHtml = fs.readFileSync(isoPath, 'utf8');
+          for (const t1Canary of [
+            'T1-r01-b2',
+            'CANARY_T1_DEAD_END_TOPIC_TITLE',
+            'CANARY_T1_R01_B1_HYPOTHESIS_DO_NOT_LEAK',
+            'CANARY_T1_R01_B2_DONOR_HYPOTHESIS_DO_NOT_LEAK',
+            'CANARY_T1_R02_CROSSOVER_HYPOTHESIS_DO_NOT_LEAK',
+            'CANARY_T1_R01_SUMMARY',
+            'CANARY_T1_R02_SUMMARY',
+            'canary-t1-r01-site',
+            'canary-t1-r01-donor-site',
+            'canary-t1-r02-crossover-site',
+          ]) {
+            assert.equal(
+              isoHtml.includes(t1Canary),
+              false,
+              `Isolated T2 explore.html ("${isoPath}") leaked T1 artifact "${t1Canary}"!`
+            );
+          }
+        }
+      }
+    );
+  } finally {
+    sb.cleanup();
+  }
+});
+

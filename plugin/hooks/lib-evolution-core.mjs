@@ -984,6 +984,8 @@ export function evolutionFreezeMatrix({
   assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, matrixDir, 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
   const matrixRel = `work/plan/evolution/${roundId}-matrix.json`;
   const matrixAbs = path.join(matrixDir, `${roundId}-matrix.json`);
+  const topicMatrixRel = `work/plan/evolution/${topicId}-${roundId}-matrix.json`;
+  const topicMatrixAbs = path.join(matrixDir, `${topicId}-${roundId}-matrix.json`);
 
   let decisionInfo = null;
   if (normMode === 'correction' && projState.exists && project) {
@@ -1025,6 +1027,7 @@ export function evolutionFreezeMatrix({
   };
 
   atomicWriteJson(matrixAbs, matrix);
+  atomicWriteJson(topicMatrixAbs, matrix);
   return {
     ok: true,
     topicId,
@@ -1036,6 +1039,7 @@ export function evolutionFreezeMatrix({
     wavesUsed: critiqueWaves,
     branchCount: proposals.length,
     matrixPath: matrixRel,
+    topicMatrixPath: topicMatrixRel,
     matrix,
     ...(decisionInfo ? { decisionId: decisionInfo.decisionId, decisionStatus: decisionInfo.status } : {}),
   };
@@ -1104,12 +1108,22 @@ export function harvestRoundBranchesSnapshot({
     }
   }
 
-  const matrixAbs = path.join(resolvedCwd, 'work', 'plan', 'evolution', `${roundId}-matrix.json`);
+  const normTopicLower = String(topicId || '').trim().toLowerCase();
+  const candidateMatrixPaths = [
+    path.join(resolvedCwd, 'work', 'plan', 'evolution', `${topicId}-${roundId}-matrix.json`),
+    path.join(resolvedCwd, 'work', 'plan', 'evolution', `${roundId}-matrix.json`),
+  ];
   const matrixByBranch = new Map();
-  const matrixStat = safeLstat(matrixAbs);
-  if (matrixStat && !matrixStat.isSymbolicLink() && matrixStat.isFile()) {
+  for (const candidateMatrixAbs of candidateMatrixPaths) {
+    const matrixStat = safeLstat(candidateMatrixAbs);
+    if (!matrixStat || matrixStat.isSymbolicLink() || !matrixStat.isFile()) continue;
     try {
-      const mObj = JSON.parse(fs.readFileSync(matrixAbs, 'utf8'));
+      const mObj = JSON.parse(fs.readFileSync(candidateMatrixAbs, 'utf8'));
+      const rawMatrixTopic =
+        mObj?.topicId !== undefined && mObj?.topicId !== null ? String(mObj.topicId).trim().toLowerCase() : '';
+      if (rawMatrixTopic && rawMatrixTopic !== normTopicLower) {
+        continue;
+      }
       if (Array.isArray(mObj?.branches)) {
         for (const b of mObj.branches) {
           if (isPlainObject(b) && typeof b.branch === 'string' && /^b[1-9]\d*$/i.test(b.branch)) {
@@ -1118,6 +1132,7 @@ export function harvestRoundBranchesSnapshot({
             matrixByBranch.set(bId, sanitizeObj(b));
           }
         }
+        break;
       }
     } catch {
       /* optional matrix read */

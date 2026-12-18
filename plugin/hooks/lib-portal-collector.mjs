@@ -1760,11 +1760,14 @@ function extractSingleTopicDataset({
   ledgerEntries,
   isolatedMode = false,
 }) {
+  const normTopicLower = String(topicId || '').trim().toLowerCase();
   const topicMemDir = path.join(canonicalRoot, `.${slug}`, 'memory', 'topics', topicId);
   const bb = readJsonFileSafe(canonicalRoot, path.join(topicMemDir, 'blackboard.json')) || {};
   const baseObj = readJsonFileSafe(canonicalRoot, path.join(topicMemDir, 'baselines.json')) || {};
   const rounds = readJsonLinesFileSafe(canonicalRoot, path.join(topicMemDir, 'rounds.jsonl'));
-  const rawCandidates = readJsonLinesFileSafe(canonicalRoot, path.join(topicMemDir, 'candidates.jsonl'));
+  const rawCandidates = readJsonLinesFileSafe(canonicalRoot, path.join(topicMemDir, 'candidates.jsonl')).filter(
+    (c) => !c.topicId || !String(c.topicId).trim() || String(c.topicId).trim().toLowerCase() === normTopicLower
+  );
   const challenges = readJsonLinesFileSafe(canonicalRoot, path.join(topicMemDir, 'challenges.jsonl'));
 
   const rawTopicMd = readTextFileSafe(canonicalRoot, path.join(canonicalRoot, 'work', 'topics', topicId, 'TOPIC.md'), 128 * 1024);
@@ -1874,7 +1877,13 @@ function extractSingleTopicDataset({
     const rId = String(r.roundId || `r${String(Number(r.round || 1)).padStart(2, '0')}`);
     const bsPath = path.join(canonicalRoot, 'work', 'experiments', topicId, rId, 'raw', 'branches-summary.json');
     const bsObj = readJsonFileSafe(canonicalRoot, bsPath);
-    if (isPlainObject(bsObj) && Array.isArray(bsObj.branches) && bsObj.branches.length > 0) {
+    const bsTopicLower = bsObj?.topicId ? String(bsObj.topicId).trim().toLowerCase() : '';
+    if (
+      isPlainObject(bsObj) &&
+      (!bsTopicLower || bsTopicLower === normTopicLower) &&
+      Array.isArray(bsObj.branches) &&
+      bsObj.branches.length > 0
+    ) {
       for (const b of bsObj.branches) {
         if (!isPlainObject(b)) continue;
         const bId = String(b.branchId || b.branch || 'b1').toLowerCase();
