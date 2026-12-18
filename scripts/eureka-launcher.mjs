@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Cross-Platform CLI Auto-Restart Launcher for Eureka Research Swarm (v2.8.0).
+ * Cross-Platform CLI Auto-Restart Launcher for Eureka Research Swarm (v2.8.1).
  *
  * Wraps `claude`, `codex`, or `gemini` in an interactive supervisor loop so that
  * 1-click self-upgrades (`self-update-cli.mjs upgrade`) can signal an immediate,
@@ -48,7 +48,7 @@ export function readLauncherVersion() {
       /* continue */
     }
   }
-  return '2.8.0';
+  return '2.8.1';
 }
 
 export function parseLauncherArgs(argv) {
@@ -256,7 +256,7 @@ function stripGeminiInteractivePromptArgs(args) {
 export function buildLauncherContinuationPrompt(handoffPrompt, upgradedToVersion) {
   const text = String(handoffPrompt ?? '').trim();
   if (!text) return '';
-  const ver = String(upgradedToVersion || '2.8.0').trim() || '2.8.0';
+  const ver = String(upgradedToVersion || '2.8.1').trim() || '2.8.1';
   return `[已升级至 Eureka Research Swarm v${ver}] 请继续执行刚才的任务：\n${text}`;
 }
 

@@ -512,14 +512,14 @@ function areGuardTreesEquivalent(aFiles, bFiles, aDirs, bDirs, aProj, bProj, aOw
  */
 export function commitAcceptedWorkspaceState(
   cwd = process.cwd(),
-  { slug = pluginSlug(), onlyPaths = null, deletedPaths = null, preScanned = null } = {}
+  { slug = pluginSlug(), onlyPaths = null, onlyDirs = null, deletedPaths = null, preScanned = null } = {}
 ) {
   const resolvedCwd = path.resolve(cwd);
   const targetFile = acceptedTreeFilePath(resolvedCwd);
   const prev = readAcceptedWorkspaceState(resolvedCwd);
   const prevEpoch = typeof prev?.epoch === 'number' && prev.epoch >= 0 ? prev.epoch : 0;
 
-  if (!Array.isArray(onlyPaths) && !Array.isArray(deletedPaths)) {
+  if (!Array.isArray(onlyPaths) && !Array.isArray(onlyDirs) && !Array.isArray(deletedPaths)) {
     const projState = readProjectConfig(resolvedCwd, slug);
     const preTurnProject =
       preScanned && Object.hasOwn(preScanned, 'preTurnProject')
@@ -567,16 +567,37 @@ export function commitAcceptedWorkspaceState(
   }
 
   const updList = Array.isArray(onlyPaths) ? onlyPaths.filter((p) => typeof p === 'string' && p && !FORBIDDEN_OBJECT_KEYS.has(p)) : [];
+  const dirList = Array.isArray(onlyDirs) ? onlyDirs.filter((d) => typeof d === 'string' && d && !FORBIDDEN_OBJECT_KEYS.has(d)) : [];
   const delList = Array.isArray(deletedPaths)
     ? deletedPaths.filter((p) => typeof p === 'string' && p && !FORBIDDEN_OBJECT_KEYS.has(p))
     : [];
-  if (updList.length === 0 && delList.length === 0 && prev) {
+  if (updList.length === 0 && dirList.length === 0 && delList.length === 0 && prev) {
     return prev;
   }
 
   const nextFiles = Object.assign(Object.create(null), isPlainObject(prev?.files) ? prev.files : {});
   const nextDirs = Object.assign(Object.create(null), isPlainObject(prev?.dirs) ? prev.dirs : {});
   let changed = !prev;
+
+  for (const dirRel of dirList) {
+    if (shouldSkipRelativePath(dirRel, slug)) continue;
+    const absDir = path.join(resolvedCwd, ...dirRel.split('/'));
+    try {
+      const st = fs.lstatSync(absDir);
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      const parts = dirRel.split('/');
+      let accDir = '';
+      for (let i = 0; i < parts.length; i++) {
+        accDir = accDir ? `${accDir}/${parts[i]}` : parts[i];
+        if (!Object.hasOwn(nextDirs, accDir)) {
+          nextDirs[accDir] = fs.lstatSync(path.join(resolvedCwd, ...accDir.split('/'))).mode & 0o777;
+          changed = true;
+        }
+      }
+    } catch {
+      /* ignore missing dir */
+    }
+  }
 
   for (const relPosix of delList) {
     if (Object.hasOwn(nextFiles, relPosix)) {

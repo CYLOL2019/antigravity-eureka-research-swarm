@@ -1013,7 +1013,7 @@ test('T267. [v2.8.0 Multi-Module MCP Stdio Hot-Forwarding] Modifying lib-board-s
       method: 'initialize',
       params: { protocolVersion: '2024-11-05' },
     });
-    assert.equal(initRes.result.serverInfo.version, '2.8.0');
+    assert.equal(initRes.result.serverInfo.version, '2.8.1');
 
     const beforeEdit = await rpc({
       jsonrpc: '2.0',

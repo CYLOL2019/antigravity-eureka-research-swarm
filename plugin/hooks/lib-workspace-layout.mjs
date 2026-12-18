@@ -105,11 +105,29 @@ export function normalizeCliAcceptedPaths(rootCwd, relOrAbsPaths = []) {
   return onlyPaths;
 }
 
-export function commitCliAcceptedPathsSafe(rootCwd, slug, relOrAbsPaths = []) {
+export function commitCliAcceptedPathsSafe(rootCwd, slug, relOrAbsPaths = [], relOrAbsDirs = []) {
   const onlyPaths = normalizeCliAcceptedPaths(rootCwd, relOrAbsPaths);
-  if (onlyPaths.length === 0) return;
+  const onlyDirs = [];
+  if (rootCwd && Array.isArray(relOrAbsDirs) && relOrAbsDirs.length > 0) {
+    const resolvedRoot = path.resolve(rootCwd);
+    const seenDirs = new Set();
+    for (const raw of relOrAbsDirs) {
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      const absDir = path.isAbsolute(raw.trim()) ? path.resolve(raw.trim()) : path.resolve(resolvedRoot, raw.trim());
+      const rel = path.relative(resolvedRoot, absDir);
+      if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)) continue;
+      const st = safeLstat(absDir);
+      if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+      const relPosix = rel.replace(/\\/g, '/');
+      if (relPosix && !seenDirs.has(relPosix)) {
+        seenDirs.add(relPosix);
+        onlyDirs.push(relPosix);
+      }
+    }
+  }
+  if (onlyPaths.length === 0 && onlyDirs.length === 0) return;
   try {
-    commitAcceptedWorkspaceState(path.resolve(rootCwd), { slug, onlyPaths });
+    commitAcceptedWorkspaceState(path.resolve(rootCwd), { slug, onlyPaths, onlyDirs });
   } catch {
     /* non-fatal if symlink guard rejects external path */
   }
@@ -948,6 +966,23 @@ export function initProjectWorkspace({
     structurePath || '',
     ...(Array.isArray(ledgerInit.created) ? ledgerInit.created : []),
   ];
+  const initAnchoredDirs = [
+    ...baseWorkDirs.map((d) => `work/${d}`),
+    ...(effectiveMode !== 'fast-track'
+      ? [
+          'work/data/raw',
+          'work/data/splits',
+          'work/data/smoke',
+          'work/framework/interfaces',
+          'work/framework/loader',
+          'work/framework/evaluator',
+          'work/framework/diagnostics',
+          'work/baselines',
+          'work/experiments/baselines',
+          'work/repro-reports',
+        ]
+      : []),
+  ];
   for (const tId of topicIds) {
     initAnchoredCandidates.push(
       `work/topics/${tId}/TOPIC.md`,
@@ -956,8 +991,9 @@ export function initProjectWorkspace({
       `.${slug}/memory/topics/${tId}/blackboard.json`,
       `.${slug}/portal/topics/${tId}/explore.html`
     );
+    initAnchoredDirs.push(`work/topics/${tId}/rounds`, `work/topics/${tId}/methods`, `work/experiments/${tId}`);
   }
-  commitCliAcceptedPathsSafe(resolvedCwd, slug, initAnchoredCandidates);
+  commitCliAcceptedPathsSafe(resolvedCwd, slug, initAnchoredCandidates, initAnchoredDirs);
   return out;
 }
 
@@ -1619,7 +1655,7 @@ export function ensureTopicRegistered({
     }
   }
 
-  return attachLivePortalMeta(
+  const out = attachLivePortalMeta(
     {
       ok: true,
       topicId,
@@ -1631,6 +1667,14 @@ export function ensureTopicRegistered({
     resolvedCwd,
     topicId
   );
+  const slug = pluginSlug();
+  commitCliAcceptedPathsSafe(
+    resolvedCwd,
+    slug,
+    [portPath, `work/topics/${topicId}/TOPIC.md`, baselinesFilePath(resolvedCwd, topicId), roundsFilePath(resolvedCwd, topicId), blackboardFilePath(resolvedCwd, topicId), `.${slug}/portal/index.html`, `.${slug}/portal/topics/${topicId}/explore.html`],
+    [`work/topics/${topicId}/rounds`, `work/topics/${topicId}/methods`, `work/experiments/${topicId}`]
+  );
+  return out;
 }
 
 export function checkNoveltyAudit({
@@ -2009,12 +2053,17 @@ export function initHumanDocs({
     }
   }
 
-  commitCliAcceptedPathsSafe(resolvedCwd, slug, [
-    'work/PORTFOLIO.md',
-    ...createdFiles,
-    ...existingFiles,
-    ...targetTopics.map((tId) => `work/topics/${tId}/TOPIC.md`),
-  ]);
+  commitCliAcceptedPathsSafe(
+    resolvedCwd,
+    slug,
+    [
+      'work/PORTFOLIO.md',
+      ...createdFiles,
+      ...existingFiles,
+      ...targetTopics.map((tId) => `work/topics/${tId}/TOPIC.md`),
+    ],
+    targetTopics.map((tId) => `work/topics/${tId}/rounds`)
+  );
 
   return {
     ok: true,

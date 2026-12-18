@@ -21,7 +21,7 @@ import { promoteRecentWorkspaceStickySession } from './lib-sticky-session.mjs';
 import { recordUnexpectedCliException } from './lib-swarm-diagnostics.mjs';
 import { collectProjectPortalDataset, translateJargon } from './lib-portal-collector.mjs';
 import {
-  autoRefreshProjectPortalSafe, buildProjectPortal, configurePortalHost, ensureProjectPortalConfig,
+  autoRefreshProjectPortalSafe, configurePortalHost, ensureProjectPortalConfig,
   getPortalStatus, readPortalHostConfig, renderPortalHtml, resolvePortalHostConfigPath, startPortalHttpServer,
 } from './lib-portal-renderer.mjs';
 import {
@@ -38,7 +38,7 @@ import {
   topicMemoryDirPath,
 } from './lib-ledger-budget.mjs';
 import {
-  approveDecision, checkHumanDocs, checkNoveltyAudit, checkWorkspaceLayout,
+  approveDecision, buildProjectPortal, checkHumanDocs, checkNoveltyAudit, checkWorkspaceLayout,
   initHumanDocs, initProjectWorkspace, kickoffApprove, kickoffStatus,
 } from './lib-workspace-layout.mjs';
 import {
