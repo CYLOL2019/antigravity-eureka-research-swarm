@@ -856,17 +856,31 @@ export function recordGateFriction(
 export const recordGateFrictionAndMaybeEscalate = recordGateFriction;
 
 /**
- * D4 `swarm_wait` consecutive idle timeout stall detector (`>= 3` timeouts with unchanged `headSeq` while active members exist).
+ * D4 Standardized 3-State `swarm_wait` Liveness Adjudicator:
+ *   - `IDLE_OR_WOKE`: caller woke on board message or no active cluster members remain -> reset streak.
+ *   - `HEALTHY_WORKING`: live CLI worker PID holds turn lease OR empirical `work/**` / `board/logs/*.log`
+ *     `progressSignature` advanced on disk -> reset streak (`0` false P1 alarms on long experiments).
+ *   - `GENUINE_STALL`: `>= 3` consecutive timeouts with `hasLiveWorkingPid === false`, unchanged `headSeq`,
+ *     and zero disk/log progress while active members exist -> record `SWARM_WAIT_STALL_DETECTED`.
  */
 export function recordSwarmWaitOutcome(
   cwd = process.cwd(),
-  { caller = 'user-liaison', woke = false, headSeq = 0, hasActiveMembers = false, slug = pluginSlug(), env = process.env } = {}
+  {
+    caller = 'user-liaison',
+    woke = false,
+    headSeq = 0,
+    hasActiveMembers = false,
+    hasLiveWorkingPid = false,
+    progressSignature = '',
+    slug = pluginSlug(),
+    env = process.env,
+  } = {}
 ) {
   try {
     const canonicalRoot = resolveCanonicalSafe(cwd, slug);
     const stallDir = path.join(stateRoot(), 'guards', 'wait-stalls');
     const stallFile = path.join(stallDir, `${workspaceDiagKey(canonicalRoot)}.json`);
-    const normCaller = String(caller || 'coordinator').trim().replace(/^@+/, '').toLowerCase() || 'coordinator';
+    const normCaller = String(caller || 'user-liaison').trim().replace(/^@+/, '').toLowerCase() || 'user-liaison';
 
     if (woke || !hasActiveMembers) {
       if (fs.existsSync(stallFile)) {
@@ -876,22 +890,40 @@ export function recordSwarmWaitOutcome(
           atomicWriteJson(stallFile, cur);
         }
       }
-      return { stalled: false, consecutiveTimeouts: 0 };
+      return { stalled: false, consecutiveTimeouts: 0, livenessState: 'IDLE_OR_WOKE' };
     }
 
     fs.mkdirSync(stallDir, { recursive: true });
-    const cur = readJsonObjectSafe(stallFile) || { schemaVersion: '2.5.0', callers: {} };
+    const cur = readJsonObjectSafe(stallFile) || { schemaVersion: '2.8.0', callers: {} };
     const callers = isPlainObject(cur.callers) ? { ...cur.callers } : {};
     const prev = isPlainObject(callers[normCaller]) ? callers[normCaller] : null;
+    const normSig = typeof progressSignature === 'string' ? progressSignature : String(progressSignature || '');
+    const prevSig = typeof prev?.progressSignature === 'string' ? prev.progressSignature : '';
+    const progressAdvanced = Boolean(normSig && prevSig && normSig !== prevSig);
+    const mergedSig = normSig || prevSig || '';
+    const nowIso = new Date().toISOString();
+
+    if (Boolean(hasLiveWorkingPid) || progressAdvanced) {
+      callers[normCaller] = {
+        headSeq: Number(headSeq || 0),
+        consecutiveTimeouts: 0,
+        progressSignature: mergedSig,
+        updatedAt: nowIso,
+      };
+      atomicWriteJson(stallFile, { schemaVersion: '2.8.0', callers });
+      return { stalled: false, consecutiveTimeouts: 0, livenessState: 'HEALTHY_WORKING' };
+    }
+
     const sameHead = prev && Number(prev.headSeq) === Number(headSeq);
     const streak = sameHead ? Number(prev.consecutiveTimeouts || 0) + 1 : 1;
 
     callers[normCaller] = {
       headSeq: Number(headSeq || 0),
       consecutiveTimeouts: streak,
-      updatedAt: new Date().toISOString(),
+      progressSignature: mergedSig,
+      updatedAt: nowIso,
     };
-    atomicWriteJson(stallFile, { schemaVersion: '2.5.0', callers });
+    atomicWriteJson(stallFile, { schemaVersion: '2.8.0', callers });
 
     if (streak >= 3) {
       const rec = recordSwarmDiagnosticIncident(canonicalRoot, {
@@ -900,17 +932,22 @@ export function recordSwarmWaitOutcome(
         code: 'SWARM_WAIT_STALL_DETECTED',
         role: normCaller,
         module: 'plugin/hooks/swarm-mcp-server.mjs:handleSwarmWait',
-        humanSummary: `@${normCaller} 连续 ${streak} 次调用 swarm_wait 超时且看板序号 (#${headSeq}) 零推进，后台活跃成员疑似卡死或失联。`,
-        detail: `caller=${normCaller} headSeq=${headSeq} consecutiveTimeouts=${streak}`,
+        humanSummary: `@${normCaller} 连续 ${streak} 次调用 swarm_wait 超时且看板序号 (#${headSeq}) 与磁盘产物零推进、无存活工作进程，后台活跃成员疑似卡死或失联。`,
+        detail: `caller=${normCaller} headSeq=${headSeq} consecutiveTimeouts=${streak} hasLiveWorkingPid=false progressAdvanced=false`,
         autoProtectionTaken: '已返回心跳状态提示参谋检查成员存活状态或切换执行模式',
         slug,
         env,
       });
-      return { stalled: true, consecutiveTimeouts: streak, incident: rec?.incident || null };
+      return {
+        stalled: true,
+        consecutiveTimeouts: streak,
+        livenessState: 'GENUINE_STALL',
+        incident: rec?.incident || null,
+      };
     }
-    return { stalled: false, consecutiveTimeouts: streak };
+    return { stalled: false, consecutiveTimeouts: streak, livenessState: 'AWAITING_PROGRESS' };
   } catch {
-    return { stalled: false, consecutiveTimeouts: 0 };
+    return { stalled: false, consecutiveTimeouts: 0, livenessState: 'IDLE_OR_WOKE' };
   }
 }
 
