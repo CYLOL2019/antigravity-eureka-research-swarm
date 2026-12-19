@@ -293,6 +293,7 @@ function createMinimalShowcaseDom({ htmlSource, throwOnStorage = false } = {}) {
   }
   attachSegmentedChildren('lang-toggle', 'data-set-lang');
   attachSegmentedChildren('phase-tabs', 'data-phase');
+  attachSegmentedChildren('thinking-mode-tabs', 'data-thinking-mode');
   attachSegmentedChildren('portal-layer-tabs', 'data-portal-layer');
   attachSegmentedChildren('agent-group-tabs', 'data-agent-group');
   attachSegmentedChildren('domain-tabs', 'data-domain');
@@ -539,19 +540,53 @@ test('T284: Complete bilingual (zh & en) dataset integrity in window.EUREKA_SHOW
   const tacticIds = [...data.wisdomData.axes].flatMap((ax) => [...ax.tactics].map((t) => String(t.id)));
   const expectedTactics = Array.from({ length: 18 }, (_, i) => `M-${String(i + 1).padStart(2, '0')}`);
   assert.deepEqual(tacticIds, expectedTactics, 'Wisdom Layer 1 must expose authentic M-01..M-18 tactics across 6 axes');
+
+  // 4. v2.9.0 metadata, Standard / Ultra dual thinking modes & 6-Bridge Radar bilingual integrity
+  assert.equal(data.meta.version, 'v2.9.0', 'Showcase dataset meta.version must be v2.9.0');
+  assert.ok(data.meta.moduleCount >= 32, 'Showcase dataset meta.moduleCount must reflect >=32 acyclic modules');
+  assert.equal(/\bv2\.8\.1\b/.test(indexHtml), false, 'docs/index.html must not contain stale v2.8.1 badge');
+  assert.match(indexHtml, /\bv2\.9\.0\b/, 'docs/index.html must display v2.9.0 version badges');
+
+  assert.ok(data.thinkingModes?.standard && data.thinkingModes?.ultra, 'Must define both standard and ultra thinkingModes');
+  assert.equal(data.thinkingModes.standard.pillars.length, 3);
+  assert.equal(data.thinkingModes.ultra.pillars.length, 5);
+  assert.equal(data.thinkingModes.ultra.salvageBox.length, 3, 'Ultra mode must include 3-line Salvage Box examples');
+  for (const modeKey of ['standard', 'ultra']) {
+    const m = data.thinkingModes[modeKey];
+    assert.ok(m.title?.zh && m.title?.en, `thinkingModes.${modeKey} missing bilingual title`);
+    assert.ok(m.summary?.zh && m.summary?.en, `thinkingModes.${modeKey} missing bilingual summary`);
+    assert.ok(m.command?.zh && m.command?.en, `thinkingModes.${modeKey} missing bilingual wake command`);
+  }
+
+  assert.equal(data.sixBridges?.length, 6, 'Must define all 6 epistemic completeness bridges B1..B6');
+  assert.deepEqual(
+    [...data.sixBridges].map((b) => String(b.id)),
+    ['B1', 'B2', 'B3', 'B4', 'B5', 'B6']
+  );
+  for (const br of data.sixBridges) {
+    assert.ok(br.title?.zh && br.title?.en, `Bridge ${br.id} missing bilingual title`);
+    assert.ok(br.blindSpot?.zh && br.blindSpot?.en, `Bridge ${br.id} missing bilingual blindSpot`);
+    assert.ok(br.action?.zh && br.action?.en, `Bridge ${br.id} missing bilingual action`);
+  }
 });
 
-test('T285: XSS & file:// sandbox safety (0 innerHTML/outerHTML/insertAdjacentHTML/eval/new Function, try/catch localStorage, 0 ES module syntax)', () => {
+test('T285: XSS & file:// sandbox safety (0 innerHTML/outerHTML/insertAdjacentHTML/document.write/eval/new Function, try/catch localStorage, 0 ES module syntax)', () => {
   const appJs = fs.readFileSync(APP_JS_PATH, 'utf8');
   const dataJs = fs.readFileSync(DATA_JS_PATH, 'utf8');
   const indexHtml = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
 
-  // 1. Zero unsafe HTML sink or dynamic code evaluation in showcase-app.js
-  assert.equal(/\binnerHTML\b/.test(appJs), false, 'Forbidden .innerHTML found in showcase-app.js');
-  assert.equal(/\bouterHTML\b/.test(appJs), false, 'Forbidden .outerHTML found in showcase-app.js');
-  assert.equal(/\binsertAdjacentHTML\b/.test(appJs), false, 'Forbidden insertAdjacentHTML found in showcase-app.js');
-  assert.equal(/\beval\s*\(/.test(appJs), false, 'Forbidden eval() found in showcase-app.js');
-  assert.equal(/\bnew\s+Function\b/.test(appJs), false, 'Forbidden new Function found in showcase-app.js');
+  // 1. Zero unsafe HTML sink or dynamic code evaluation in showcase-app.js & showcase-data.js
+  for (const [label, src] of [
+    ['showcase-app.js', appJs],
+    ['showcase-data.js', dataJs],
+  ]) {
+    assert.equal(/\binnerHTML\b/.test(src), false, `Forbidden .innerHTML found in ${label}`);
+    assert.equal(/\bouterHTML\b/.test(src), false, `Forbidden .outerHTML found in ${label}`);
+    assert.equal(/\binsertAdjacentHTML\b/.test(src), false, `Forbidden insertAdjacentHTML found in ${label}`);
+    assert.equal(/\bdocument\.write\b/.test(src), false, `Forbidden document.write found in ${label}`);
+    assert.equal(/\beval\s*\(/.test(src), false, `Forbidden eval() found in ${label}`);
+    assert.equal(/\bnew\s+Function\b/.test(src), false, `Forbidden new Function found in ${label}`);
+  }
 
   // 2. Zero ES module import/export in docs/js/*.js and zero <script type="module"> in docs/index.html
   for (const [name, src] of [
@@ -705,4 +740,69 @@ test('T287: LaTeX tabular export & evergreen AI install prompt accuracy', () => 
     assert.match(cliCmds, /\bnode install\.mjs\b/);
     assert.match(cliCmds, /\bnode install\.mjs --doctor\b/);
   }
+});
+
+test('T288: v2.9.0 Interactive Standard <-> Ultra Thinking Mode switcher, Salvage Box & Phased 6-Bridge Radar (ZH & EN)', () => {
+  const indexHtml = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const standaloneHtml = fs.readFileSync(STANDALONE_HTML_PATH, 'utf8');
+  const dataJs = fs.readFileSync(DATA_JS_PATH, 'utf8');
+  const appJs = fs.readFileSync(APP_JS_PATH, 'utf8');
+
+  assert.match(standaloneHtml, /\bv2\.9\.0\b/, 'Standalone bundle must carry v2.9.0 version');
+  assert.equal(/\bv2\.8\.1\b/.test(standaloneHtml), false, 'Standalone bundle must have 0 stale v2.8.1 strings');
+
+  const dom = createMinimalShowcaseDom({ htmlSource: indexHtml, throwOnStorage: false });
+  const vmCtx = {
+    window: dom.window,
+    document: dom.document,
+    navigator: dom.window.navigator,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    WeakSet,
+  };
+  vm.runInNewContext(dataJs, vmCtx, { filename: 'showcase-data.js' });
+  vm.runInNewContext(appJs, vmCtx, { filename: 'showcase-app.js' });
+
+  // 1. Default mode is Standard (M1 diagnostic + anti-homogeneity + gear-shift button, no Salvage Box yet)
+  const modeCard = dom.document.getElementById('thinking-mode-card');
+  assert.equal(modeCard.getAttribute('data-active-mode'), 'standard');
+  assert.match(modeCard.textContent, /--thinking-mode standard/);
+  assert.match(modeCard.textContent, /HOMOGENEOUS_SEARCH_BRANCHES_REJECTED/);
+  assert.equal(dom.document.getElementById('ultra-salvage-box'), null);
+
+  // 2. Toggle to Ultra mode and verify Math-First Open-Universe, Micro-Probe, and Salvage Box render
+  const ultraBtn = dom.document.querySelector('[data-thinking-mode="ultra"]');
+  dom.dispatchClick(ultraBtn);
+  assert.equal(modeCard.getAttribute('data-active-mode'), 'ultra');
+  assert.match(modeCard.textContent, /--thinking-mode ultra/);
+  assert.match(modeCard.textContent, /PSEUDO_BIONIC_METAPHOR_REJECTED/);
+  assert.match(modeCard.textContent, /ultra-probe/);
+  const salvageBox = dom.document.getElementById('ultra-salvage-box');
+  assert.ok(salvageBox, 'Ultra mode must render #ultra-salvage-box');
+  assert.match(salvageBox.textContent, /废案打捞箱/);
+
+  // 3. Copy Ultra command via file:// clipboard fallback
+  dom.dispatchClick(dom.document.querySelector('[data-copy-thinking-mode="ultra"]'));
+  assert.match(dom.getLastCopiedText(), /--thinking-mode ultra/);
+  assert.match(dom.getLastCopiedText(), /--user-seed/);
+
+  // 4. Test Phased 6-Bridge Radar: all 6 bridges rendered, inspect B6 (E3/R2), toggle Exploration phase (1/6 active)
+  const bridgeTiles = dom.document.querySelectorAll('[data-bridge-id]');
+  assert.equal(bridgeTiles.length, 6, 'Must render 6 interactive bridge tiles B1..B6');
+  dom.dispatchClick(dom.document.querySelector('[data-bridge-id="B6"]'));
+  assert.match(dom.document.getElementById('bridge-detail-well').textContent, /E3 \/ R2/);
+
+  dom.dispatchClick(dom.document.querySelector('[data-bridge-phase="exploration"]'));
+  const deferredTiles = dom.document.querySelectorAll('.ei-bridge-tile.is-deferred');
+  const liveTiles = dom.document.querySelectorAll('.ei-bridge-tile.is-live');
+  assert.equal(liveTiles.length, 1, 'In exploration phase before beatSota, only B1 (Q1/Q2) is live');
+  assert.equal(deferredTiles.length, 5, 'In exploration phase before beatSota, B2..B6 are deferred');
+
+  // 5. Switch language to English and confirm Ultra mode, Salvage Box & 6-Bridge Radar translate cleanly
+  dom.dispatchClick(dom.document.querySelector('[data-set-lang="en"]'));
+  assert.match(dom.document.getElementById('thinking-mode-card').textContent, /Ultra Mode: Math-first/i);
+  assert.match(dom.document.getElementById('ultra-salvage-box').textContent, /Salvage Box/i);
+  assert.match(dom.document.getElementById('six-bridge-card').textContent, /Phased 6-Bridge Epistemic Completeness Radar/);
 });

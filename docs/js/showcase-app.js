@@ -1,4 +1,4 @@
-/* Eureka Research Swarm v2.8.1 — showcase interactions (classic <script defer>; works from file:// and GitHub Pages; DOM built with textContent only) */
+/* Eureka Research Swarm v2.9.0 — showcase interactions (classic <script defer>; works from file:// and GitHub Pages; DOM built with textContent only) */
 (function () {
   'use strict';
 
@@ -240,6 +240,9 @@
     phasePickedOption: {},
     autoplayActive: false,
     autoplayTimer: null,
+    thinkingMode: 'standard',
+    bridgePhase: 'convergence',
+    selectedBridgeId: 'B2',
     portalLayer: 'advisor',
     selectedNodeId: DATA.portalDemo.student.defaultNodeId || 'r04-slim',
     diffRoundA: DATA.portalDemo.student.defaultDiffA || 'r02-b2',
@@ -882,6 +885,167 @@
       state.phaseIdx = (state.phaseIdx + 1) % DATA.phases.length;
       renderPipeline();
     }, PHASE_AUTOPLAY_MS);
+  }
+
+  /* v2.9.0 Dual Thinking Modes (Standard <-> Ultra) & Phased 6-Bridge Radar */
+  function renderThinkingAndBridges() {
+    if (!DATA.thinkingModes || !DATA.sixBridges) return;
+    var lang = state.lang;
+    var modeKey = state.thinkingMode === 'ultra' ? 'ultra' : 'standard';
+    var mode = DATA.thinkingModes[modeKey] || DATA.thinkingModes.standard;
+
+    ensureSegmentedButtons(
+      document.getElementById('thinking-mode-tabs'),
+      'data-thinking-mode',
+      [
+        { val: 'standard', key: 'thinking.tabStandard' },
+        { val: 'ultra', key: 'thinking.tabUltra' }
+      ],
+      modeKey,
+      function (item) {
+        return t(item.key, lang);
+      }
+    );
+
+    var modeCard = document.getElementById('thinking-mode-card');
+    if (modeCard) {
+      clearNode(modeCard);
+      modeCard.setAttribute('data-active-mode', modeKey);
+
+      var mHead = el('div', 'ei-thinking-card-head');
+      mHead.appendChild(squircle(mode.icon, mode.tint, 'lg'));
+      var mTitles = el('div', 'ei-thinking-card-titles');
+      var mMeta = el('div', 'ei-thinking-meta-row');
+      mMeta.appendChild(capsule(pick(mode.badge, lang), modeKey === 'ultra' ? 'purple' : 'blue'));
+      mMeta.appendChild(el('code', 'ei-thinking-flag', mode.flag));
+      mTitles.appendChild(mMeta);
+      mTitles.appendChild(el('h4', 'ei-thinking-card-title', pick(mode.title, lang)));
+      mHead.appendChild(mTitles);
+      modeCard.appendChild(mHead);
+
+      modeCard.appendChild(el('p', 'ei-thinking-card-sub', pick(mode.summary, lang)));
+
+      modeCard.appendChild(label(t('thinking.wakeLabel')));
+      var cmd = el('div', 'ei-cmd ei-thinking-cmd');
+      cmd.appendChild(icon('terminal', 'ei-cmd-icon'));
+      cmd.appendChild(el('code', 'ei-cmd-text', pick(mode.command, lang)));
+      cmd.appendChild(copyButton(t('thinking.copyModeBtn'), 'data-copy-thinking-mode', mode.id));
+      modeCard.appendChild(cmd);
+
+      modeCard.appendChild(label(t('thinking.stepsLabel')));
+      var pList = el('ul', 'ei-list');
+      for (var p = 0; p < mode.pillars.length; p += 1) {
+        var pil = mode.pillars[p];
+        var row = el('li', 'ei-list-row');
+        row.appendChild(squircle(pil.icon, pil.tint, 'sm'));
+        var body = el('div', 'ei-list-body');
+        body.appendChild(el('strong', 'ei-list-title', pick(pil.title, lang)));
+        body.appendChild(el('p', 'ei-list-text', pick(pil.desc, lang)));
+        if (pil.code) {
+          body.appendChild(el('code', 'ei-list-code', pil.code));
+        }
+        row.appendChild(body);
+        pList.appendChild(row);
+      }
+      modeCard.appendChild(pList);
+
+      if (modeKey === 'standard') {
+        var shiftWrap = el('div', 'ei-gearshift-row');
+        var shiftBtn = el('button', 'liquid-btn liquid-btn-sm ei-gearshift-btn');
+        shiftBtn.type = 'button';
+        shiftBtn.setAttribute('data-thinking-mode', 'ultra');
+        shiftBtn.appendChild(icon('sparkles'));
+        shiftBtn.appendChild(el('span', null, t('thinking.gearShiftBtn')));
+        shiftWrap.appendChild(shiftBtn);
+        modeCard.appendChild(shiftWrap);
+      } else if (mode.salvageBox && mode.salvageBox.length > 0) {
+        var salvage = el('div', 'ei-salvage-box');
+        salvage.id = 'ultra-salvage-box';
+        salvage.appendChild(label(t('thinking.salvageTitle')));
+        var sList = el('ul', 'ei-salvage-list');
+        for (var s = 0; s < mode.salvageBox.length; s += 1) {
+          var sItem = mode.salvageBox[s];
+          var sRow = el('li', 'ei-salvage-row');
+          sRow.appendChild(capsule(pick(sItem.tag, lang), s === mode.salvageBox.length - 1 ? 'teal' : 'orange'));
+          sRow.appendChild(el('p', 'ei-salvage-text', pick(sItem.text, lang)));
+          sList.appendChild(sRow);
+        }
+        salvage.appendChild(sList);
+        modeCard.appendChild(salvage);
+      }
+    }
+
+    var bridgeCard = document.getElementById('six-bridge-card');
+    if (bridgeCard) {
+      if (bridgeCard.getAttribute('data-hydrated') !== 'true') {
+        clearNode(bridgeCard);
+        bridgeCard.setAttribute('data-hydrated', 'true');
+      }
+      var rHead = ensureSlot(bridgeCard, 'six-bridge-head', 'div', 'ei-layer-slot');
+      clearNode(rHead);
+      rHead.appendChild(layerHeader(t('thinking.radarBadge'), 'green', t('thinking.radarTitle'), t('thinking.radarDesc')));
+
+      var phaseBar = ensureSlot(bridgeCard, 'bridge-phase-tabs', 'div', 'liquid-segmented ei-seg-sm ei-bridge-phase-bar');
+      phaseBar.setAttribute('role', 'tablist');
+      ensureSegmentedButtons(
+        phaseBar,
+        'data-bridge-phase',
+        [
+          { val: 'exploration', key: 'thinking.phaseExplore' },
+          { val: 'convergence', key: 'thinking.phaseConverge' }
+        ],
+        state.bridgePhase,
+        function (item) {
+          return t(item.key, lang);
+        }
+      );
+
+      var rBody = ensureSlot(bridgeCard, 'six-bridge-body', 'div', 'ei-layer-slot');
+      clearNode(rBody);
+
+      var grid = el('div', 'ei-bridge-grid');
+      for (var b = 0; b < DATA.sixBridges.length; b += 1) {
+        var br = DATA.sixBridges[b];
+        var isLive = state.bridgePhase === 'convergence' || Boolean(br.activeInExploration);
+        var isSel = br.id === state.selectedBridgeId;
+        var tile = el('button', 'ei-bridge-tile' + (isSel ? ' is-selected' : '') + (isLive ? ' is-live' : ' is-deferred'));
+        tile.type = 'button';
+        tile.setAttribute('data-bridge-id', br.id);
+        tile.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+
+        var tileTop = el('div', 'ei-bridge-tile-top');
+        tileTop.appendChild(squircle(br.icon, isLive ? br.tint : 'gray', 'xs'));
+        tileTop.appendChild(el('code', 'ei-bridge-id', br.id + ' · ' + br.code));
+        tile.appendChild(tileTop);
+
+        tile.appendChild(el('strong', 'ei-bridge-short', pick(br.shortTitle, lang)));
+        tile.appendChild(
+          capsule(
+            t(isLive ? 'thinking.bridgeActiveBadge' : 'thinking.bridgeDeferredBadge'),
+            isLive ? 'green' : ''
+          )
+        );
+        grid.appendChild(tile);
+      }
+      rBody.appendChild(grid);
+
+      var selBridge = findById(DATA.sixBridges, state.selectedBridgeId) || DATA.sixBridges[0];
+      var detail = el('div', 'ei-bridge-detail');
+      detail.id = 'bridge-detail-well';
+      detail.appendChild(el('h5', 'ei-bridge-detail-title', pick(selBridge.title, lang)));
+
+      var bs = el('div', 'ei-bridge-field');
+      bs.appendChild(label(t('thinking.bridgeBlindSpotLabel')));
+      bs.appendChild(el('p', null, pick(selBridge.blindSpot, lang)));
+      detail.appendChild(bs);
+
+      var act = el('div', 'ei-bridge-field');
+      act.appendChild(label(t('thinking.bridgeActionLabel')));
+      act.appendChild(el('p', null, pick(selBridge.action, lang)));
+      detail.appendChild(act);
+
+      rBody.appendChild(detail);
+    }
   }
 
   /* Results report: advisor / student / paper views */
@@ -1676,6 +1840,7 @@
     renderHero();
     renderPainPoints();
     renderPipeline();
+    renderThinkingAndBridges();
     renderPortal();
     renderAgents();
     renderDomains();
@@ -1752,6 +1917,50 @@
             state.phaseIdx += 1;
           }
           renderPipeline();
+        }
+        return;
+      }
+
+      var thinkBtn = target.closest('[data-thinking-mode]');
+      if (thinkBtn) {
+        var nextMode = thinkBtn.getAttribute('data-thinking-mode') === 'ultra' ? 'ultra' : 'standard';
+        if (nextMode !== state.thinkingMode) {
+          state.thinkingMode = nextMode;
+          renderThinkingAndBridges();
+          centerActivePillHorizontally(document.getElementById('thinking-mode-tabs'), thinkBtn);
+        }
+        return;
+      }
+
+      var copyThinkBtn = target.closest('[data-copy-thinking-mode]');
+      if (copyThinkBtn && DATA.thinkingModes) {
+        var mKey = copyThinkBtn.getAttribute('data-copy-thinking-mode') === 'ultra' ? 'ultra' : 'standard';
+        var mObj = DATA.thinkingModes[mKey];
+        if (mObj) {
+          copyTextUniversal(pick(mObj.command, state.lang), 'toast.copiedThinking');
+        }
+        return;
+      }
+
+      var bridgePhaseBtn = target.closest('[data-bridge-phase]');
+      if (bridgePhaseBtn) {
+        var nextPhase = bridgePhaseBtn.getAttribute('data-bridge-phase') === 'exploration' ? 'exploration' : 'convergence';
+        if (nextPhase !== state.bridgePhase) {
+          state.bridgePhase = nextPhase;
+          if (nextPhase === 'exploration') {
+            state.selectedBridgeId = 'B1';
+          }
+          renderThinkingAndBridges();
+        }
+        return;
+      }
+
+      var bridgeTile = target.closest('[data-bridge-id]');
+      if (bridgeTile) {
+        var bid = bridgeTile.getAttribute('data-bridge-id');
+        if (bid && bid !== state.selectedBridgeId) {
+          state.selectedBridgeId = bid;
+          renderThinkingAndBridges();
         }
         return;
       }
