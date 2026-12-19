@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Eureka Research Swarm v2.8.1 — showcase styles in the iOS 26 "Liquid Glass" language
+   Eureka Research Swarm v2.9.0 — showcase styles in the iOS 26 "Liquid Glass" language
    - Glass is reserved for the control layer: the floating dock, segmented
      controls, capsule buttons and the Dynamic Island toast.
    - Content sits on frosted "material" cards over a soft, colourful wallpaper,
@@ -1783,6 +1783,277 @@ html.has-reveal .showcase-section:not(#hero-section):not(.is-revealed) > * {
 }
 
 /* --------------------------------------------------------------------------
+   10b. v2.9.0 Dual Thinking Modes (Standard <-> Ultra) & 6-Bridge Radar
+   -------------------------------------------------------------------------- */
+.thinking-panel {
+  margin-top: 44px;
+}
+
+.thinking-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 20px 28px;
+  margin-bottom: 22px;
+}
+
+.thinking-header-copy {
+  max-width: 740px;
+  min-width: 0;
+}
+
+.thinking-title {
+  text-wrap: balance;
+  font-size: clamp(26px, 3.2vw, 38px);
+  font-weight: 700;
+  line-height: 1.14;
+  letter-spacing: -0.03em;
+}
+
+.thinking-subtitle {
+  text-wrap: pretty;
+  margin-top: 12px;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--label-2);
+}
+
+#thinking-mode-tabs {
+  flex: none;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-shadow), inset 0 0 0 0.5px var(--glass-edge), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+#thinking-mode-tabs .seg-btn {
+  height: 40px;
+  padding: 0 18px;
+  font-size: 14.5px;
+}
+
+.thinking-bento-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: 20px;
+  align-items: start;
+}
+
+#thinking-mode-card,
+#six-bridge-card {
+  padding: 28px;
+  min-width: 0;
+}
+
+.ei-thinking-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 12px;
+}
+
+.ei-thinking-card-titles {
+  min-width: 0;
+  flex: 1;
+}
+
+.ei-thinking-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ei-thinking-meta-row .ei-capsule {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.ei-thinking-flag {
+  padding: 2px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--label-2);
+  background: var(--fill-4);
+  overflow-wrap: anywhere;
+}
+
+.ei-thinking-card-title {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.ei-thinking-card-sub {
+  margin-bottom: 18px;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--label-2);
+}
+
+.ei-thinking-cmd {
+  margin-bottom: 18px;
+}
+
+#thinking-mode-card .ei-list-code {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ei-gearshift-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+.ei-gearshift-btn {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 40px;
+  padding: 8px 18px;
+  text-align: left;
+  color: var(--ink-purple);
+  background: color-mix(in srgb, var(--sys-purple) 14%, var(--glass));
+}
+
+.ei-salvage-box {
+  margin-top: 16px;
+  padding: 16px 18px;
+  border-radius: var(--r-group);
+  background: var(--well);
+  box-shadow: inset 0 0 0 0.5px var(--separator);
+}
+
+.ei-salvage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ei-salvage-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.ei-salvage-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--label-2);
+  overflow-wrap: anywhere;
+}
+
+.ei-bridge-phase-bar {
+  margin-bottom: 16px;
+}
+
+.ei-bridge-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ei-bridge-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  padding: 14px;
+  border: 0;
+  border-radius: 18px;
+  text-align: left;
+  background: var(--well);
+  cursor: pointer;
+  transition: transform 0.35s var(--spring), background-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+
+.ei-bridge-tile:hover {
+  background: var(--well-strong);
+}
+
+.ei-bridge-tile.is-deferred {
+  opacity: 0.76;
+}
+
+.ei-bridge-tile.is-selected {
+  opacity: 1;
+  background: color-mix(in srgb, var(--sys-blue) 12%, var(--well));
+  box-shadow: inset 0 0 0 1.5px var(--sys-blue);
+}
+
+.ei-bridge-tile-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.ei-bridge-id {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--label-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ei-bridge-short {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.ei-bridge-tile .ei-capsule {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ei-bridge-detail {
+  margin-top: 14px;
+  padding: 18px 20px;
+  border-radius: var(--r-group);
+  background: var(--well);
+}
+
+.ei-bridge-detail-title {
+  margin: 0 0 12px;
+  font-size: 16.5px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.ei-bridge-field + .ei-bridge-field {
+  margin-top: 12px;
+}
+
+.ei-bridge-field .ei-label {
+  margin-bottom: 4px;
+}
+
+.ei-bridge-field p {
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--label);
+  overflow-wrap: anywhere;
+}
+
+/* --------------------------------------------------------------------------
    11. Results report (browser window)
    -------------------------------------------------------------------------- */
 .portal-window {
@@ -3160,6 +3431,7 @@ html.has-reveal .showcase-section:not(#hero-section):not(.is-revealed) > * {
 
 @media (max-width: 1080px) {
   .hero-grid,
+  .thinking-bento-grid,
   .agents-workspace,
   .wisdom-bento-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -3286,6 +3558,8 @@ html.has-reveal .showcase-section:not(#hero-section):not(.is-revealed) > * {
 
   #hero-dual-loop-card,
   .pipeline-stage,
+  #thinking-mode-card,
+  #six-bridge-card,
   #agent-detail-panel,
   #domain-detail-card,
   #wisdom-layer1-card,
@@ -3293,6 +3567,30 @@ html.has-reveal .showcase-section:not(#hero-section):not(.is-revealed) > * {
   #host-detail-card,
   .install-card {
     padding: 20px;
+  }
+
+  #thinking-mode-tabs,
+  #bridge-phase-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    border-radius: 20px;
+    padding: 4px;
+    gap: 2px;
+  }
+
+  #thinking-mode-tabs .seg-btn,
+  #bridge-phase-tabs .seg-btn {
+    width: 100%;
+    height: 38px;
+    padding: 0 8px;
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ei-bridge-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .liquid-card {

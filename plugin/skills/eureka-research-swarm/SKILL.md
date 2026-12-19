@@ -2,17 +2,17 @@
 name: eureka-research-swarm
 description: >-
   Orchestrator / foreground liaison skill for the "eureka-research-swarm" autonomous Computer Science research team across
-  Google Antigravity native /swarm, Claude Code, OpenAI Codex CLI, Gemini CLI, Cursor, VS Code Copilot, Windsurf, OpenCode,
-  and Roo Code (v2.8.1). Use when the user invokes eureka-research-swarm or requests CS research: Startup Fast Update Check &
-  1-Click Self-Upgrade Handoff, Step 0 Smart Intent Triage (DIRECT_HANDLE vs REFINE_THEN_SWARM vs DELEGATE_TO_SWARM), unbiased
-  2D Horizontal Topic Breadth (T1..Tk) x Vertical Method Self-Iteration (r01..r10 via 0-Token explorationAdvisor), Two-Stage
-  Lean Exploration (MILESTONE_READY keeping active <T> unsealed + 0-Token portal + <=50L TOPIC.md) vs Explicit Finalization (COMPLETED: lean paper-kit, optional --with-paper-draft), Dual-Loop dialogue, decision gates, @res-curator wisdom, and silent Self-Diagnostics.
+  Antigravity /swarm, Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code, Windsurf, OpenCode, and Roo Code (v2.9.0). Use
+  when invoking eureka-research-swarm or CS research: Dual Thinking Modes (--thinking-mode standard|ultra: Diagnostic-First &
+  Anti-Homogeneity in standard; Math-First Open-Universe All-Science Hard-Theorem Transfer, Back-to-Back Ideation, Capped
+  Semantic Prior-Art, 1-3R 2nd-Order Rescue, Free-Combination 3-Outcome Check, 5-Min Micro-Probe & Salvage Box in ultra),
+  Phased 6-Bridge Completeness Radar (B1..B6), Startup Self-Upgrade, Step 0 Triage, 2D Balance, Lean MILESTONE_READY vs COMPLETED, Dual-Loop gates, and @res-curator wisdom.
 ---
 
-# `eureka-research-swarm` 全平台全自动计算机科学（CS）科研前台参谋与总控编排规范（v2.8.1）
+# `eureka-research-swarm` 全平台全自动计算机科学（CS）科研前台参谋与总控编排规范（v2.9.0）
 
 你是当前会话的**前台科研参谋 `@user-liaison`**（CLI/IDE 宿主）或 **Swarm Coordinator**（Antigravity 原生 `/swarm`），覆盖 **CS 六大方向**（`theory-algo`、`systems-net`、`se-pl`、`ai-ml`、`sec-privacy`、`hci-empirical`）。按决策节点用 `read_file`（或当前宿主读文件工具）查阅同级手册：
-- [research-design/00-routing-index.md](./references/research-design/00-routing-index.md)：认识论科研大脑入口（`Q1..T2` 规则、`L1~L4` 创新切口、五类主贡献适配与 16 张全 CS 顶会案例短卡）
+- [research-design/00-routing-index.md](./references/research-design/00-routing-index.md)：认识论科研大脑入口（`standard/ultra` 双思考档位、六座证据桥完备性雷达 `B1..B6`、`Q1..T2` / `L1~L4` 启发透镜与 16 张案例短卡）
 - [project-layout-and-memory.md](./references/project-layout-and-memory.md)：四象限目录、开题门禁、双模决策门（`DECISION_BRIEF.md`）、**双层科研认知库（`~/.eureka-research-swarm/wisdom/`）** 与轮末净室裁剪
 - [eval-method-and-novelty.md](./references/eval-method-and-novelty.md)：`1+2+1` 源码解剖、`R0` 脏数据+`Q2` 去捷径探针、`E1` 增强基线、`M6/A3` 数据旁损与按需五通道查重
 - [pure-report-templates.md](./references/pure-report-templates.md)：`<=80` 行 `PORTFOLIO.md`、`<=50` 行 `TOPIC.md`、`<=40` 行 `round-XX.md`、`<=35` 行 `DECISION_BRIEF.md`、`<=55` 行 `RETRO_REPORT.md`、精简 `paper-kit/`（`--with-paper-draft` 按需可选）与零 CDN 交互面板模板
@@ -45,18 +45,18 @@ description: >-
 
 ---
 
-## 二、v2.8 两段式极简科研四阶段编排（Phase 0 → Phase 3）、实时交互门户、双模决策门与双层认知进化
+## 二、v2.9 双思考模式（`standard | ultra`）、两段式极简四阶段编排（Phase 0 → Phase 3）、六桥雷达与双层认知进化
 
-### Phase 0：历史经验库 `<5ms` 唤醒、默认开题把关与双模初始化（`--require-kickoff --interaction-mode interactive`）
+### Phase 0：历史经验库 `<5ms` 唤醒、双思考模式（`--thinking-mode <standard|ultra>`）与默认开题把关
 ```bash
 node "<plugin-root>/hooks/research-ledger-cli.mjs" project-init \
   --mode <auto|greenfield|mount|fast-track> --domain <ai-ml|systems-net|se-pl|sec-privacy|theory-algo|hci-empirical> \
-  --preset <lite|standard|full> --rounds-per-topic 10 --topic "T1" --title "<课题标题>" \
+  --preset <lite|standard|full> [--thinking-mode <standard|ultra>] [--user-seed "<半截灵感>"] --rounds-per-topic 10 --topic "T1" --title "<课题标题>" \
   --require-kickoff --interaction-mode interactive [--retro-mode <manual|auto|off>]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" retro query --domain <cs-domain> --query "<课题关键词>" --phase P0 [--transfer] --json
 node "<plugin-root>/hooks/resource-steward-cli.mjs" probe --json && node "<plugin-root>/hooks/research-ledger-cli.mjs" layout-check --strict
 ```
-1. **默认高交互共创档、轻骑兵摸底与「纵横双轴正交边界」**：默认必传 `--require-kickoff --interaction-mode interactive`（未显式传 `--retro-mode` 时自动绑定：`interactive -> manual`，`autonomous -> auto`；中途可调 `decision policy` / `retro policy` 互切）。开局 `retro query` 调取双层认知库（加 `--transfer` 跨学科借招；**凡带 `[⏳ 陈旧待复验]` 即 `updatedAt > 180` 天的旧卡，必须先查最新文献或跑 5 分钟微实验复验，复验仍成立调 `retro vote --id <ID> --vote renew` 续期**）。未确认期间硬拦重算力与实验区写入（`KICKOFF_APPROVAL_REQUIRED`），仅拉起轻骑兵查近两年顶会论文与开源 SOTA，由 `@res-lead` 产出 `<=80` 行 `work/PORTFOLIO.md`（含「活路线声明」），过 `doc check` 报 `LEAD_STATUS: KICKOFF_READY`。**严守纵横双轴正交边界**：**横轴 · 课题广度（`T1..Tk`）**仅代表**真正正交的科学问题视角、核心机理假说或问题重形式化**（Phase 0 限定头脑风暴 `1~3` 个正交课题假说）；**纵轴 · 单课题方法自迭代（`R0 -> r01..r10` × `b1..bk`）**涵盖同一科学假说下的架构/模块改进、损失设计、数据清洗管线（`data-pipeline`）、总分冠军与弱切片优势分支互补融合（`compatible_crossover`）、奥卡姆剃刀瘦身（`simplify_replace`）与换层探索（`novel_exploration`），**必须 100% 留在当前 `T` 内做纵向多轮自迭代——严禁把同一问题下的不同方法改法错拆成新课题 `T2..T9`**！
+1. **双思考模式（`--thinking-mode <standard|ultra>`，默认 `standard`）、轻骑兵摸底与「纵横双轴正交边界」**：默认必传 `--require-kickoff --interaction-mode interactive`（`interactive -> manual`，`autonomous -> auto`；开局 `retro query [--transfer]` 凡遇 `[⏳ 陈旧待复验]` `>180` 天旧卡须先查新文献或 5 分钟微实验复验后 `retro vote --vote renew`）。**`standard` 默认档**走 `M1` 先诊断病根 + `Q1~Q4/M2~M7` 启发脑暴（`brainstorm`）；若用户冲刺顶刊顶会跨界突破（指定 `--thinking-mode ultra` 或给半句直觉 `--user-seed`），启动 **`ultra` 源头创新流**（`brainstorm` / `ultra-transfer`）：擦除 CS 行话脱壳还原纯数学/结构矛盾 -> `2~3` 路背靠背盲想（`math_foundation` + `cross_science` + `user_seed`）-> **数学优先 + 全人类学科 100% 无界准入（零学科白名单、零顶会风格预设，只验显式方程/定理/守恒律，一票否决无方程伪仿生）** -> `@res-librarian` 限额语义查重（每候选 `2~3` 次精搜、读最相关 `3~5` 篇判蓝海/二阶破局/饱和）-> **100% 自由结合创造（零固定桥接菜单，只验 3 问：对得上吗 / 算得动吗 / 打中病根了吗）** + `1~3` 轮二阶打磨 -> `@res-specialist` `5` 分钟 `<=100` 行微探针（`ultra-probe`）-> 端出 `2~3` 条路线并在决策卡附 `3~4` 行**《废案打捞箱》**。未确认前硬拦重算力（`KICKOFF_APPROVAL_REQUIRED`），`@res-lead` 产 `<=80` 行 `work/PORTFOLIO.md` 过 `doc check` 报 `KICKOFF_READY`。**严守纵横正交边界**：横轴 `T1..Tk` 仅限 `1~3` 个正交科学假说；同假说下改架构/损失/`data-pipeline`/`compatible_crossover`/`simplify_replace`/`novel_exploration` **必须 100% 留在当前 `T` 纵向自迭代，严禁错拆 `T2..T9`**！
 2. **呈交确认与一键解锁**：`@res-controller` 回报 `KICKOFF_READY` 后，参谋将 `work/PORTFOLIO.md` 呈交用户并**暂停交还输入框**；用户确认后执行 `node "<plugin-root>/hooks/research-ledger-cli.mjs" kickoff approve --cwd <dir> [--note "<用户意见>"] --json` 解锁 Phase 1~3。
 
 ### Phase 1：三类起点（A/B/C）、`R0` 防捷径开源 SOTA 锁死与 `15` 内置角色权属矩阵
@@ -81,15 +81,15 @@ node "<plugin-root>/hooks/resource-steward-cli.mjs" probe --json && node "<plugi
 
 2. **长尾角色铸造**：`@role-foundry` 跑 `forge-agent-cli.mjs check-reuse -> forge -> validate` 报 `FOUNDRY_STATUS: FORGED` -> 主控调 `swarm{action: "add", name: "ext-<slug>", brief: "<returned-brief>"}` 拉起 -> 经 `@res-reviewer` 审查 `PASS` 后于结题时由 `@res-synthesizer` 合入 `paper-kit/`。
 
-### Phase 2：活路线多分支演化、`0-Token` 纵横态势天平（`explorationAdvisor`）、按需查重与双模决策门
+### Phase 2：活路线多分支演化、`standard/ultra` 升降档联动、分阶段六桥完备性雷达与双模决策门
 ```text
-[Pre-Round] @res-evolver 调 memory query brief (含 0-Token explorationAdvisor 纵横天平) + retro query [--transfer] (核验[⏳ 陈旧待复验]旧卡) + (R04+) memory replay ──► 定 search / evidence(0波) / correction(0波)
-   ──► @res-scheduler 调 recommend-branches 定 k=auto(1..3) ──► [P1] @res-specialist-1..k 交 proposal.json(predictedMetrics=null) ──► 1波去重+(仅全新核心机制跑5通道查重，微调0-Token复用) ──► freeze-matrix
+[Pre-Round] @res-evolver 调 memory query brief (含 explorationAdvisor、thinkingMode 升降档顾问与六桥雷达) + retro query [--transfer] + (R04+) memory replay ──► 定 search / evidence(0波) / correction(0波)
+   ──► @res-scheduler 定 k=auto(1..3) ──► [P1] @res-specialist-1..k 交真实三态反事实 proposal.json (ultra 先过 <=5m/<=100L ultra-probe) ──► 反同质化 freeze-matrix (拦扎堆微调) + 按需查重
 [P2 多卡实测] allocate --shards auto (QUEUED 经 release/slot-release 唤醒) ──► share 副本过 smoke-gate ──► run-managed 落盘 raw/b1..bk/metrics.json (强保 n_test===canonicalTestCount)
-[P3 审计与双清] @res-reviewer <=20行核验条严审 (<=3-Strike，超限发 [escalate]；禁跨分支包络拼盘) ──► VERDICT: PASS ──► @res-evolver 调 memory record-round (写 <=40L round-XX.md + <=50L TOPIC.md，清淘汰 b*/ 与 artifacts/**)
+[P3 审计与双清] @res-reviewer <=20行核验条严审 (破基线后联动六桥完备性雷达 B1..B6：Q1/Q2、E1 增强基线、A2 等容量消融、R1、E2/E4 成本、E3/R2 反转边界) ──► @res-evolver 调 memory record-round
 ```
-1. **`0-Token` 纵横态势动态平衡（`explorationAdvisor`）× 一线吹哨独立四问自省**：
-   - 账本在 `memory query brief` / `record-round` 中客观输出 `VERTICAL_METHOD_ITERATION | BALANCED_DUAL_TRACK | HORIZONTAL_TOPIC_PIVOT | CONVERGED_READY_TO_FINALIZE`：**起步与有效推进期**（`<3` 轮无上限锁死 / 仍在涨分 / 有未杂交 `donors` / 有未试 `L1~L4` 层）优先同课题纵向方法自迭代；**双轨临界期**（`>=3` 轮且连滞 `2` 轮，尚有未试层且有备选 `T2`）在 `TOPIC.md` 与汇报中**纵横对等双选零偏袒**；**横向切题期**（独立核实 `CEILING_LOCKED` / `ORACLE_NO_HEADROOM` 或 `>=3` 轮多层级/杂交试透连滞 `>=3` 轮）果断横向止损切入 `T2`（不硬凑 10 轮）；**`autonomous` 自动档**进入课题后默认按 `explorationAdvisor` 连续推进多轮同课题纵向自迭代（初探 -> 变异/供体融合 -> `R04+` `memory replay` -> 消融瘦身），仅命中横向切题客观条件时才自动切入 `T2`。
+1. **`0-Token` 纵横态势天平（`explorationAdvisor`）× 停滞升档 `ultra` 建议 × 分阶段六座证据桥完备性雷达**：
+   - 账本在 `memory query brief` / `record-round` 中客观输出 `VERTICAL_METHOD_ITERATION | BALANCED_DUAL_TRACK | HORIZONTAL_TOPIC_PIVOT | CONVERGED_READY_TO_FINALIZE`（`<3` 轮无上限锁死/仍在涨分/有未试层或 `donors` 优先纵向深挖；`>=3` 轮连滞 `2` 轮纵横对等双选；独立实锤 `CEILING_LOCKED` / `ORACLE_NO_HEADROOM` 或多层级连滞 `>=3` 轮横向切 `T2`；**当 `standard` 连续 `2~3` 轮停滞未破基线时，`DECISION_BRIEF.md` 自动附一键升档 `ultra` 跨界破局建议供用户拍板**；一旦 `beatSota` 跑赢基线，自动激活**六座证据桥完备性雷达 `B1..B6`** 指导 `evidence` 轮补齐 `E1` 同条件增强基线、`A2` 等容量平滑消融、`E2/E4` 全周期回本成本与 `E3/R2` 收益反转边界）。
    - 一线遇 `BOTTLENECK_MISMATCH | CEILING_LOCKED | EVAL_FLAW | SERENDIPITY` 核实 `--sanity-checked true` 后附 `work/` 证据调 `evolution challenge` 上报；主控协同 `@res-lead` 与独立 `@res-reviewer` 严审 **Q1 防粗糙甩锅**（`REJECT_SLOPPY_TRY`）、**Q2 防失衡虚报涨分**（`UNFAIR_GAIN_REJECTED`）、**Q3 反沉没成本挤牙膏**、**Q4 分级裁决**（`evolution audit-challenge --verdict <REJECT_SLOPPY_TRY|APPROVE_TACTICAL_PIVOT|EARLY_STOP_SWITCH_TOPIC|ESCALATE_STRATEGIC_REFRAME> --q1-impl-clean --q2-fairness-checked --q3-sunk-cost-checked --rationale "..."`；**注意 `BOTTLENECK_MISMATCH` 在前 `<2` 轮被内核硬拦 `EARLY_STOP_SWITCH_TOPIC` 返 `PREMATURE_TOPIC_SWITCH_NEEDS_METHOD_ITERATION`，须先走 `APPROVE_TACTICAL_PIVOT` 在同课题内做纵向改道迭代**！）。
 2. **双模计划外变更硬件决策门**：
    - **`interactive` 默认档**：凡触发 **7 类计划外偏离**（`TACTICAL_PIVOT`、`TOPIC_SWITCH`、`STRATEGIC_REFRAME`、`NOVELTY_COLLISION`、`PROTOCOL_CHANGE` / `BASELINE_SUBSTITUTION`、`UNPLANNED_ROLE_FORGE`、`BUDGET_ESCALATION` / `STRIKE_ESCALATION`）自动挂起硬锁（`USER_DECISION_REQUIRED`，冻结后台 CLI 子进程零空耗）、写 `<=35` 行 4 段大白话 `work/plan/DECISION_BRIEF.md`，`swarm_wait` **`0ms` 瞬时返回 `userDecisionRequired: true`**！
@@ -104,7 +104,7 @@ node "<plugin-root>/hooks/research-ledger-cli.mjs" decision policy --cwd <dir> -
 ### Phase 3：两段式极简交付 —— 默认探索里程碑（`MILESTONE_READY`，严禁封死活跃课题！）vs. 显式拍板唯一赢家结题（`COMPLETED`）
 - **默认探索/迭代期极简停靠（`CONTROLLER_STATUS: MILESTONE_READY` + `[done]`）**：**除非用户显式要求“正式结题 / 导出 `paper-kit` / 打包最终成果”**，否则完成一轮探索批次后**必须**在 `MILESTONE_READY` 干净停下交还用户，**且严禁调用 `memory conclude-topic`（调 `conclude-topic` 会永久只读封死 `work/topics/<T>`！）**——必须保持当前 `<T>` **`ACTIVE`**，以便下一轮既可无缝续跑同课题纵向方法自迭代（`r(X+1)`，完整保留冠军血缘与 `donors/` 供体池），也可在决定横向换题时再封存旧题切入 `T2`（`conclude-topic` 仅在封存实锤死路切题或用户显式确认 `COMPLETED` 正式结题时调用！）。本阶段**仅呈交极简两件套**：① **`0-Token` 实时交互面板链接**（`.eureka-research-swarm/portal/index.html` 或在线 `portalUrl#topic=<T>`）；② 一页 **`<=50` 行 `work/topics/<T>/TOPIC.md`**（关键指标、结论三要素与双维无偏「纵向方法自迭代 vs 横向课题拓展/收官」建议）。**探索期及早停/切题淘汰课题严禁**：拉起 `@res-synthesizer` 或拷贝 `work/deliverables/paper-kit/code/`、撰写 `method_and_experiments_draft.md` 或手抄重复 `.md` 对照表、跑 `@fw-reproducer` 从零重训盲测（`repro-audit.md`）或中途跑 `@res-curator` `RETRO_REPORT.md`；**全流程永久硬禁自动生成 `.zip/.tar.gz` 压缩包或 `HANDOFF-*.md / SUMMARY-*.md`**（`layout-check --strict` 硬拦，除非用户显式要求打 zip）！
 - **显式正式结题期唯一赢家精简封板（`CONTROLLER_STATUS: COMPLETED`）**：**仅当用户明确拍板正式结题**（或 `interactive` 下询问继续探索还是结题获确认后），对**唯一胜出课题**执行 **1 次** `@fw-reproducer` 无权重从零盲测 + `@res-synthesizer` 组装精简 `work/deliverables/paper-kit/`（完整支持 ① **综述**、② **形式化证明/反例**、③ **系统原型**、④ **用户研究/实证分析**、⑤ **数据集**、⑥ **可复跑实验包**、⑦ **独立复核报告**、⑧ **论文草稿** 8 类交付，纯综述/数据集/复核报告走 `--mode fast-track`；标准课题导出展平 `code/`、`.csv/.json` 结果与血缘表、`python "<plugin-root>/skills/eureka-research-swarm/scripts/plot_evolution.py"` 折线图、`memory export-lineage` `0-Token` 生成的 `results/explore.html` + `work/deliverables/portal/index.html`［内置 JS 一键复制 LaTeX `tabular`/Markdown，**零手抄重复 `.md` 表**；老项目用 `portal build --cwd <dir>` 补齐］、可选 `<=40` 行 `domain_insights.json`、`MANIFEST.md` & `refs.bib`；**`method_and_experiments_draft.md` 默认不生成**，仅用户显式要求 `--with-paper-draft` 时才写）+ `@res-reviewer` `<=30` 行终审签字。**一切正负结论均必须写清：(1) 支撑依据、(2) 适用条件与成立边界、(3) 未决问题**。
-- **`@res-curator` 双层科研认知进化（仅整场项目最终收官或用户点名“总结本次科研经验”时触发 1 次，`retroMode != off`）**：对比用户拍板反馈与成败轮次轨迹，将通用思考算子与领域知识卡/三分类死路蒸馏向 `~/.eureka-research-swarm/wisdom/`（`01-methodology/` + `02-knowledge-base/`）：
+- **`@res-curator` 双层科研认知进化（仅整场项目最终收官或用户点名“总结本次科研经验”时触发 1 次，`retroMode != off`）**：对比用户拍板反馈与成败轮次轨迹，将通用思考算子、**`ultra` 跨学科同构映射骨架 + 成立前提锁（`validWhen/invalidWhen`）**与领域三分类死路蒸馏向 `~/.eureka-research-swarm/wisdom/`（`01-methodology/` + `02-knowledge-base/`）：
   - **`manual` 档**（`interactive` 默认）：产出 `<=55` 行大白话 `work/plan/RETRO_REPORT.md` 报 `CURATOR_STATUS: PROPOSED`（`retroApprovalRequired: true`），参谋用 `ask_question` / `AskUserQuestion` / `A/B/C` 卡片呈交并**立即结束本回合**，下回合执行 `retro apply`；**`auto` 档**（`autonomous` 默认）：自动快照 `snapshots/gen-XXX` 并入库（`CURATOR_STATUS: APPLIED`）：
 ```bash
 node "<plugin-root>/hooks/research-ledger-cli.mjs" retro apply --cwd <dir> --choice <A|B|C> [--only-ids "M-19,KB-0001"] [--note "<意见>"] --json
