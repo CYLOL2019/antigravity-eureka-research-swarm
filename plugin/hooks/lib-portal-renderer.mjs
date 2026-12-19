@@ -22,8 +22,10 @@ import {
   hasWindowsAdsStream,
   homeDir,
   isPlainObject,
+  isTrustedSystemSymlink,
   pluginSlug,
   resolveCanonicalProjectRoot,
+  resolveDeepestRealPath,
   stateRoot,
 } from './lib-swarm-scope.mjs';
 import { redactDiagnosticText } from './lib-swarm-diagnostics.mjs';
@@ -163,6 +165,26 @@ function assertNoSymlinkChain(anchorDir, targetAbs, errCode = 'SYMLINK_FORBIDDEN
   }
 }
 
+function isStrictlyInsideDir(rootAbs, targetAbs) {
+  const rel = path.relative(rootAbs, targetAbs);
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel) && !/^[A-Za-z]:/.test(rel);
+}
+
+/**
+ * Re-expresses `targetAbs` under `rootAbs` when both name the same place on disk but are spelled
+ * differently, e.g. macOS `/var/...` vs `/private/var/...` or Windows 8.3 short names (`RUNNER~1`).
+ * A target that really lies outside the root is returned unchanged, so callers' guards still reject it.
+ */
+export function rebaseOntoProjectRoot(rootAbs, targetAbs) {
+  const normRoot = path.resolve(rootAbs);
+  const normTarget = path.resolve(targetAbs);
+  if (isStrictlyInsideDir(normRoot, normTarget)) return normTarget;
+  const realRoot = resolveDeepestRealPath(normRoot);
+  const realTarget = resolveDeepestRealPath(normTarget);
+  if (!isStrictlyInsideDir(realRoot, realTarget)) return normTarget;
+  return path.join(normRoot, path.relative(realRoot, realTarget));
+}
+
 function assertExistingAncestorsNotSymlink(absTarget, errCode = 'SYMLINK_FORBIDDEN_IN_WEB_ROOT') {
   const resolved = path.resolve(absTarget);
   const parsed = path.parse(resolved);
@@ -173,6 +195,8 @@ function assertExistingAncestorsNotSymlink(absTarget, errCode = 'SYMLINK_FORBIDD
     const st = safeLstat(cur);
     if (!st) break;
     if (st.isSymbolicLink()) {
+      // OS-owned links such as macOS /var -> /private/var cannot be planted by the user or an agent.
+      if (isTrustedSystemSymlink(cur, st)) continue;
       throw makePortalError(errCode, `Path segment "${cur}" cannot be a symbolic link.`);
     }
   }
@@ -2558,7 +2582,7 @@ export function buildProjectPortal({
   };
 
   if (outExplorerPath && String(outExplorerPath).trim()) {
-    const absOut = path.resolve(canonicalRoot, String(outExplorerPath).trim());
+    const absOut = rebaseOntoProjectRoot(canonicalRoot, path.resolve(canonicalRoot, String(outExplorerPath).trim()));
     writeExplorerTarget(absOut, effectiveFocus);
   }
 
