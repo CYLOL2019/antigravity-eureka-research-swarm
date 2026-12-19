@@ -116,7 +116,9 @@ function createMinimalShowcaseDom({ htmlSource, throwOnStorage = false } = {}) {
       this.value = '';
       this.type = '';
       this.offsetLeft = 8;
+      this.offsetTop = 4;
       this.offsetWidth = 96;
+      this.offsetHeight = 34;
       this.scrollWidth = 300;
       this.clientWidth = 300;
       this.scrollLeft = 0;
@@ -601,7 +603,7 @@ test('T286: Interactive DOM execution test, 43/43 shared DOM contract IDs, and i
     assert.equal(idRe.test(indexHtml), true, `docs/index.html missing required DOM ID "${id}"`);
   }
 
-  // Verify Apple iOS 26 Liquid Glass optical tokens & accessibility queries in liquid-glass.css
+  // Verify Apple iOS 26 Liquid Glass optical tokens, responsive layout guards & accessibility queries in liquid-glass.css
   assert.match(cssText, /--liquid-card\s*:/);
   assert.match(cssText, /\.liquid-card\b/);
   assert.match(cssText, /backdrop-filter\s*:/);
@@ -609,6 +611,10 @@ test('T286: Interactive DOM execution test, 43/43 shared DOM contract IDs, and i
   assert.match(cssText, /data-theme="daylight"/);
   assert.match(cssText, /data-theme="midnight"/);
   assert.match(cssText, /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/);
+  assert.match(cssText, /#wisdom-axis-tabs\s*\{[\s\S]*?grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(cssText, /#agent-detail-panel\s+\.ei-inspector-grid\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  assert.match(cssText, /#portal-url-bar\s*\{[\s\S]*?display:\s*block[\s\S]*?text-overflow:\s*ellipsis/);
+  assert.match(cssText, /#hero-metrics\s*>\s*\.ei-badges-wrap\s*\{[\s\S]*?background:\s*none/);
 
   // Execute full interactive lifecycle in JSDOM-free VM
   const dom = createMinimalShowcaseDom({ htmlSource: indexHtml, throwOnStorage: false });
@@ -662,7 +668,13 @@ test('T286: Interactive DOM execution test, 43/43 shared DOM contract IDs, and i
   dom.dispatchClick(dom.document.querySelector('[data-host="codex"]'));
   assert.match(dom.document.getElementById('host-detail-card').textContent, /Codex/i);
 
-  // 6. Trigger universal file:// copy fallback on #btn-copy-ai-install and verify Dynamic Island toast
+  // 6. Switch Wisdom axis to 06 (index 5) and verify 2D capsule thumb coordinates (--thumb-x, --thumb-y, --thumb-w, --thumb-h)
+  dom.dispatchClick(dom.document.querySelector('[data-wisdom-axis="5"]'));
+  const axisBar = dom.document.getElementById('wisdom-axis-tabs');
+  assert.ok(axisBar.style.getPropertyValue('--thumb-y').endsWith('px'));
+  assert.ok(axisBar.style.getPropertyValue('--thumb-h').endsWith('px'));
+
+  // 7. Trigger universal file:// copy fallback on #btn-copy-ai-install and verify Dynamic Island toast
   dom.dispatchClick(dom.document.getElementById('btn-copy-ai-install'));
   assert.match(dom.getLastCopiedText(), /node install\.mjs --doctor/);
   assert.equal(dom.document.getElementById('liquid-toast').getAttribute('data-visible'), 'true');

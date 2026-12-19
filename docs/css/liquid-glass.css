@@ -543,16 +543,16 @@ samp,
   position: sticky;
   top: 14px;
   z-index: 120;
-  padding: 14px clamp(12px, 3vw, 28px) 0;
+  padding: 12px clamp(10px, 1.6vw, 20px) 0;
   pointer-events: none;
 }
 
 .floating-dock {
   pointer-events: auto;
-  max-width: var(--container-max);
+  max-width: min(1400px, calc(100vw - 24px));
   margin: 0 auto;
-  min-height: 60px;
-  padding: 8px 12px 8px 14px;
+  min-height: 58px;
+  padding: 7px 10px 7px 12px;
   border-radius: var(--radius-pill);
   background: var(--dock-bg);
   border: 1px solid var(--dock-border);
@@ -562,16 +562,16 @@ samp,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .dock-brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: var(--ink-primary);
   font-weight: 700;
-  font-size: 0.95rem;
+  font-size: 0.90rem;
   letter-spacing: -0.015em;
   white-space: nowrap;
   flex-shrink: 0;
@@ -582,8 +582,8 @@ samp,
 }
 
 .dock-brand img {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 9px;
   flex-shrink: 0;
   box-shadow: 0 4px 10px -2px rgba(15, 118, 110, 0.35);
@@ -596,10 +596,10 @@ samp,
 .version-pill {
   display: inline-flex;
   align-items: center;
-  padding: 2px 9px;
+  padding: 2px 7px;
   border-radius: var(--radius-pill);
   font-family: var(--font-mono);
-  font-size: 0.73rem;
+  font-size: 0.70rem;
   font-weight: 650;
   letter-spacing: 0.01em;
   color: var(--accent-teal);
@@ -612,10 +612,11 @@ samp,
   display: flex;
   align-items: center;
   gap: 2px;
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  padding: 2px;
+  padding: 2px 4px;
 }
 
 .dock-links::-webkit-scrollbar {
@@ -625,12 +626,13 @@ samp,
 .dock-link {
   display: inline-flex;
   align-items: center;
-  padding: 7px 12px;
+  padding: 6px 9px;
   border-radius: var(--radius-pill);
   color: var(--ink-secondary);
-  font-size: 0.86rem;
+  font-size: 0.82rem;
   font-weight: 560;
   white-space: nowrap;
+  flex-shrink: 0;
   transition:
     background-color 0.25s ease,
     color 0.25s ease,
@@ -646,8 +648,13 @@ samp,
 .dock-controls {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
+}
+
+#nav-github-link {
+  padding: 5px 12px;
+  font-size: 0.81rem;
 }
 
 /* Tactile Liquid Buttons & Pills */
@@ -820,11 +827,11 @@ html[data-theme="midnight"] .icon-moon {
 
 .capsule-thumb {
   position: absolute;
-  top: 4px;
-  bottom: 4px;
+  top: 0;
   left: 0;
   width: var(--thumb-w, 0px);
-  transform: translate3d(var(--thumb-x, 0px), 0, 0);
+  height: var(--thumb-h, calc(100% - 8px));
+  transform: translate3d(var(--thumb-x, 0px), var(--thumb-y, 4px), 0);
   border-radius: var(--radius-pill);
   background: var(--seg-thumb-bg);
   border: 1px solid var(--seg-thumb-border);
@@ -835,6 +842,7 @@ html[data-theme="midnight"] .icon-moon {
   transition:
     transform 0.42s cubic-bezier(0.22, 1.28, 0.36, 1),
     width 0.42s cubic-bezier(0.22, 1.28, 0.36, 1),
+    height 0.42s cubic-bezier(0.22, 1.28, 0.36, 1),
     opacity 0.18s ease;
 }
 
@@ -912,6 +920,10 @@ html[data-theme="midnight"] .icon-moon {
   box-shadow: var(--well-shadow);
   padding: clamp(16px, 2.2vw, 24px);
   color: var(--ink-primary);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .code-well,
@@ -1010,6 +1022,7 @@ html[data-theme="midnight"] .icon-moon {
   display: flex;
   flex-direction: column;
   gap: clamp(22px, 2.8vw, 32px);
+  scroll-margin-top: 96px;
 }
 
 .section-header {
@@ -1154,9 +1167,26 @@ html[data-theme="midnight"] .icon-moon {
   padding: 2px 0;
   margin: 0;
   list-style: none;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
 }
 
-#hero-metrics > * {
+#hero-metrics > .ei-badges-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+#hero-metrics > :not(.ei-badges-wrap) {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -1450,17 +1480,18 @@ html[data-theme="midnight"] .icon-moon {
 .traffic-dot.dot-max { background: #28C840; }
 
 #portal-url-bar {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  display: block;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 100%;
   padding: 6px 14px;
   border-radius: var(--radius-pill);
   background: var(--code-well-bg);
   border: 1px solid var(--code-well-border);
   font-family: var(--font-mono);
   font-size: 0.78rem;
+  line-height: 1.45;
   color: var(--ink-muted);
-  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1654,12 +1685,43 @@ select option {
   background: var(--well-bg-strong);
 }
 
-.agent-inspector {
+.agent-inspector,
+#agent-detail-panel {
   position: sticky;
   top: 92px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+#agent-detail-panel .ei-inspector-grid {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
+}
+
+#agent-detail-panel .ei-inspector-grid > *,
+#agent-detail-panel .ei-pain-box,
+#agent-detail-panel .ei-pain-box > *,
+#agent-detail-panel .ei-loop-node,
+#agent-detail-panel .ei-toolbar,
+#agent-detail-panel .ei-badges-wrap {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+#agent-detail-panel .ei-mono-pill {
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 :where(#agent-detail-panel) h3 {
@@ -1723,6 +1785,34 @@ select option {
   flex-direction: column;
   gap: 16px;
   min-width: 0;
+}
+
+#wisdom-axis-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 5px;
+  border-radius: 20px;
+  width: 100%;
+  overflow: clip;
+}
+
+#wisdom-axis-tabs > .capsule-thumb {
+  border-radius: 14px;
+}
+
+#wisdom-axis-tabs > .seg-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  white-space: normal;
+  min-width: 0;
+  width: 100%;
+  padding: 8px 8px;
+  font-size: 0.80rem;
+  line-height: 1.28;
+  border-radius: 14px;
 }
 
 :where(#wisdom-layer1-card, #wisdom-layer2-card) h3 {
@@ -1966,16 +2056,25 @@ select option {
    Responsive Breakpoints (1440px -> 1040px -> 860px -> 375x812 iPhone)
    ========================================================================== */
 
-@media (max-width: 1080px) {
+@media (max-width: 1260px) {
+  .version-pill {
+    display: none;
+  }
+}
+
+@media (max-width: 1140px) {
   .dock-brand-title {
     display: none;
   }
+}
 
+@media (max-width: 1080px) {
   .agents-workspace {
     grid-template-columns: 1fr;
   }
 
-  .agent-inspector {
+  .agent-inspector,
+  #agent-detail-panel {
     position: relative;
     top: 0;
   }
@@ -2004,8 +2103,10 @@ select option {
   .dock-links {
     order: 3;
     width: 100%;
-    padding-top: 6px;
+    padding: 6px 14px 2px 4px;
     border-top: 1px solid var(--divider-hairline);
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 22px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 22px), transparent 100%);
   }
 
   .compare-grid,
@@ -2045,6 +2146,12 @@ select option {
 
   #portal-layer-tabs {
     width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  #wisdom-axis-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
