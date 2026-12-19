@@ -7,7 +7,20 @@
  *   2. `./lib-workspace-layout.mjs` — 4-quadrant project scaffolder, layout/novelty/human-doc gates
  *   3. `./lib-topic-memory.mjs`     — Dual-track 10-round topic memory, O(1) brief query & lineage glue
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { isDirectExecution, isPlainObject, parseSafeFlags, projectFilePath } from './lib-swarm-scope.mjs';
+import {
+  INSPIRATION_ARCHETYPES, INSPIRATION_ARCHETYPE_LABELS, TOPIC_BRAINSTORM_LENSES, TOPIC_BRAINSTORM_LENS_LABELS,
+  TRANSFER_FOUR_PREMISES, VALID_THINKING_MODES, buildTransferPremiseChecklist, computeThinkingGearShiftAdvisor,
+  detectSearchBranchHomogeneity, evaluateSixBridgeCompletenessRadar, formatSalvageBoxMarkdown,
+  normalizeInterventionSiteStem, normalizeThinkingMode, recordTopicBrainstormCore, validateThreeWayCounterfactual,
+} from './lib-epistemic-design.mjs';
+import {
+  ULTRA_SEARCH_CAP_DEFAULTS, VALID_COLLISION_VERDICTS, VALID_ULTRA_ENTRY_MODES, distillUltraWisdomCards,
+  recordUltraMicroProbeCore, recordUltraTransferSessionCore, validateCappedPriorArtAudit,
+  validateFreeCombinationThreeQuestions, validateHardMechanismSource,
+} from './lib-ultra-transfer.mjs';
 import { BANNED_DOC_JARGON_PATTERNS, computeExplorationBalanceAdvisor, evolutionFreezeMatrix, evolutionPropose } from './lib-evolution-core.mjs';
 import { decisionStatus, readDecisionHistory, requestOrRecordDecision, setDecisionPolicy } from './lib-decision-gate.mjs';
 import {
@@ -44,31 +57,38 @@ import {
 import {
   evolutionAuditChallenge, evolutionChallenge, memoryAddTopic, memoryConcludeTopic,
   memoryExportLineage, memoryLockBaselines, memoryQuery, memoryRecordRound, memoryReplay,
+  recordTopicBrainstorm, recordUltraMicroProbe, recordUltraTransferSession, setThinkingMode,
 } from './lib-topic-memory.mjs';
 
 export {
-  BANNED_DOC_JARGON_PATTERNS, VALID_EARLY_REASONS, VALID_EVOLVE_DECISIONS, VALID_FAILURE_KINDS,
+  BANNED_DOC_JARGON_PATTERNS, INSPIRATION_ARCHETYPES, INSPIRATION_ARCHETYPE_LABELS, TOPIC_BRAINSTORM_LENSES,
+  TOPIC_BRAINSTORM_LENS_LABELS, TRANSFER_FOUR_PREMISES, ULTRA_SEARCH_CAP_DEFAULTS, VALID_COLLISION_VERDICTS,
+  VALID_EARLY_REASONS, VALID_EVOLVE_DECISIONS, VALID_FAILURE_KINDS,
   VALID_MEMORY_QUERIES, VALID_METHOD_MODALITIES, VALID_NOVELTY_STAGES, VALID_NOVELTY_STATUSES,
   VALID_OUTCOME_TYPES, VALID_PROJECT_MODES, VALID_REVIEW_VERDICTS, VALID_ROUND_KINDS,
+  VALID_THINKING_MODES, VALID_ULTRA_ENTRY_MODES,
   appendLedgerEntry, applyRetro, approveDecision, approveSchedule, autoRefreshProjectPortalSafe,
   baselinesFilePath, blackboardFilePath, budgetConsume, budgetFilePath, buildProjectPortal,
-  buildWorkerWisdomInjection, cacheFilePath, candidatesFilePath, canonicalizeSpec, challengesFilePath,
+  buildTransferPremiseChecklist, buildWorkerWisdomInjection, cacheFilePath, candidatesFilePath, canonicalizeSpec, challengesFilePath,
   checkHumanDocs, checkNoveltyAudit, checkWorkspaceLayout, collectProjectPortalDataset,
-  computeConfigFingerprint, computeExplorationBalanceAdvisor, configurePortalHost, consumeBudget,
-  decisionStatus, donorsRootDirPath, ensureProjectPortalConfig, ensureWisdomInitialized,
-  eventsFilePath, evolutionAuditChallenge, evolutionChallenge, evolutionFreezeMatrix,
-  evolutionPropose, experienceBoardFilePath, exportWisdomBundle, getBudgetStatus, getPortalStatus,
+  computeConfigFingerprint, computeExplorationBalanceAdvisor, computeThinkingGearShiftAdvisor, configurePortalHost, consumeBudget,
+  decisionStatus, detectSearchBranchHomogeneity, distillUltraWisdomCards, donorsRootDirPath, ensureProjectPortalConfig, ensureWisdomInitialized,
+  evaluateSixBridgeCompletenessRadar, eventsFilePath, evolutionAuditChallenge, evolutionChallenge, evolutionFreezeMatrix,
+  evolutionPropose, experienceBoardFilePath, exportWisdomBundle, formatSalvageBoxMarkdown, getBudgetStatus, getPortalStatus,
   getQueueStatus, getRetroStatus, harvestSessionSignals, importWisdomBundle, initHumanDocs,
   initProjectWorkspace, initResearchWorkspace, inspectWisdomHealth, kickoffApprove, kickoffStatus,
   ledgerAppend, ledgerFilePath, lookupCache, markRetroTurnYielded, memoryAddTopic,
   memoryConcludeTopic, memoryDirPath, memoryExportLineage, memoryLockBaselines, memoryQuery,
-  memoryRecordRound, memoryReplay, portfolioFilePath, projectFilePath, promoteMethodologyToPlugin,
+  memoryRecordRound, memoryReplay, normalizeInterventionSiteStem, normalizeThinkingMode, portfolioFilePath, projectFilePath, promoteMethodologyToPlugin,
   proposeRetro, queryWisdom, readDecisionHistory, readLedgerEntries, readOpenChallenges,
   readPortalHostConfig, readTopicChallenges, recordCacheFailure, recordCacheSuccess, recordSmokeGate,
+  recordTopicBrainstorm, recordTopicBrainstormCore, recordUltraMicroProbe, recordUltraMicroProbeCore,
+  recordUltraTransferSession, recordUltraTransferSessionCore,
   releaseSlot, renderPortalHtml, renderWisdomTree, requestOrRecordDecision, resolveInsideWorkspace,
   resolvePortalHostConfigPath, resolveWisdomDir, rollbackWisdom, roundsFilePath, sanitizeWisdomText,
-  setDecisionPolicy, setRetroPolicy, smokeGate, startPortalHttpServer, summarizeLedger,
-  topicMemoryDirPath, translateJargon, validateRetroProposal, voteWisdom,
+  setDecisionPolicy, setRetroPolicy, setThinkingMode, smokeGate, startPortalHttpServer, summarizeLedger,
+  topicMemoryDirPath, translateJargon, validateCappedPriorArtAudit, validateFreeCombinationThreeQuestions,
+  validateHardMechanismSource, validateRetroProposal, validateThreeWayCounterfactual, voteWisdom,
 };
 
 const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
@@ -105,11 +125,24 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'rotate-token',
   'no-deliverables',
   'no-web-sync',
+  'passed',
+  'anti-shortcut-verified',
+  'q2-anti-shortcut-verified',
+  'e1-enhanced-baseline-verified',
+  'a2-iso-capacity-ablation-verified',
+  'a3-collateral-clean',
+  'e2-lifecycle-cost-verified',
+  'r2-reversal-boundary-verified',
 ]);
 
 const KNOWN_POSITIONAL_CMDS = new Set([
   'init',
   'project-init',
+  'init-project',
+  'thinking-mode',
+  'brainstorm',
+  'ultra-transfer',
+  'ultra-probe',
   'kickoff',
   'decision',
   'retro',
@@ -130,6 +163,12 @@ const KNOWN_POSITIONAL_CMDS = new Set([
 
 const KNOWN_POSITIONAL_SUBS = new Set([
   'status',
+  'set',
+  'standard',
+  'ultra',
+  'topic',
+  'method',
+  'thinking-mode',
   'approve',
   'request',
   'policy',
@@ -206,6 +245,29 @@ function parseCliPositionalsAndFlags(argv) {
   return { positionals, flags: parseSafeFlags(flagTokens) };
 }
 
+function readWorkspaceJsonPayloadFlag(cwd, rawFile) {
+  if (!rawFile) return null;
+  const resolved = resolveInsideWorkspace(path.resolve(cwd), String(rawFile), 'json payload file');
+  const parsed = JSON.parse(fs.readFileSync(resolved.absPath, 'utf8'));
+  if (!isPlainObject(parsed)) {
+    throw makeError('INVALID_JSON_PAYLOAD_FILE', `JSON payload file "${rawFile}" must contain a JSON object.`);
+  }
+  return parsed;
+}
+
+function parseListFlagParam(rawVal) {
+  if (rawVal === undefined || rawVal === null || rawVal === '') return [];
+  if (Array.isArray(rawVal)) return rawVal;
+  const s = String(rawVal).trim();
+  if (!s) return [];
+  if (s.startsWith('[')) {
+    const parsed = parseJsonParam(s, null);
+    if (!Array.isArray(parsed)) throw makeError('INVALID_JSON_ARRAY_PARAM', `Expected JSON array, got: ${s}`);
+    return parsed;
+  }
+  return s.split(',').map((item) => item.trim()).filter(Boolean);
+}
+
 const isMain = isDirectExecution(import.meta.filename);
 if (isMain) {
   const { positionals, flags } = parseCliPositionalsAndFlags(process.argv.slice(2));
@@ -231,7 +293,7 @@ if (isMain) {
         overwrite: parseStrictBoolean(flags.force, 'force', false),
       });
       console.log(asJson ? JSON.stringify(res, null, 2) : `LEDGER_INIT: ${res.budgetPath}`);
-    } else if (cmd === 'project-init') {
+    } else if (cmd === 'project-init' || cmd === 'init-project') {
       const res = initProjectWorkspace({
         cwd,
         mode: flags.mode || 'auto',
@@ -258,13 +320,116 @@ if (isMain) {
         autoApproveKickoff: flags['auto-approve-kickoff'],
         interactionMode: flags['interaction-mode'] || 'autonomous',
         retroMode: flags['retro-mode'] || '',
+        thinkingMode: flags['thinking-mode'] || flags.thinking || 'standard',
+        userSeed: flags['user-seed'] || '',
         force: parseStrictBoolean(flags.force, 'force', false),
       });
       promoteRecentWorkspaceStickySession(cwd, { source: 'ledger:project-init' });
       console.log(
         asJson
           ? JSON.stringify(res, null, 2)
-          : `PROJECT_INIT: mode=${res.mode} interactionMode=${res.interactionMode} retroMode=${res.retroMode} domain=${res.csDomain} activeTopic=${res.activeTopic} kickoffApproved=${res.project.kickoffApproved} (${res.projectPath})`
+          : `PROJECT_INIT: mode=${res.mode} thinkingMode=${res.thinkingMode} interactionMode=${res.interactionMode} retroMode=${res.retroMode} domain=${res.csDomain} activeTopic=${res.activeTopic} kickoffApproved=${res.project.kickoffApproved} (${res.projectPath})`
+      );
+    } else if (cmd === 'thinking-mode' || (cmd === 'memory' && sub === 'thinking-mode')) {
+      const targetFlagMode =
+        flags['thinking-mode'] ??
+        flags.mode ??
+        (cmd === 'thinking-mode' && (sub === 'standard' || sub === 'ultra') ? sub : arg3);
+      if (cmd === 'thinking-mode' && sub === 'status' && !flags['thinking-mode'] && !flags.mode) {
+        const res = memoryQuery({ cwd, mode: 'advisor', topic: flags.topic || '' });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `THINKING_MODE_STATUS [${res.topicId}]: mode=${res.thinkingMode} recommendUltraUpgrade=${res.thinkingGearShift.recommendUltraUpgrade}`
+        );
+      } else {
+        const res = setThinkingMode({
+          cwd,
+          topic: flags.topic || '',
+          thinkingMode: targetFlagMode,
+          userSeed: flags['user-seed'] || '',
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `THINKING_MODE_UPDATED [${res.topicId}]: ${res.previousMode} -> ${res.thinkingMode} (scope=${res.scope})`
+        );
+      }
+    } else if (cmd === 'brainstorm') {
+      const filePayload = readWorkspaceJsonPayloadFlag(cwd, flags.file);
+      const isUltraSessionPayload = Boolean(
+        filePayload?.structuralProblem || flags['structural-problem']
+      );
+      if (isUltraSessionPayload) {
+        const res = recordUltraTransferSession({
+          cwd,
+          topicId: flags.topic || filePayload?.topicId || null,
+          entryMode: flags['entry-mode'] || filePayload?.entryMode,
+          userSeed: flags['user-seed'] ?? filePayload?.userSeed ?? '',
+          structuralProblem: flags['structural-problem'] ?? filePayload?.structuralProblem,
+          tracks: flags.tracks !== undefined ? parseListFlagParam(flags.tracks) : filePayload?.tracks || [],
+          candidates: flags.candidates !== undefined ? parseListFlagParam(flags.candidates) : filePayload?.candidates || [],
+          polishRounds: flags['polish-rounds'] ?? filePayload?.polishRounds ?? 1,
+          discarded: flags.discarded !== undefined ? parseListFlagParam(flags.discarded) : filePayload?.discarded || [],
+          caps: filePayload?.caps,
+        });
+        console.log(
+          asJson
+            ? JSON.stringify(res, null, 2)
+            : `ULTRA_BRAINSTORM_RECORDED: routes=${res.survivingCandidates.length} (${res.recordRelPath})`
+        );
+      } else {
+        const scopeVal =
+          (sub === 'topic' || sub === 'method' ? sub : '') ||
+          flags.scope ||
+          filePayload?.scope ||
+          (flags.topic || filePayload?.topicId ? 'method' : 'topic');
+        const res = recordTopicBrainstorm({
+          cwd,
+          topicId: flags.topic || filePayload?.topicId || null,
+          scope: scopeVal,
+          thinkingMode: flags['thinking-mode'] || flags.mode || filePayload?.thinkingMode,
+          lenses: flags.lenses !== undefined ? parseListFlagParam(flags.lenses) : filePayload?.lenses || [],
+          candidates: flags.candidates !== undefined ? parseListFlagParam(flags.candidates) : filePayload?.candidates || [],
+          selected: flags.selected !== undefined ? parseListFlagParam(flags.selected) : filePayload?.selected || [],
+          discarded: flags.discarded !== undefined ? parseListFlagParam(flags.discarded) : filePayload?.discarded || [],
+        });
+        console.log(asJson ? JSON.stringify(res, null, 2) : `BRAINSTORM_RECORDED: ${res.summary} (${res.recordRelPath})`);
+      }
+    } else if (cmd === 'ultra-transfer') {
+      const filePayload = readWorkspaceJsonPayloadFlag(cwd, flags.file);
+      const res = recordUltraTransferSession({
+        cwd,
+        topicId: flags.topic || filePayload?.topicId || null,
+        entryMode: flags['entry-mode'] || filePayload?.entryMode,
+        userSeed: flags['user-seed'] ?? filePayload?.userSeed ?? '',
+        structuralProblem: flags['structural-problem'] ?? filePayload?.structuralProblem,
+        tracks: flags.tracks !== undefined ? parseListFlagParam(flags.tracks) : filePayload?.tracks || [],
+        candidates: flags.candidates !== undefined ? parseListFlagParam(flags.candidates) : filePayload?.candidates || [],
+        polishRounds: flags['polish-rounds'] ?? filePayload?.polishRounds ?? 1,
+        discarded: flags.discarded !== undefined ? parseListFlagParam(flags.discarded) : filePayload?.discarded || [],
+        caps: filePayload?.caps,
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `ULTRA_TRANSFER_RECORDED: routes=${res.survivingCandidates.length} (${res.recordRelPath})`
+      );
+    } else if (cmd === 'ultra-probe') {
+      const res = recordUltraMicroProbe({
+        cwd,
+        topicId: flags.topic || null,
+        candidateId: flags.candidate || flags['candidate-id'] || sub || '',
+        scriptRelPath: flags.script || flags['script-path'] || flags['script-rel-path'] || '',
+        durationSec: flags['duration-sec'] ?? flags.duration ?? 0,
+        lineCount: flags.lines ?? flags['line-count'] ?? 0,
+        passed: parseStrictBoolean(flags.passed, 'passed', false),
+        signalSummary: flags.signal || flags['signal-summary'] || '',
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : `ULTRA_MICRO_PROBE_RECORDED: candidate=${res.candidateId} verified=${res.microProbeVerified} (${res.recordRelPath})`
       );
     } else if (cmd === 'decision' && (sub === 'status' || !sub)) {
       const res = decisionStatus({ cwd });
@@ -367,6 +532,12 @@ if (isMain) {
         donors: flags.donors || '',
         hypothesis: flags.hypothesis || '',
         counterfactual: flags.counterfactual,
+        ifSupports: flags['if-supports'] || '',
+        ifFalsifies: flags['if-falsifies'] || '',
+        sharedZone: flags['shared-zone'] || '',
+        bottleneckEvidence: flags['bottleneck-evidence'] || '',
+        competingExplanation: flags['competing-explanation'] || '',
+        inspirationArchetype: flags['inspiration-archetype'] || flags.archetype || '',
         predictedMetrics: flags['predicted-metrics'] ?? null,
         mechanisms: flags.mechanisms || '',
         innovationCount: flags['innovation-count'],
@@ -432,8 +603,10 @@ if (isMain) {
         title: flags.title || '',
         sharedHarness: flags['shared-harness'] || 'default',
         bottleneckTarget: flags['bottleneck-target'] || '',
+        thinkingMode: flags['thinking-mode'] || flags.mode,
+        userSeed: flags['user-seed'] || '',
       });
-      console.log(asJson ? JSON.stringify(res, null, 2) : `MEMORY_TOPIC_ADDED: ${res.topicId} (${res.status})`);
+      console.log(asJson ? JSON.stringify(res, null, 2) : `MEMORY_TOPIC_ADDED: ${res.topicId} (${res.status} thinkingMode=${res.thinkingMode})`);
     } else if (cmd === 'memory' && sub === 'lock-baselines') {
       const res = memoryLockBaselines({
         cwd,
@@ -479,6 +652,14 @@ if (isMain) {
         experienceItems: flags['experience-items'] ?? flags['experience-updates'],
         perSampleEnvelope: flags['per-sample-envelope'],
         checklistItems: flags['checklist-items'],
+        antiShortcutVerified: flags['anti-shortcut-verified'],
+        q2AntiShortcutVerified: flags['q2-anti-shortcut-verified'],
+        e1EnhancedBaselineVerified: flags['e1-enhanced-baseline-verified'],
+        a2IsoCapacityAblationVerified: flags['a2-iso-capacity-ablation-verified'],
+        a3CollateralClean: flags['a3-collateral-clean'],
+        e2LifecycleCostVerified: flags['e2-lifecycle-cost-verified'],
+        r2ReversalBoundaryVerified: flags['r2-reversal-boundary-verified'],
+        bridgesVerified: flags['bridges-verified'],
         prune: flags.prune !== undefined ? flags.prune : true,
       });
       if (asJson) {
@@ -1084,7 +1265,7 @@ if (isMain) {
       }
     } else {
       console.log(
-        'Commands: project-init | kickoff <status|approve> | decision <status|request|approve|policy> | retro <init|status|tree|query|harvest|validate|propose|apply|vote|rollback|policy|export|import|promote> | portal <host-config|config|build|status|serve> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
+        'Commands: project-init | thinking-mode [<standard|ultra|status>] | brainstorm [topic|method] | ultra-transfer | ultra-probe | kickoff <status|approve> | decision <status|request|approve|policy> | retro <init|status|tree|query|harvest|validate|propose|apply|vote|rollback|policy|export|import|promote> | portal <host-config|config|build|status|serve> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|thinking-mode|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
       );
       process.exit(cmd ? 2 : 0);
     }

@@ -555,7 +555,7 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
   assert.equal(val.warnings.length, 0, val.warnings.join('; '));
 
   const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8'));
-  assert.equal(manifest.version, '2.8.1');
+  assert.equal(manifest.version, '2.9.0');
 
   const agentsMd = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
   assert.equal(agentsMd.trimStart().startsWith('---'), false);
@@ -742,7 +742,7 @@ test('T140c. [v2.5 Diagnostics Blackbox Survival & Doctor Version Alignment] ins
     assert.equal(driftedDoc.ok, false);
     const runtimeCheck = driftedDoc.checks.find((c) => c.check === 'central-runtime-hub');
     assert.equal(runtimeCheck.ok, false);
-    assert.match(runtimeCheck.detail, /Version drift detected: .*antigravity\(2\.4\.2\) != runtime\(2\.8\.1\)/);
+    assert.match(runtimeCheck.detail, /Version drift detected: .*antigravity\(2\.4\.2\) != runtime\(2\.9\.0\)/);
 
     fs.writeFileSync(agyManifestPath, origAgyManifest, 'utf8');
     assert.equal(runEurekaDoctor({ homeDir: tmpHome }).ok, true);
@@ -981,7 +981,7 @@ test('T140e. [v2.7 gitCommitSha Receipt Stamping & eureka CLI Auto-Restart Launc
     assert.equal(doc.gitCommitSha, expectedHead);
     assert.equal(path.resolve(doc.launcherBinDir), path.resolve(binDir));
 
-    // Verify generated platform shim (`eureka.ps1` on Windows / `eureka` on POSIX) executes and reports v2.8.1
+    // Verify generated platform shim (`eureka.ps1` on Windows / `eureka` on POSIX) executes and reports v2.9.0
     if (process.platform === 'win32') {
       const pwshCheck = spawnSync('pwsh', ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.Major'], {
         encoding: 'utf8',
@@ -993,11 +993,11 @@ test('T140e. [v2.7 gitCommitSha Receipt Stamping & eureka CLI Auto-Restart Launc
         { encoding: 'utf8' }
       );
       assert.equal(psShim.status, 0, psShim.stderr || psShim.stdout);
-      assert.match(psShim.stdout, /eureka-launcher v2\.8\.1/);
+      assert.match(psShim.stdout, /eureka-launcher v2\.9\.0/);
     } else {
       const shShim = spawnSync(path.join(binDir, 'eureka'), ['--version'], { encoding: 'utf8' });
       assert.equal(shShim.status, 0, shShim.stderr || shShim.stdout);
-      assert.match(shShim.stdout, /eureka-launcher v2\.8\.1/);
+      assert.match(shShim.stdout, /eureka-launcher v2\.9\.0/);
     }
 
     // Verify conditional post-merge self-update doctor check (`lib-self-update.mjs` + `self-update-cli.mjs`)

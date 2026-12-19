@@ -86,7 +86,7 @@ node "<plugin-root>/hooks/resource-steward-cli.mjs" probe --json && node "<plugi
 [Pre-Round] @res-evolver 调 memory query brief (含 explorationAdvisor、thinkingMode 升降档顾问与六桥雷达) + retro query [--transfer] + (R04+) memory replay ──► 定 search / evidence(0波) / correction(0波)
    ──► @res-scheduler 定 k=auto(1..3) ──► [P1] @res-specialist-1..k 交真实三态反事实 proposal.json (ultra 先过 <=5m/<=100L ultra-probe) ──► 反同质化 freeze-matrix (拦扎堆微调) + 按需查重
 [P2 多卡实测] allocate --shards auto (QUEUED 经 release/slot-release 唤醒) ──► share 副本过 smoke-gate ──► run-managed 落盘 raw/b1..bk/metrics.json (强保 n_test===canonicalTestCount)
-[P3 审计与双清] @res-reviewer <=20行核验条严审 (破基线后联动六桥完备性雷达 B1..B6：Q1/Q2、E1 增强基线、A2 等容量消融、R1、E2/E4 成本、E3/R2 反转边界) ──► @res-evolver 调 memory record-round
+[P3 审计与双清] @res-reviewer <=20行核验条严审 (<=3-Strike，破基线后联动六桥完备性雷达 B1..B6：Q1/Q2、E1 增强基线、A2 等容量消融、R1、E2/E4 成本、E3/R2 反转边界) ──► @res-evolver 调 memory record-round
 ```
 1. **`0-Token` 纵横态势天平（`explorationAdvisor`）× 停滞升档 `ultra` 建议 × 分阶段六座证据桥完备性雷达**：
    - 账本在 `memory query brief` / `record-round` 中客观输出 `VERTICAL_METHOD_ITERATION | BALANCED_DUAL_TRACK | HORIZONTAL_TOPIC_PIVOT | CONVERGED_READY_TO_FINALIZE`（`<3` 轮无上限锁死/仍在涨分/有未试层或 `donors` 优先纵向深挖；`>=3` 轮连滞 `2` 轮纵横对等双选；独立实锤 `CEILING_LOCKED` / `ORACLE_NO_HEADROOM` 或多层级连滞 `>=3` 轮横向切 `T2`；**当 `standard` 连续 `2~3` 轮停滞未破基线时，`DECISION_BRIEF.md` 自动附一键升档 `ultra` 跨界破局建议供用户拍板**；一旦 `beatSota` 跑赢基线，自动激活**六座证据桥完备性雷达 `B1..B6`** 指导 `evidence` 轮补齐 `E1` 同条件增强基线、`A2` 等容量平滑消融、`E2/E4` 全周期回本成本与 `E3/R2` 收益反转边界）。

@@ -396,7 +396,7 @@ test('T72. evolution propose & freeze-matrix enforce predictedMetrics: null, <=3
     assert.equal(cliEvB1.status, 0, cliEvB1.stderr);
     const evProp = JSON.parse(cliEvB1.stdout).proposal;
     assert.equal(evProp.dataParent, 'R0');
-    assert.equal(evProp.counterfactual, 'Ablate QK temperature; drop < 0.1% implies redundant.');
+    assert.ok(evProp.counterfactual.length > 0 && evProp.counterfactual !== evProp.hypothesis);
     const evMatrix = evolutionFreezeMatrix({ cwd: tmp, topic: 'T1', round: 2, mode: 'evidence' });
     assert.equal(evMatrix.matrix.wavesUsed, 0);
   } finally {

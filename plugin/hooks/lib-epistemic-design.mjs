@@ -580,27 +580,52 @@ export function evaluateSixBridgeCompletenessRadar({
     !hasEvalFlawOpen &&
     (bridgeFlag('B1', 'problem_and_antishortcut') ||
       safeOwnGet(safeMeta, 'antiShortcutVerified') === true ||
+      safeOwnGet(safeMeta, 'q2AntiShortcutVerified') === true ||
       safeOwnGet(safeMeta, 'diagnosticVerified') === true ||
       safeOwnGet(checklist, 'shortcutProbeQ2') === true ||
+      safeOwnGet(checklist, 'q2AntiShortcutVerified') === true ||
       safeOwnGet(safeBaselines, 'antiShortcutVerified') === true ||
       safeOwnGet(safeBaselines, 'calibrated') === true ||
       safeRounds.some(
         (r) =>
           safeOwnGet(r, 'antiShortcutVerified') === true ||
+          safeOwnGet(r, 'q2AntiShortcutVerified') === true ||
           safeOwnGet(r, 'diagnosticProbe') === true ||
-          safeOwnGet(r.metrics, 'shortcutProbePassed') === true
+          safeOwnGet(r.metrics, 'shortcutProbePassed') === true ||
+          safeOwnGet(r.metrics, 'antiShortcutVerified') === true ||
+          safeOwnGet(r.metrics, 'q2AntiShortcutVerified') === true
       ));
 
   const b2Verified =
     bridgeFlag('B2', 'enhanced_baseline_parity') ||
+    safeOwnGet(safeMeta, 'e1EnhancedBaselineVerified') === true ||
     safeOwnGet(safeBaselines, 'enhancedParityVerified') === true ||
     safeOwnGet(safeBaselines, 'e1EnhancedBaseline') === true ||
     safeOwnGet(checklist, 'enhancedBaselineParity') === true ||
-    safeRounds.some((r) => safeOwnGet(r, 'enhancedBaselineParity') === true || safeOwnGet(r, 'e1Verified') === true) ||
+    safeOwnGet(checklist, 'e1EnhancedBaselineVerified') === true ||
+    safeRounds.some(
+      (r) =>
+        safeOwnGet(r, 'enhancedBaselineParity') === true ||
+        safeOwnGet(r, 'e1Verified') === true ||
+        safeOwnGet(r, 'e1EnhancedBaselineVerified') === true ||
+        safeOwnGet(r.metrics, 'e1EnhancedBaselineVerified') === true
+    ) ||
     (rawType === 'theory' && safeOwnGet(safeBaselines, 'strongestPriorBoundCompared') === true);
+
+  const a2MarkerOk =
+    (safeOwnGet(safeMeta, 'a2IsoCapacityAblationVerified') === true && safeOwnGet(safeMeta, 'a3CollateralClean') !== false) ||
+    (safeOwnGet(checklist, 'a2IsoCapacityAblationVerified') === true && safeOwnGet(checklist, 'a3CollateralClean') !== false) ||
+    safeRounds.some(
+      (r) =>
+        (safeOwnGet(r, 'a2IsoCapacityAblationVerified') === true ||
+          safeOwnGet(r.metrics, 'a2IsoCapacityAblationVerified') === true) &&
+        safeOwnGet(r, 'a3CollateralClean') !== false &&
+        safeOwnGet(r.metrics, 'a3CollateralClean') !== false
+    );
 
   const b3Verified =
     bridgeFlag('B3', 'causal_isolation_ablation') ||
+    a2MarkerOk ||
     safeOwnGet(checklist, 'isoCapacityAblation') === true ||
     safeOwnGet(checklist, 'competitiveAblation') === true ||
     safeOwnGet(safeMeta, 'isoCapacityAblation') === true ||
@@ -627,7 +652,8 @@ export function evaluateSixBridgeCompletenessRadar({
         safeRounds.some(
           (r) =>
             safeOwnGet(r, 'multiseed') === true ||
-            Number(safeOwnGet(r, 'seedCount') || (Array.isArray(r.seeds) ? r.seeds.length : 0)) >= 3
+            Number(safeOwnGet(r, 'seedCount') || (Array.isArray(r.seeds) ? r.seeds.length : 0)) >= 3 ||
+            Number(safeOwnGet(r.metrics, 'seedCount') || (Array.isArray(r.metrics?.seeds) ? r.metrics.seeds.length : 0)) >= 3
         );
 
   const b4Verified =
@@ -636,23 +662,31 @@ export function evaluateSixBridgeCompletenessRadar({
   const b5Verified =
     bridgeFlag('B5', 'lifecycle_cost_fairness') ||
     safeOwnGet(safeMeta, 'lifecycleCostVerified') === true ||
+    safeOwnGet(safeMeta, 'e2LifecycleCostVerified') === true ||
     safeOwnGet(checklist, 'lifecycleCostFairness') === true ||
+    safeOwnGet(checklist, 'e2LifecycleCostVerified') === true ||
     (rawType === 'theory' && safeOwnGet(safeMeta, 'complexityConstantsAccounted') === true) ||
     safeRounds.some(
       (r) =>
         safeOwnGet(r, 'lifecycleCostVerified') === true ||
+        safeOwnGet(r, 'e2LifecycleCostVerified') === true ||
+        safeOwnGet(r.metrics, 'e2LifecycleCostVerified') === true ||
         (safeOwnGet(r, 'setupCostAccounted') === true && safeOwnGet(r, 'budgetFairnessVerified') === true)
     );
 
   const b6Verified =
     bridgeFlag('B6', 'slice_and_reversal_boundary') ||
     safeOwnGet(safeMeta, 'reversalBoundaryVerified') === true ||
+    safeOwnGet(safeMeta, 'r2ReversalBoundaryVerified') === true ||
     safeOwnGet(checklist, 'reversalBoundary') === true ||
+    safeOwnGet(checklist, 'r2ReversalBoundaryVerified') === true ||
     (rawType === 'theory' && safeOwnGet(checklist, 'assumptionTightness') === true) ||
     (rawType === 'systems' && safeOwnGet(checklist, 'loadInversionBoundary') === true) ||
     safeRounds.some(
       (r) =>
         safeOwnGet(r, 'reversalBoundaryVerified') === true ||
+        safeOwnGet(r, 'r2ReversalBoundaryVerified') === true ||
+        safeOwnGet(r.metrics, 'r2ReversalBoundaryVerified') === true ||
         (safeOwnGet(r, 'worstSliceReported') === true && safeOwnGet(r, 'reversalBoundaryMapped') === true)
     );
 

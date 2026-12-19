@@ -80,6 +80,8 @@ const DECISION_JARGON_REPLACEMENTS = [
   [/\bearlyStopAuthorized\b/g, '提前止损许可'],
   [/\bexplorationAdvisor\b/g, '纵横探索态势诊断'],
   [/\brecommendedAxis\b/g, '当前推荐推进主轴'],
+  [/\bthinkingMode\b/g, '思考档位'],
+  [/\brecommendUltraUpgrade\b/g, '跨界升档建议'],
 ];
 
 const DECISION_KIND_LABELS = {

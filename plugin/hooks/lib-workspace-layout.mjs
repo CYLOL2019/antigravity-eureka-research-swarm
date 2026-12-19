@@ -50,6 +50,7 @@ import {
   writeRetroGovernanceSeal,
 } from './lib-retro-curator.mjs';
 import { buildProjectPortal as buildProjectPortalCore } from './lib-portal-renderer.mjs';
+import { normalizeThinkingMode } from './lib-epistemic-design.mjs';
 import { commitAcceptedWorkspaceState } from './lib-worktree-guard.mjs';
 import {
   VALID_NOVELTY_STAGES,
@@ -452,7 +453,7 @@ function renderScientificGitignore(slug) {
   ].join('\n');
 }
 
-function createInitialTopicMemoryFiles({ resolvedCwd, topicId, title, roundsPerTopic, mode, force = false }) {
+function createInitialTopicMemoryFiles({ resolvedCwd, topicId, title, roundsPerTopic, mode, thinkingMode = 'standard', userSeed = '', force = false }) {
   const now = new Date().toISOString();
   const tMemDir = topicMemoryDirPath(resolvedCwd, topicId);
   fs.mkdirSync(tMemDir, { recursive: true });
@@ -487,6 +488,8 @@ function createInitialTopicMemoryFiles({ resolvedCwd, topicId, title, roundsPerT
       topicId,
       title,
       status: 'ACTIVE',
+      thinkingMode,
+      ...(userSeed ? { userSeed } : {}),
       roundsPerTopic,
       completedRounds: 0,
       currentTrack: 'explore-sites',
@@ -571,9 +574,13 @@ export function initProjectWorkspace({
   autoApproveKickoff = false,
   interactionMode = 'autonomous',
   retroMode = '',
+  thinkingMode = 'standard',
+  userSeed = '',
   force = false,
 } = {}) {
   const slug = pluginSlug();
+  const normThinkingMode = normalizeThinkingMode(thinkingMode, 'standard');
+  const cleanUserSeed = String(userSeed ?? '').replace(/\r?\n+/g, ' ').trim();
   const resolvedCwd = path.resolve(cwd);
   let anc = resolvedCwd;
   while (!fs.existsSync(anc) && path.dirname(anc) !== anc) anc = path.dirname(anc);
@@ -792,6 +799,8 @@ export function initProjectWorkspace({
     preset: normPreset,
     roundsPerTopic: numRoundsPerTopic,
     activeTopic: primaryTopic,
+    thinkingMode: normThinkingMode,
+    ...(cleanUserSeed ? { userSeed: cleanUserSeed } : {}),
     interactionMode: normInteractionMode,
     retroMode: normRetroMode,
     pendingUserDecision: null,
@@ -822,11 +831,13 @@ export function initProjectWorkspace({
       schemaVersion: '1.1',
       roundsPerTopic: numRoundsPerTopic,
       activeTopic: primaryTopic,
+      thinkingMode: normThinkingMode,
       sharedHarness: 'default',
       topics: topicIds.map((tId, idx) => ({
         topicId: tId,
         title: idx === 0 ? cleanTitle : `Candidate Topic ${tId}`,
         status: idx === 0 ? 'ACTIVE' : 'QUEUED',
+        thinkingMode: normThinkingMode,
         sharedHarness: 'default',
         bottleneckTarget: '',
         completedRounds: 0,
@@ -847,6 +858,8 @@ export function initProjectWorkspace({
       title: idx === 0 ? cleanTitle : `Candidate Topic ${tId}`,
       roundsPerTopic: numRoundsPerTopic,
       mode: effectiveMode,
+      thinkingMode: normThinkingMode,
+      userSeed: cleanUserSeed,
       force,
     });
     if (idx > 0) {
@@ -914,6 +927,8 @@ export function initProjectWorkspace({
       mode: activeProject.mode,
       interactionMode: activeProject.interactionMode || normInteractionMode,
       retroMode: activeProject.retroMode || normRetroMode,
+      thinkingMode: activeProject.thinkingMode || normThinkingMode,
+      ...(activeProject.userSeed || cleanUserSeed ? { userSeed: activeProject.userSeed || cleanUserSeed } : {}),
       csDomain: activeProject.csDomain,
       preset: activeProject.preset,
       roundsPerTopic: activeProject.roundsPerTopic,
@@ -1579,76 +1594,41 @@ export function readOrEnsureProjectAndPortfolio(resolvedCwd, fallbackTopic = 'T1
   return { project, portfolio, projPath, portPath };
 }
 
-export function ensureTopicRegistered({
-  cwd = process.cwd(),
-  topic,
-  title = '',
-  sharedHarness = 'default',
-  bottleneckTarget = '',
-} = {}) {
+export function ensureTopicRegistered({ cwd = process.cwd(), topic, title = '', sharedHarness = 'default', bottleneckTarget = '', thinkingMode, userSeed = '' } = {}) {
   const resolvedCwd = path.resolve(cwd);
   const topicId = validateTopicId(topic);
   const { project, portfolio, portPath } = readOrEnsureProjectAndPortfolio(resolvedCwd, topicId);
   const cleanTitle = String(title || `Topic ${topicId}`).replace(/\r?\n+/g, ' ').trim();
   const cleanHarness = String(sharedHarness || 'default').trim() || 'default';
   const cleanBottleneck = String(bottleneckTarget || '').replace(/\r?\n+/g, ' ').trim();
+  const cleanSeed = String(userSeed ?? '').replace(/\r?\n+/g, ' ').trim();
   const roundsPerTopic = Number(portfolio.roundsPerTopic || project.roundsPerTopic || 10);
-
   const topics = Array.isArray(portfolio.topics) ? portfolio.topics : [];
   const existingIdx = topics.findIndex((t) => t.topicId === topicId);
-  const hasActive = Boolean(portfolio.activeTopic);
-  const initialStatus = !hasActive || portfolio.activeTopic === topicId ? 'ACTIVE' : 'QUEUED';
-
+  const inheritedMode = (existingIdx >= 0 && topics[existingIdx].thinkingMode) || project.thinkingMode || portfolio.thinkingMode || 'standard';
+  const normThinkingMode = normalizeThinkingMode(thinkingMode, inheritedMode);
+  const initialStatus = !portfolio.activeTopic || portfolio.activeTopic === topicId ? 'ACTIVE' : 'QUEUED';
   if (existingIdx >= 0) {
-    topics[existingIdx] = {
-      ...topics[existingIdx],
-      title: cleanTitle || topics[existingIdx].title,
-      sharedHarness: cleanHarness,
-      bottleneckTarget: cleanBottleneck,
-    };
+    topics[existingIdx] = { ...topics[existingIdx], title: cleanTitle || topics[existingIdx].title, thinkingMode: normThinkingMode, sharedHarness: cleanHarness, bottleneckTarget: cleanBottleneck };
   } else {
-    topics.push({
-      topicId,
-      title: cleanTitle,
-      status: initialStatus,
-      sharedHarness: cleanHarness,
-      bottleneckTarget: cleanBottleneck,
-      completedRounds: 0,
-      verdict: null,
-    });
+    topics.push({ topicId, title: cleanTitle, status: initialStatus, thinkingMode: normThinkingMode, sharedHarness: cleanHarness, bottleneckTarget: cleanBottleneck, completedRounds: 0, verdict: null });
   }
   if (!portfolio.activeTopic) portfolio.activeTopic = topicId;
   portfolio.topics = topics;
   portfolio.updatedAt = new Date().toISOString();
   atomicWriteJson(portPath, portfolio);
-
-  createInitialTopicMemoryFiles({
-    resolvedCwd,
-    topicId,
-    title: cleanTitle,
-    roundsPerTopic,
-    mode: project.mode || 'greenfield',
-    force: false,
-  });
-
-  if (initialStatus === 'QUEUED') {
+  createInitialTopicMemoryFiles({ resolvedCwd, topicId, title: cleanTitle, roundsPerTopic, mode: project.mode || 'greenfield', thinkingMode: normThinkingMode, userSeed: cleanSeed, force: false });
+  if (initialStatus === 'QUEUED' || thinkingMode !== undefined || cleanSeed) {
     const bbFile = blackboardFilePath(resolvedCwd, topicId);
     const bb = readJsonPlainOrThrow(bbFile, 'BLACKBOARD_JSON', 'blackboard.json');
-    if (bb.completedRounds === 0 && bb.status === 'ACTIVE' && portfolio.activeTopic !== topicId) {
-      bb.status = 'QUEUED';
-      atomicWriteJson(bbFile, bb);
-    }
+    let dirty = false;
+    if (initialStatus === 'QUEUED' && bb.completedRounds === 0 && bb.status === 'ACTIVE' && portfolio.activeTopic !== topicId) { bb.status = 'QUEUED'; dirty = true; }
+    if (bb.thinkingMode !== normThinkingMode) { bb.thinkingMode = normThinkingMode; dirty = true; }
+    if (cleanSeed && bb.userSeed !== cleanSeed) { bb.userSeed = cleanSeed; dirty = true; }
+    if (dirty) atomicWriteJson(bbFile, bb);
   }
-
   const out = attachLivePortalMeta(
-    {
-      ok: true,
-      topicId,
-      status: existingIdx >= 0 ? topics[existingIdx].status : initialStatus,
-      sharedHarness: cleanHarness,
-      bottleneckTarget: cleanBottleneck,
-      portfolio,
-    },
+    { ok: true, topicId, status: existingIdx >= 0 ? topics[existingIdx].status : initialStatus, thinkingMode: normThinkingMode, ...(cleanSeed ? { userSeed: cleanSeed } : {}), sharedHarness: cleanHarness, bottleneckTarget: cleanBottleneck, portfolio },
     resolvedCwd,
     topicId
   );

@@ -36,6 +36,13 @@ import {
   writeDecisionGovernanceSeal,
 } from './lib-decision-gate.mjs';
 import { autoRefreshProjectPortalSafe } from './lib-portal-renderer.mjs';
+import {
+  computeThinkingGearShiftAdvisor,
+  detectSearchBranchHomogeneity,
+  evaluateSixBridgeCompletenessRadar,
+  normalizeThinkingMode,
+  validateThreeWayCounterfactual,
+} from './lib-epistemic-design.mjs';
 
 export const CONCLUDED_TOPIC_STATUSES = new Set([
   'SUCCEEDED',
@@ -93,6 +100,8 @@ export const BANNED_DOC_JARGON_PATTERNS = [
   { label: 'awaitingTurnYield', re: /\bawaitingTurnYield\b/ },
   { label: 'explorationAdvisor', re: /\bexplorationAdvisor\b/ },
   { label: 'recommendedAxis', re: /\brecommendedAxis\b/ },
+  { label: 'thinkingMode', re: /\bthinkingMode\b/ },
+  { label: 'recommendUltraUpgrade', re: /\brecommendUltraUpgrade\b/ },
 ];
 
 export const VALID_ROUND_MODES = new Set(['search', 'evidence', 'correction']);
@@ -732,6 +741,12 @@ export function evolutionPropose({
   donors = [],
   hypothesis = '',
   counterfactual = '',
+  ifSupports = '',
+  ifFalsifies = '',
+  sharedZone = '',
+  bottleneckEvidence = '',
+  competingExplanation = '',
+  inspirationArchetype = '',
   predictedMetrics = null,
   mechanisms = [],
   innovationCount,
@@ -785,7 +800,18 @@ export function evolutionPropose({
   if (!cleanHyp) {
     throw makeError('MISSING_HYPOTHESIS', 'A non-empty --hypothesis is required for evolution propose.');
   }
-  const cleanCf = String(counterfactual ?? '').trim() || cleanHyp;
+  const validatedCf = validateThreeWayCounterfactual({
+    hypothesis: cleanHyp,
+    counterfactual,
+    ifSupports,
+    ifFalsifies,
+    sharedZone,
+    bottleneckEvidence,
+    competingExplanation,
+  });
+  const cleanCf = validatedCf.counterfactualText;
+  const rawArchetype = String(inspirationArchetype ?? '').replace(/\r?\n+/g, ' ').trim();
+  const cleanArchetype = rawArchetype && !FORBIDDEN_OBJECT_KEYS.has(rawArchetype) ? rawArchetype : '';
 
   // Hard P1 Anti-Fabrication Invariant: `predictedMetrics` MUST be strictly null!
   if (
@@ -848,6 +874,13 @@ export function evolutionPropose({
     donors: donorList,
     hypothesis: cleanHyp,
     counterfactual: cleanCf,
+    ifSupports: validatedCf.ifSupports,
+    ifFalsifies: validatedCf.ifFalsifies,
+    sharedZone: validatedCf.sharedZone,
+    bottleneckEvidence: validatedCf.bottleneckEvidence,
+    competingExplanation: validatedCf.competingExplanation,
+    hasStructuredCounterfactual: validatedCf.hasStructuredCounterfactual,
+    ...(cleanArchetype ? { inspirationArchetype: cleanArchetype } : {}),
     mechanisms: mechList,
     innovationCount: numInnovations,
     predictedMetrics: null,
@@ -946,6 +979,14 @@ export function evolutionFreezeMatrix({
         donors: Array.isArray(parsed.donors) ? parsed.donors.map(String) : [],
         hypothesis: String(parsed.hypothesis || '').trim(),
         counterfactual: String(parsed.counterfactual || '').trim(),
+        ...(parsed.ifSupports ? { ifSupports: String(parsed.ifSupports).trim() } : {}),
+        ...(parsed.ifFalsifies ? { ifFalsifies: String(parsed.ifFalsifies).trim() } : {}),
+        ...(parsed.sharedZone ? { sharedZone: String(parsed.sharedZone).trim() } : {}),
+        ...(parsed.bottleneckEvidence ? { bottleneckEvidence: String(parsed.bottleneckEvidence).trim() } : {}),
+        ...(parsed.competingExplanation ? { competingExplanation: String(parsed.competingExplanation).trim() } : {}),
+        ...(parsed.inspirationArchetype || parsed.archetype
+          ? { inspirationArchetype: String(parsed.inspirationArchetype || parsed.archetype).trim() }
+          : {}),
         predictedMetrics: null,
         experienceRevision: Number(parsed.experienceRevision || 0),
       });
@@ -977,6 +1018,10 @@ export function evolutionFreezeMatrix({
         );
       }
       seenMechanismKeys.set(key, p.branch);
+    }
+    const homog = detectSearchBranchHomogeneity(proposals, { roundMode: normMode });
+    if (homog.homogeneous) {
+      throw makeError(homog.code || 'HOMOGENEOUS_SEARCH_BRANCHES_REJECTED', homog.reason);
     }
   }
 
@@ -2059,12 +2104,25 @@ export function computeExplorationBalanceAdvisor({
   rounds = [],
   candidates = [],
   portfolio = null,
+  baselines = null,
+  project = null,
 } = {}) {
   const bb = isPlainObject(blackboard) ? blackboard : {};
   const safeRounds = Array.isArray(rounds) ? rounds.filter(isPlainObject) : [];
   const safeCandidates = Array.isArray(candidates) ? candidates.filter(isPlainObject) : [];
   const safePortfolio = isPlainObject(portfolio) ? portfolio : null;
+  const safeBaselines = isPlainObject(baselines) ? baselines : {};
+  const safeProject = isPlainObject(project) ? project : null;
   const safeTopicId = String(topicId || bb.topicId || 'T1').trim() || 'T1';
+  let resolvedThinkingMode = 'standard';
+  try {
+    resolvedThinkingMode = normalizeThinkingMode(
+      bb.thinkingMode || safePortfolio?.thinkingMode || safeProject?.thinkingMode,
+      'standard'
+    );
+  } catch {
+    resolvedThinkingMode = 'standard';
+  }
 
   const rawCompleted = Number(bb.completedRounds ?? safeRounds.length ?? 0);
   const completedRounds = Math.max(
@@ -2334,8 +2392,26 @@ export function computeExplorationBalanceAdvisor({
       : `Hold off splitting into a new topic: ${safeTopicId} is at ${completedRounds}/${roundsPerTopic} rounds without a ceiling lock, making in-topic vertical method refinement higher-value than premature topic switching.`;
   }
 
+  const thinkingGearShift = computeThinkingGearShiftAdvisor({
+    thinkingMode: resolvedThinkingMode,
+    stagnationCount: stagnationCounter,
+    roundCount: completedRounds,
+    beatSota,
+  });
+  const sixBridgeRadar = evaluateSixBridgeCompletenessRadar({
+    contributionType: validContrib || 'learning-method',
+    beatSota,
+    rounds: safeRounds,
+    baselines: safeBaselines,
+    topicMeta: bb,
+    openChallenges: Array.isArray(bb.openChallenges) ? bb.openChallenges : [],
+  });
+
   return {
     topicId: safeTopicId,
+    thinkingMode: resolvedThinkingMode,
+    thinkingGearShift,
+    sixBridgeRadar,
     recommendedAxis,
     axisLabelZh,
     axisLabelEn,
@@ -2353,6 +2429,8 @@ export function computeExplorationBalanceAdvisor({
       stagnationCounter,
       status,
       beatSota,
+      thinkingMode: resolvedThinkingMode,
+      recommendUltraUpgrade: thinkingGearShift.recommendUltraUpgrade,
       coreEvidenceReady,
       missingEvidenceItems,
       triedLayers,

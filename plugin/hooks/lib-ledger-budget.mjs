@@ -1453,6 +1453,8 @@ export const VALID_NOVELTY_STAGES = new Set(['init', 'method', 'final']);
 export const VALID_NOVELTY_STATUSES = new Set(['CLEAR', 'OVERLAP_ADDED_BASELINE', 'COLLISION_SWITCH']);
 export const VALID_MEMORY_QUERIES = new Set([
   'brief',
+  'full',
+  'advisor',
   'best',
   'blacklist',
   'matrix',

@@ -819,6 +819,18 @@ function buildInlinePortalStyles() {
     '.advisor-axis-card.axis-primary { background: var(--accent-soft); border-color: var(--accent-border); }',
     '.advisor-axis-head { font-size: 12.5px; font-weight: 600; color: var(--ink); margin-bottom: 4px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }',
     '.advisor-axis-body { font-size: 12.5px; color: var(--ink); margin: 0; line-height: 1.55; }',
+    '.badge-thinking-ultra { background: var(--accent); border-color: var(--accent); color: #fff; }',
+    '[data-theme="dark"] .badge-thinking-ultra { color: #0b1120; }',
+    '.badge-thinking-standard { background: var(--surface-subtle); border-color: var(--border-strong); color: var(--ink-secondary); }',
+    '.six-bridge-box { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 14px 18px; margin-top: 12px; }',
+    '.bridge-progress-track { width: 100%; height: 8px; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 8px 0 10px; }',
+    '.bridge-progress-fill { height: 100%; background: var(--emerald); transition: width .2s ease; }',
+    '.bridges-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }',
+    '.bridge-chip { background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 5px; padding: 8px 10px; font-size: 12px; }',
+    '.bridge-chip.bridge-verified { border-color: var(--emerald-border); background: var(--emerald-soft); }',
+    '.bridge-chip.bridge-missing { border-color: var(--amber-border); background: var(--amber-soft); }',
+    '.ideation-box { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 14px 18px; margin-top: 12px; }',
+    '.salvage-pre { background: var(--surface-subtle); border: 1px dashed var(--border-strong); border-radius: 5px; padding: 10px 12px; font-size: 12px; white-space: pre-wrap; word-break: break-word; margin: 8px 0 0; }',
     '.chart-wrap { position: relative; overflow-x: auto; padding-bottom: 4px; }',
     '.chart-svg { width: 100%; min-width: 620px; height: auto; display: block; user-select: none; }',
     '.chart-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--ink-muted); margin-bottom: 8px; align-items: center; }',
@@ -1551,13 +1563,94 @@ function buildInlinePortalClientScript() {
     '      ]);',
     '    }',
     '',
+    '    var tMode = topic.thinkingMode === "ultra" ? "ultra" : "standard";',
+    '    var tModeBadge = el("span", {',
+    '      className: "badge " + (tMode === "ultra" ? "badge-thinking-ultra" : "badge-thinking-standard"),',
+    '      text: tMode === "ultra" ? tr("ULTRA 跨界源头创新", "ULTRA Open-Universe Mode") : tr("STANDARD 稳健诊断", "STANDARD Diagnostic Mode")',
+    '    });',
+    '    var gearBadge = (topic.thinkingGearShift && topic.thinkingGearShift.recommendUltraUpgrade)',
+    '      ? el("span", { className: "badge badge-amber", text: tr("建议升档 ULTRA", "Recommend ULTRA Upgrade") })',
+    '      : null;',
+    '',
+    '    var sixBridgeBox = null;',
+    '    if (topic.sixBridgeRadar && Array.isArray(topic.sixBridgeRadar.bridges)) {',
+    '      var sbr = topic.sixBridgeRadar;',
+    '      var connCnt = Number(sbr.connectedCount || 0);',
+    '      var totCnt = Math.max(1, Number(sbr.totalBridges || 6));',
+    '      var pctWidth = Math.min(100, Math.max(0, Math.round((connCnt / totCnt) * 100))) + "%";',
+    '      var phaseBadgeCls = sbr.phase === "convergence" ? (sbr.allComplete ? "badge badge-emerald" : "badge badge-amber") : "badge badge-accent";',
+    '      var phaseText = sbr.phase === "convergence" ? tr("收敛完备期 (Convergence)", "Convergence Phase") : tr("轻装探索期 (Exploration)", "Exploration Phase");',
+    '      var bridgeNodes = sbr.bridges.map(function(b) {',
+    '        var bCls = "bridge-chip" + (b.verified ? " bridge-verified" : (b.status === "missing" ? " bridge-missing" : ""));',
+    '        var bIcon = b.verified ? "\\u2713" : (b.status === "missing" ? "!" : "\\u00b7");',
+    '        return el("div", { className: bCls }, [',
+    '          el("div", { style: "display:flex;justify-content:space-between;gap:6px;font-weight:600;" }, [',
+    '            el("span", { text: bIcon + " " + b.id + " " + b.title }),',
+    '            el("span", { className: "num", text: b.code })',
+    '          ]),',
+    '          el("div", { style: "color:var(--ink-secondary);margin-top:3px;font-size:11.5px;", text: b.criteria })',
+    '        ]);',
+    '      });',
+    '      sixBridgeBox = el("div", { className: "six-bridge-box", id: "topic-six-bridge-radar" }, [',
+    '        el("div", { className: "advisor-nav-head" }, [',
+    '          el("div", { className: "advisor-nav-title" }, [',
+    '            el("span", { text: tr("六座证据桥系统完备性雷达 / 6-Bridge Epistemic Completeness Radar", "6-Bridge Epistemic Completeness Radar") })',
+    '          ]),',
+    '          el("div", { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap;" }, [',
+    '            el("span", { className: phaseBadgeCls, text: phaseText }),',
+    '            el("span", { className: "badge num", text: connCnt + " / " + totCnt + " Bridges" })',
+    '          ])',
+    '        ]),',
+    '        el("div", { className: "bridge-progress-track", role: "progressbar" }, [',
+    '          el("div", { className: "bridge-progress-fill", style: "width:" + pctWidth + ";" })',
+    '        ]),',
+    '        el("p", { className: "advisor-rationale", text: sbr.claimRangeAdvice || "" }),',
+    '        el("div", { className: "bridges-grid" }, bridgeNodes)',
+    '      ]);',
+    '    }',
+    '',
+    '    var ideationBox = null;',
+    '    if (topic.ultraTransfer || topic.brainstorm) {',
+    '      var ut = topic.ultraTransfer;',
+    '      var bs = topic.brainstorm;',
+    '      var idChildren = [',
+    '        el("div", { className: "advisor-nav-head" }, [',
+    '          el("div", { className: "advisor-nav-title" }, [',
+    '            el("span", { text: ut ? tr("Ultra 跨学科硬定理迁移与微探针验真", "Ultra Hard-Theorem Transfer & Micro-Probes") : tr("认识论脑暴与路线筛选", "Epistemic Brainstorm & Route Selection") })',
+    '          ]),',
+    '          tModeBadge.cloneNode(true)',
+    '        ])',
+    '      ];',
+    '      if (ut) {',
+    '        if (ut.structuralProblem) idChildren.push(el("p", { className: "advisor-rationale", text: tr("脱壳结构矛盾：", "De-jargonized Structural Contradiction: ") + ut.structuralProblem }));',
+    '        var routeItems = (Array.isArray(ut.survivingRoutes) ? ut.survivingRoutes : []).map(function(sr) {',
+    '          var probeTxt = sr.microProbe ? (sr.microProbe.passed ? "Micro-Probe PASS (" + sr.microProbe.durationSec + "s/" + sr.microProbe.lineCount + "L)" : "Micro-Probe FAIL") : "Micro-Probe Pending";',
+    '          return el("div", { className: "advisor-axis-card", style: "margin-bottom:8px;" }, [',
+    '            el("div", { className: "advisor-axis-head" }, [',
+    '              el("span", { text: "[" + sr.candidateId + "] " + sr.title + " (" + sr.sourceDomain + ")" }),',
+    '              el("span", { className: sr.microProbe && sr.microProbe.passed ? "badge badge-emerald" : "badge", text: probeTxt })',
+    '            ]),',
+    '            el("p", { className: "advisor-axis-body", text: sr.sourceTheoremOrEquation + (sr.microProbe && sr.microProbe.signalSummary ? " · " + sr.microProbe.signalSummary : "") })',
+    '          ]);',
+    '        });',
+    '        for (var ri = 0; ri < routeItems.length; ri++) idChildren.push(routeItems[ri]);',
+    '        if (ut.salvageBoxMarkdown) idChildren.push(el("div", { className: "salvage-pre", text: ut.salvageBoxMarkdown }));',
+    '      } else if (bs) {',
+    '        if (bs.summary) idChildren.push(el("p", { className: "advisor-rationale", text: bs.summary }));',
+    '        if (bs.salvageBoxMarkdown) idChildren.push(el("div", { className: "salvage-pre", text: bs.salvageBoxMarkdown }));',
+    '      }',
+    '      ideationBox = el("div", { className: "ideation-box", id: "topic-ideation-box" }, idChildren);',
+    '    }',
+    '',
     '    shell.appendChild(el("section", { className: "layer-section", id: "layer-1-advisor" }, [',
     '      el("div", { className: "layer-header" }, [',
     '        el("div", {}, [',
     '          el("div", { className: "layer-tag", text: tr("第一层 · 面向导师 / PI 30 秒决策层", "LAYER 1 · ADVISOR 30-SECOND EXECUTIVE VIEW") }),',
     '          el("h2", { className: "layer-title", text: topic.topicId + "：" + topic.title })',
     '        ]),',
-    '        el("div", { style: "display:flex;align-items:center;gap:8px;" }, [',
+    '        el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;" }, [',
+    '          tModeBadge,',
+    '          gearBadge,',
     '          el("span", { className: statusBadgeClass(topic.status), text: trObj(topic.statusLabel, topic.status) }),',
     '          el("span", { className: "badge num", text: tr("进度 ", "Rounds ") + topic.completedRounds + " / " + topic.roundsPerTopic })',
     '        ])',
@@ -1565,6 +1658,8 @@ function buildInlinePortalClientScript() {
     '      el("div", { className: "scorecard-grid" }, cards),',
     '      el("div", { className: "seals-grid" }, sealNodes),',
     '      findingBox,',
+    '      sixBridgeBox,',
+    '      ideationBox,',
     '      advisorNavBox',
     '    ]));',
     '  }',
@@ -2364,9 +2459,37 @@ export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '', wo
       : null;
   const noscriptAdvisor =
     primaryTopic && isPlainObject(primaryTopic.explorationAdvisor) ? primaryTopic.explorationAdvisor : null;
+  const nsMode = primaryTopic?.thinkingMode === 'ultra' ? 'ultra' : 'standard';
+  const nsRadar = primaryTopic && isPlainObject(primaryTopic.sixBridgeRadar) ? primaryTopic.sixBridgeRadar : null;
+  const nsConn = nsRadar ? Math.max(0, Math.min(6, Number(nsRadar.connectedCount || 0))) : 0;
+  const nsPct = Math.round((nsConn / 6) * 100);
+  const nsUltra = primaryTopic && isPlainObject(primaryTopic.ultraTransfer) ? primaryTopic.ultraTransfer : null;
+  const nsBrain = primaryTopic && isPlainObject(primaryTopic.brainstorm) ? primaryTopic.brainstorm : null;
+  const nsRadarHtml = nsRadar
+    ? [
+        '<div class="six-bridge-box">',
+        `<div class="advisor-nav-head"><span class="advisor-nav-title">六座证据桥系统完备性雷达</span><span class="badge ${nsMode === 'ultra' ? 'badge-thinking-ultra' : 'badge-thinking-standard'}">${nsMode === 'ultra' ? 'ULTRA' : 'STANDARD'}</span><span class="badge num">${nsConn} / 6 Bridges</span></div>`,
+        `<div class="bridge-progress-track" role="progressbar"><div class="bridge-progress-fill" style="width:${nsPct}%;"></div></div>`,
+        `<div class="bridges-grid">${(Array.isArray(nsRadar.bridges) ? nsRadar.bridges : [])
+          .map((b) => `<div class="bridge-chip${b.verified ? ' bridge-verified' : ''}"><span class="num">${esc(scrubPortalText(b.id || '', 8))}</span> ${esc(scrubPortalText(b.title || '', 80))} (${esc(scrubPortalText(b.code || '', 24))})</div>`)
+          .join('')}</div>`,
+        '</div>',
+      ].join('')
+    : '';
+  const nsIdeationHtml =
+    nsUltra || nsBrain
+      ? `<div class="ideation-box">${
+          nsUltra
+            ? `<p class="advisor-rationale">${esc(scrubPortalText(nsUltra.structuralProblem || '', 360))}</p><div class="salvage-pre">${esc(scrubPortalText(nsUltra.salvageBoxMarkdown || '', 900))}</div>`
+            : `<p class="advisor-rationale">${esc(scrubPortalText(nsBrain.summary || '', 300))}</p><div class="salvage-pre">${esc(scrubPortalText(nsBrain.salvageBoxMarkdown || '', 900))}</div>`
+        }</div>`
+      : '';
   const noscriptBlock = noscriptAdvisor
     ? [
-        '<noscript><section class="shell"><div class="advisor-nav-box">',
+        '<noscript><section class="shell">',
+        nsRadarHtml,
+        nsIdeationHtml,
+        '<div class="advisor-nav-box">',
         '<div class="advisor-nav-head">',
         '<span class="advisor-nav-title">纵横探索导航 / Depth &times; Breadth Advisor</span>',
         `<span class="badge num">${esc(scrubPortalText(noscriptAdvisor.recommendedAxis || '', 64))}</span>`,
@@ -2381,7 +2504,9 @@ export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '', wo
         )}</p></div>`,
         '</div></div></section></noscript>',
       ].join('')
-    : '';
+    : nsRadarHtml || nsIdeationHtml
+      ? `<noscript><section class="shell">${nsRadarHtml}${nsIdeationHtml}</section></noscript>`
+      : '';
 
   return [
     '<!DOCTYPE html>',

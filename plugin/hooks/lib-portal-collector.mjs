@@ -2315,9 +2315,141 @@ function extractSingleTopicDataset({
     ) || `课题 ${topicId}`;
 
   const roundIds = [...new Set(attempts.map((a) => a.roundId))].sort(naturalCompare);
+  const rawModeStr = String(
+    bb.thinkingMode || portfolioTopicEntry?.thinkingMode || portfolioObj?.thinkingMode || projectObj?.thinkingMode || 'standard'
+  ).trim().toLowerCase();
+  const thinkingMode = rawModeStr === 'ultra' ? 'ultra' : 'standard';
+  const completedRoundsCount = Math.max(Number(bb.completedRounds || 0), rounds.length);
+  const hasBeatSota = Boolean(bb.evidenceChecklist?.beatSota || champion?.beatSota || bb.champion?.beatSota);
+  const stagCnt = Math.max(0, Math.floor(Number(bb.stagnationCounter || 0)));
+  const cachedGear = isPlainObject(bb.explorationAdvisor?.thinkingGearShift) ? bb.explorationAdvisor.thinkingGearShift : null;
+  const recommendUltra = cachedGear && cachedGear.currentMode === thinkingMode
+    ? Boolean(cachedGear.recommendUltraUpgrade)
+    : thinkingMode === 'standard' && !hasBeatSota && stagCnt >= 2;
+  const thinkingGearShift = {
+    currentMode: thinkingMode,
+    recommendUltraUpgrade: recommendUltra,
+    reason: scrubPortalText(
+      cachedGear?.reason ||
+        (recommendUltra
+          ? `当前 standard 模式已连续停滞 ${stagCnt} 轮且未破基线，建议升档 ultra 启动跨学科硬理论破局。`
+          : thinkingMode === 'ultra'
+            ? '当前处于 ultra 跨学科源头创新模式。'
+            : '当前 standard 模式推进正常。'),
+      360
+    ),
+    promptHint: scrubPortalText(cachedGear?.promptHint || '', 260),
+  };
+
+  const cachedRadar = isPlainObject(bb.explorationAdvisor?.sixBridgeRadar) ? bb.explorationAdvisor.sixBridgeRadar : null;
+  const clObj = isPlainObject(bb.evidenceChecklist) ? bb.evidenceChecklist : {};
+  const openChList = challenges.filter((c) => isPlainObject(c) && String(c.status || 'OPEN').toUpperCase() === 'OPEN');
+  const fallbackBridgeDefs = [
+    { id: 'B1', key: 'problem_and_antishortcut', code: 'Q1/Q2', title: '问题效度与防捷径底线', verified: openChList.every((c) => String(c.kind || '').toUpperCase() !== 'EVAL_FLAW') && Boolean(bb.antiShortcutVerified || clObj.shortcutProbeQ2 || clObj.q2AntiShortcutVerified || baseObj?.calibrated || rounds.some((r) => r.antiShortcutVerified === true)) },
+    { id: 'B2', key: 'enhanced_baseline_parity', code: 'E1', title: '同条件增强最近基线', verified: Boolean(clObj.enhancedBaselineParity || clObj.e1EnhancedBaselineVerified || rounds.some((r) => r.e1EnhancedBaselineVerified === true || r.e1Verified === true)) },
+    { id: 'B3', key: 'causal_isolation_ablation', code: 'A1/A2/A3', title: '因果隔离与零旁损消融', verified: Boolean(clObj.isoCapacityAblation || clObj.a2IsoCapacityAblationVerified || rounds.some((r) => r.a2IsoCapacityAblationVerified === true || r.isoCapacityAblation === true)) },
+    { id: 'B4', key: 'statistical_robustness', code: 'R1', title: '统计稳健性与测试集零缩水', verified: openChList.length === 0 && Boolean(clObj.multiseed || rounds.some((r) => r.multiseed === true || Number(r.seedCount || r.metrics?.seedCount || 0) >= 3)) },
+    { id: 'B5', key: 'lifecycle_cost_fairness', code: 'E2/E4', title: '全周期回本成本与预算公平', verified: Boolean(clObj.lifecycleCostFairness || clObj.e2LifecycleCostVerified || rounds.some((r) => r.e2LifecycleCostVerified === true || r.lifecycleCostVerified === true)) },
+    { id: 'B6', key: 'slice_and_reversal_boundary', code: 'E3/R2', title: '最弱子群与收益反转边界', verified: Boolean(clObj.reversalBoundary || clObj.r2ReversalBoundaryVerified || rounds.some((r) => r.r2ReversalBoundaryVerified === true || r.reversalBoundaryVerified === true)) },
+  ];
+  const rawBridgesSrc = Array.isArray(cachedRadar?.bridges) && cachedRadar.bridges.length === 6 ? cachedRadar.bridges : fallbackBridgeDefs.map((d) => ({
+    ...d,
+    criteria: d.title,
+    requiredNow: hasBeatSota ? true : d.id === 'B1',
+    status: d.verified ? 'verified' : (hasBeatSota || d.id === 'B1' ? 'missing' : 'deferred_exploration'),
+    nextAction: '',
+  }));
+  const connCount = rawBridgesSrc.filter((b) => Boolean(b.verified)).length;
+  const sixBridgeRadar = {
+    contributionType: scrubPortalText(cachedRadar?.contributionType || bb.contributionType || 'learning-method', 40),
+    phase: hasBeatSota ? 'convergence' : 'exploration',
+    beatSota: hasBeatSota,
+    connectedCount: connCount,
+    totalBridges: 6,
+    allComplete: hasBeatSota && connCount === 6,
+    missingBridges: rawBridgesSrc.filter((b) => b.status === 'missing').map((b) => scrubPortalText(b.id || '', 16)),
+    deferredBridges: rawBridgesSrc.filter((b) => b.status === 'deferred_exploration').map((b) => scrubPortalText(b.id || '', 16)),
+    claimRangeAdvice: scrubPortalText(
+      cachedRadar?.claimRangeAdvice ||
+        (hasBeatSota
+          ? `已进入收敛期（已连通 ${connCount}/6 座证据桥）。`
+          : '当前处于未破基线轻装探索期（先守 B1 防捷径底线，B2~B6 破基线后自动激活）。'),
+      420
+    ),
+    bridges: rawBridgesSrc.map((b) => ({
+      id: scrubPortalText(b.id || '', 8),
+      key: scrubPortalText(b.key || '', 48),
+      code: scrubPortalText(b.code || '', 24),
+      title: scrubPortalText(b.title || '', 80),
+      criteria: scrubPortalText(b.criteria || '', 240),
+      verified: Boolean(b.verified),
+      requiredNow: Boolean(b.requiredNow),
+      status: scrubPortalText(b.status || 'deferred_exploration', 32),
+      nextAction: scrubPortalText(b.nextAction || '', 240),
+    })),
+  };
+
+  const ctrlMemDir = path.join(canonicalRoot, `.${slug}`, 'memory');
+  const rawBrainstorm =
+    readJsonFileSafe(canonicalRoot, path.join(ctrlMemDir, 'topics', topicId, 'brainstorm-method.json')) ||
+    (!isolatedMode ? readJsonFileSafe(canonicalRoot, path.join(ctrlMemDir, 'brainstorm-topic.json')) : null);
+  const brainstorm = isPlainObject(rawBrainstorm)
+    ? {
+        scope: scrubPortalText(rawBrainstorm.scope || 'topic', 16),
+        thinkingMode: rawBrainstorm.thinkingMode === 'ultra' ? 'ultra' : 'standard',
+        lenses: Array.isArray(rawBrainstorm.lenses) ? rawBrainstorm.lenses.map((l) => scrubPortalText(l, 64)) : [],
+        candidateCount: Array.isArray(rawBrainstorm.candidates) ? rawBrainstorm.candidates.length : 0,
+        selected: Array.isArray(rawBrainstorm.selected)
+          ? rawBrainstorm.selected.slice(0, 6).map((s) =>
+              isPlainObject(s)
+                ? scrubPortalText(s.title || s.idea || s.name || JSON.stringify(s), 180)
+                : scrubPortalText(String(s), 180)
+            )
+          : [],
+        discardedCount: Array.isArray(rawBrainstorm.discarded) ? rawBrainstorm.discarded.length : 0,
+        salvageBoxMarkdown: scrubPortalText(rawBrainstorm.salvageBoxMarkdown || '', 900),
+        summary: scrubPortalText(rawBrainstorm.summary || '', 300),
+      }
+    : null;
+
+  const rawUltra =
+    readJsonFileSafe(canonicalRoot, path.join(ctrlMemDir, 'topics', topicId, 'ultra-transfer.json')) ||
+    (!isolatedMode ? readJsonFileSafe(canonicalRoot, path.join(ctrlMemDir, 'ultra-kickoff.json')) : null);
+  const ultraTransfer = isPlainObject(rawUltra)
+    ? {
+        entryMode: rawUltra.entryMode === 'user_seed' ? 'user_seed' : 'auto',
+        userSeed: scrubPortalText(rawUltra.userSeed || '', 240),
+        structuralProblem: scrubPortalText(rawUltra.structuralProblem || '', 360),
+        tracks: Array.isArray(rawUltra.tracks) ? rawUltra.tracks.map((t) => scrubPortalText(t, 48)) : [],
+        polishRounds: Number(rawUltra.polishRounds || 1),
+        survivingRoutes: Array.isArray(rawUltra.survivingCandidates)
+          ? rawUltra.survivingCandidates.slice(0, 6).map((sc) => ({
+              candidateId: scrubPortalText(sc.candidateId || 'U1', 24),
+              title: scrubPortalText(sc.title || '', 140),
+              track: scrubPortalText(sc.track || '', 40),
+              sourceDomain: scrubPortalText(sc.sourceDomain || '', 120),
+              sourceTheoremOrEquation: scrubPortalText(sc.sourceTheoremOrEquation || '', 260),
+              computabilityAndComplexity: scrubPortalText(sc.computabilityAndComplexity || '', 260),
+              bottleneckAttack: scrubPortalText(sc.bottleneckAttack || '', 260),
+              collisionVerdict: scrubPortalText(sc.priorArtAudit?.collisionVerdict || '', 40),
+              microProbe: isPlainObject(sc.microProbe)
+                ? {
+                    passed: Boolean(sc.microProbe.passed),
+                    durationSec: Number(sc.microProbe.durationSec || 0),
+                    lineCount: Number(sc.microProbe.lineCount || 0),
+                    signalSummary: scrubPortalText(sc.microProbe.signalSummary || '', 260),
+                  }
+                : null,
+            }))
+          : [],
+        discardedCount: Array.isArray(rawUltra.discarded) ? rawUltra.discarded.length : 0,
+        salvageBoxMarkdown: scrubPortalText(rawUltra.salvageBoxMarkdown || '', 900),
+      }
+    : null;
+
   const explorationAdvisor = collectTopicExplorationAdvisor({
     topicId,
-    bb: { ...bb, status: rawStatus },
+    bb: { ...bb, status: rawStatus, thinkingMode },
     rounds,
     candidates: rawCandidates,
     portfolio: portfolioObj,
@@ -2330,8 +2462,13 @@ function extractSingleTopicDataset({
     title,
     status: rawStatus,
     statusLabel,
+    thinkingMode,
+    thinkingGearShift,
+    sixBridgeRadar,
+    brainstorm,
+    ultraTransfer,
     isChampionTopic: rawStatus === 'SUCCEEDED',
-    completedRounds: Math.max(Number(bb.completedRounds || 0), rounds.length),
+    completedRounds: completedRoundsCount,
     roundsPerTopic: Number(bb.roundsPerTopic || projectObj?.roundsPerTopic || 10),
     currentTrack: scrubPortalText(bb.currentTrack || 'explore-sites', 40),
     contributionType: bb.contributionType ? scrubPortalText(bb.contributionType, 40) : null,
@@ -2545,6 +2682,8 @@ export function collectProjectPortalDataset({
       title: t.title,
       status: t.status,
       statusLabel: t.statusLabel,
+      thinkingMode: t.thinkingMode,
+      sixBridgeConnected: t.sixBridgeRadar ? t.sixBridgeRadar.connectedCount : 0,
       completedRounds: t.completedRounds,
       roundsPerTopic: t.roundsPerTopic,
       primaryMetricKey: t.primaryMetricKey,
@@ -2613,6 +2752,7 @@ export function collectProjectPortalDataset({
       csDomain: scrubPortalText(projectObj.csDomain || 'general-cs', 64),
       mode: scrubPortalText(projectObj.mode || 'greenfield', 32),
       preset: scrubPortalText(projectObj.preset || 'standard', 32),
+      thinkingMode: projectObj.thinkingMode === 'ultra' ? 'ultra' : topics.some((t) => t.thinkingMode === 'ultra') ? 'ultra' : 'standard',
       interactionMode: scrubPortalText(projectObj.interactionMode || 'autonomous', 32),
       kickoffApproved: projectObj.kickoffRequired === true ? projectObj.kickoffApproved === true : true,
       overallStatus,

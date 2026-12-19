@@ -15,8 +15,20 @@ import {
   isPlainObject,
   isValidBaselineSlug,
   pluginSlug,
+  readProjectConfig,
   resolveCanonicalProjectRoot,
 } from './lib-swarm-scope.mjs';
+import {
+  computeThinkingGearShiftAdvisor,
+  evaluateSixBridgeCompletenessRadar,
+  normalizeThinkingMode,
+  recordTopicBrainstormCore,
+} from './lib-epistemic-design.mjs';
+import {
+  recordUltraMicroProbeCore,
+  recordUltraTransferSessionCore,
+} from './lib-ultra-transfer.mjs';
+import { writeRetroGovernanceSeal } from './lib-retro-curator.mjs';
 import {
   CONCLUDED_TOPIC_STATUSES,
   MAX_COMPLEMENTARY_POOL_SIZE,
@@ -214,6 +226,253 @@ function readTopicCandidatesJsonlSafe(resolvedCwd, topicId) {
 
 export function memoryAddTopic(opts = {}) {
   return ensureTopicRegistered(opts);
+}
+
+function anchorWorkspacePathsSafe(canonicalCwd, slug, relOrAbsPaths = []) {
+  const onlyPaths = normalizeCliAcceptedPaths(canonicalCwd, relOrAbsPaths);
+  if (onlyPaths.length === 0) return;
+  try {
+    commitAcceptedWorkspaceState(canonicalCwd, { slug, onlyPaths });
+  } catch {
+    /* non-fatal if symlink guard rejects external path */
+  }
+}
+
+function readCanonicalTestCountOptional(canonicalCwd) {
+  const dmPath = path.join(canonicalCwd, 'work', 'data', 'DATA_MANIFEST.json');
+  const dmObj = readJsonPlainOptional(dmPath, 'DATA_MANIFEST', 'DATA_MANIFEST.json');
+  const rawCnt = dmObj?.invariants?.canonicalTestCount;
+  return typeof rawCnt === 'number' && Number.isFinite(rawCnt) && rawCnt > 0 ? rawCnt : null;
+}
+
+function buildTopicThinkingAndRadarSnapshot({
+  canonicalCwd,
+  slug,
+  portfolio,
+  topicId,
+  bb,
+  rounds = null,
+  baseData = null,
+  openChallenges = null,
+  contributionType = '',
+}) {
+  const topicPortEntry = Array.isArray(portfolio?.topics) ? portfolio.topics.find((t) => t.topicId === topicId) : null;
+  let rawMode = bb?.thinkingMode || topicPortEntry?.thinkingMode || portfolio?.thinkingMode || '';
+  let project = null;
+  if (!rawMode) {
+    project = readJsonPlainOptional(path.join(canonicalCwd, `.${slug}`, 'project.json'), 'PROJECT_JSON', 'project.json');
+    rawMode = project?.thinkingMode || 'standard';
+  }
+  let thinkingMode = 'standard';
+  try {
+    thinkingMode = normalizeThinkingMode(rawMode, 'standard');
+  } catch {
+    thinkingMode = 'standard';
+  }
+  const hasCompletedRounds = Number(bb?.completedRounds || 0) > 0;
+  const resolvedRounds = Array.isArray(rounds)
+    ? rounds
+    : hasCompletedRounds
+      ? readTopicRoundsJsonl(canonicalCwd, topicId)
+      : [];
+  const resolvedBase =
+    baseData ||
+    (bb?.baselineLocked
+      ? readJsonPlainOptional(
+          path.join(canonicalCwd, `.${slug}`, 'memory', 'topics', topicId, 'baselines.json'),
+          'BASELINES_JSON',
+          'baselines.json'
+        )
+      : null) ||
+    {};
+  const resolvedChallenges = Array.isArray(openChallenges)
+    ? openChallenges
+    : Array.isArray(bb?.openChallenges)
+      ? bb.openChallenges
+      : readOpenChallengesCore(canonicalCwd, topicId);
+  const beatSota = Boolean(bb?.evidenceChecklist?.beatSota || bb?.champion?.beatSota);
+  const roundCount = Math.max(Number(bb?.completedRounds || 0), resolvedRounds.length);
+  const thinkingGearShift = computeThinkingGearShiftAdvisor({
+    thinkingMode,
+    stagnationCount: Number(bb?.stagnationCounter || 0),
+    roundCount,
+    beatSota,
+  });
+  const canonicalTestCount = hasCompletedRounds || bb?.baselineLocked ? readCanonicalTestCountOptional(canonicalCwd) : null;
+  const effectiveContrib = contributionType || bb?.contributionType || 'learning-method';
+  const sixBridgeRadar = evaluateSixBridgeCompletenessRadar({
+    contributionType: effectiveContrib,
+    beatSota,
+    rounds: resolvedRounds,
+    baselines: resolvedBase,
+    topicMeta: {
+      ...bb,
+      ...(canonicalTestCount !== null && bb?.canonicalTestCount === undefined ? { canonicalTestCount } : {}),
+    },
+    openChallenges: resolvedChallenges,
+  });
+  return {
+    project,
+    thinkingMode,
+    thinkingGearShift,
+    sixBridgeRadar,
+    rounds: resolvedRounds,
+    baseData: resolvedBase,
+    openChallenges: resolvedChallenges,
+  };
+}
+
+export function setThinkingMode({
+  cwd = process.cwd(),
+  topicId = null,
+  topic = null,
+  thinkingMode,
+  mode,
+  userSeed = '',
+} = {}) {
+  const rawMode = thinkingMode !== undefined ? thinkingMode : mode;
+  if (rawMode === undefined || rawMode === null || (typeof rawMode === 'string' && !rawMode.trim())) {
+    throw makeError('INVALID_THINKING_MODE', '--thinking-mode / --mode must be "standard" or "ultra".');
+  }
+  const normMode = normalizeThinkingMode(rawMode, 'standard');
+  const cleanSeed = String(userSeed ?? '').replace(/\r?\n+/g, ' ').trim();
+  const slug = pluginSlug();
+  const canonicalCwd = resolveCanonicalProjectRoot(path.resolve(cwd), slug);
+  const rawTopicArg = topicId !== null && topicId !== undefined && String(topicId).trim() !== '' ? topicId : topic;
+  const hasExplicitTopic = rawTopicArg !== null && rawTopicArg !== undefined && String(rawTopicArg).trim() !== '';
+  const fallbackTopic = hasExplicitTopic ? validateTopicId(rawTopicArg) : 'T1';
+  const { project, portfolio, projPath, portPath } = readOrEnsureProjectAndPortfolio(canonicalCwd, fallbackTopic);
+  const targetTopicId = hasExplicitTopic
+    ? validateTopicId(rawTopicArg)
+    : validateTopicId(portfolio.activeTopic || project.activeTopic || portfolio.topics?.[0]?.topicId || 'T1');
+
+  if (!safeLstat(blackboardFilePath(canonicalCwd, targetTopicId))) {
+    ensureTopicRegistered({ cwd: canonicalCwd, topic: targetTopicId, title: `Topic ${targetTopicId}` });
+  }
+  const bbFile = blackboardFilePath(canonicalCwd, targetTopicId);
+  const bb = readJsonPlainOrThrow(bbFile, 'BLACKBOARD_JSON', 'blackboard.json');
+  const previousMode = normalizeThinkingMode(
+    bb.thinkingMode || project.thinkingMode || portfolio.thinkingMode || 'standard',
+    'standard'
+  );
+  const now = new Date().toISOString();
+  const accepted = [portPath, bbFile, `.${slug}/portal/index.html`, `.${slug}/portal/topics/${targetTopicId}/explore.html`];
+
+  if (!hasExplicitTopic) {
+    project.thinkingMode = normMode;
+    if (cleanSeed) project.userSeed = cleanSeed;
+    project.updatedAt = now;
+    atomicWriteJson(projPath, project);
+    writeDecisionGovernanceSeal(canonicalCwd, project, slug);
+    writeRetroGovernanceSeal(canonicalCwd, project, slug);
+    portfolio.thinkingMode = normMode;
+    accepted.push(projPath);
+  }
+
+  if (Array.isArray(portfolio.topics)) {
+    const tEntry = portfolio.topics.find((t) => t.topicId === targetTopicId);
+    if (tEntry) tEntry.thinkingMode = normMode;
+  }
+  portfolio.updatedAt = now;
+  atomicWriteJson(portPath, portfolio);
+
+  bb.thinkingMode = normMode;
+  if (cleanSeed) bb.userSeed = cleanSeed;
+  const rounds = readTopicRoundsJsonl(canonicalCwd, targetTopicId);
+  const baseData = readJsonPlainOptional(baselinesFilePath(canonicalCwd, targetTopicId), 'BASELINES_JSON', 'baselines.json') || {};
+  bb.explorationAdvisor = computeExplorationBalanceAdvisor({
+    topicId: targetTopicId,
+    blackboard: bb,
+    rounds,
+    candidates: readTopicCandidatesJsonlSafe(canonicalCwd, targetTopicId),
+    portfolio,
+    baselines: baseData,
+    project,
+  });
+  bb.updatedAt = now;
+  atomicWriteJson(bbFile, bb);
+
+  const out = attachLivePortalMeta(
+    {
+      ok: true,
+      topicId: targetTopicId,
+      scope: hasExplicitTopic ? 'topic' : 'project',
+      previousMode,
+      thinkingMode: normMode,
+      projectThinkingMode: project.thinkingMode || 'standard',
+      userSeed: cleanSeed || bb.userSeed || project.userSeed || '',
+      thinkingGearShift: bb.explorationAdvisor.thinkingGearShift,
+      sixBridgeRadar: bb.explorationAdvisor.sixBridgeRadar,
+    },
+    canonicalCwd,
+    targetTopicId
+  );
+  anchorWorkspacePathsSafe(canonicalCwd, slug, accepted);
+  return out;
+}
+
+export function recordTopicBrainstorm({ cwd = process.cwd(), topicId = null, topic = null, thinkingMode, ...rest } = {}) {
+  const slug = pluginSlug();
+  const canonicalCwd = resolveCanonicalProjectRoot(path.resolve(cwd), slug);
+  const effTopic = topicId ?? topic ?? null;
+  let resolvedMode = thinkingMode;
+  if (resolvedMode === undefined || resolvedMode === null || String(resolvedMode).trim() === '') {
+    const projState = readProjectConfig(canonicalCwd, slug);
+    const cleanTid = effTopic && /^T\d+$/.test(String(effTopic).trim()) ? String(effTopic).trim() : '';
+    const bb = cleanTid ? readJsonPlainOptional(blackboardFilePath(canonicalCwd, cleanTid), 'BLACKBOARD_JSON', 'blackboard.json') : null;
+    resolvedMode = bb?.thinkingMode || (projState.exists && !projState.corrupt ? projState.project?.thinkingMode : '') || 'standard';
+  }
+  const res = recordTopicBrainstormCore({ cwd: canonicalCwd, topicId: effTopic, thinkingMode: resolvedMode, ...rest });
+  const focus = effTopic && /^T\d+$/.test(String(effTopic).trim()) ? String(effTopic).trim() : '';
+  const out = attachLivePortalMeta(res, canonicalCwd, focus);
+  anchorWorkspacePathsSafe(canonicalCwd, slug, [
+    res.recordRelPath,
+    `.${slug}/portal/index.html`,
+    ...(focus ? [`.${slug}/portal/topics/${focus}/explore.html`] : []),
+  ]);
+  return out;
+}
+
+export function recordUltraTransferSession({ cwd = process.cwd(), topicId = null, topic = null, entryMode, userSeed = '', ...rest } = {}) {
+  const slug = pluginSlug();
+  const canonicalCwd = resolveCanonicalProjectRoot(path.resolve(cwd), slug);
+  const effTopic = topicId ?? topic ?? null;
+  const effEntryMode =
+    entryMode !== undefined && entryMode !== null && String(entryMode).trim() !== ''
+      ? entryMode
+      : String(userSeed ?? '').trim()
+        ? 'user_seed'
+        : 'auto';
+  const res = recordUltraTransferSessionCore({
+    cwd: canonicalCwd,
+    topicId: effTopic,
+    entryMode: effEntryMode,
+    userSeed,
+    ...rest,
+  });
+  const focus = effTopic && /^T\d+$/.test(String(effTopic).trim()) ? String(effTopic).trim() : '';
+  const out = attachLivePortalMeta(res, canonicalCwd, focus);
+  anchorWorkspacePathsSafe(canonicalCwd, slug, [
+    res.recordRelPath,
+    `.${slug}/portal/index.html`,
+    ...(focus ? [`.${slug}/portal/topics/${focus}/explore.html`] : []),
+  ]);
+  return out;
+}
+
+export function recordUltraMicroProbe({ cwd = process.cwd(), topicId = null, topic = null, ...rest } = {}) {
+  const slug = pluginSlug();
+  const canonicalCwd = resolveCanonicalProjectRoot(path.resolve(cwd), slug);
+  const effTopic = topicId ?? topic ?? null;
+  const res = recordUltraMicroProbeCore({ cwd: canonicalCwd, topicId: effTopic, ...rest });
+  const focus = effTopic && /^T\d+$/.test(String(effTopic).trim()) ? String(effTopic).trim() : '';
+  const out = attachLivePortalMeta(res, canonicalCwd, focus);
+  anchorWorkspacePathsSafe(canonicalCwd, slug, [
+    res.recordRelPath,
+    `.${slug}/portal/index.html`,
+    ...(focus ? [`.${slug}/portal/topics/${focus}/explore.html`] : []),
+  ]);
+  return out;
 }
 
 export function memoryLockBaselines({
@@ -520,6 +779,8 @@ export function memoryLockBaselines({
     rounds: readTopicRoundsJsonl(resolvedCwd, topicId),
     candidates: readTopicCandidatesJsonlSafe(resolvedCwd, topicId),
     portfolio,
+    baselines: baseRecord,
+    project,
   });
   bb.explorationAdvisor = explorationAdvisor;
   bb.updatedAt = now;
@@ -646,6 +907,14 @@ export function memoryRecordRound({
   experienceUpdates,
   perSampleEnvelope,
   checklistItems,
+  antiShortcutVerified,
+  q2AntiShortcutVerified,
+  e1EnhancedBaselineVerified,
+  a2IsoCapacityAblationVerified,
+  a3CollateralClean,
+  e2LifecycleCostVerified,
+  r2ReversalBoundaryVerified,
+  bridgesVerified,
   prune,
   beatSota,
   metrics = {},
@@ -1086,6 +1355,27 @@ export function memoryRecordRound({
   const nextProtocolRevision = normRoundMode === 'correction' ? prevProtocolRev + 1 : prevProtocolRev;
   const groupId = `g${nextProtocolRevision}`;
 
+  const resolveOptBridgeBool = (paramVal, flagName, metricKey) => {
+    if (paramVal !== undefined && paramVal !== null && paramVal !== '') {
+      return parseStrictBoolean(paramVal, flagName);
+    }
+    if (typeof parsedMetrics?.[metricKey] === 'boolean') return parsedMetrics[metricKey];
+    if (typeof diskMetrics?.[metricKey] === 'boolean') return diskMetrics[metricKey];
+    return undefined;
+  };
+  const b1AntiShortcut =
+    resolveOptBridgeBool(antiShortcutVerified ?? q2AntiShortcutVerified, 'anti-shortcut-verified', 'antiShortcutVerified') ??
+    resolveOptBridgeBool(undefined, 'q2-anti-shortcut-verified', 'q2AntiShortcutVerified');
+  const b2E1Verified = resolveOptBridgeBool(e1EnhancedBaselineVerified, 'e1-enhanced-baseline-verified', 'e1EnhancedBaselineVerified');
+  const b3A2Verified = resolveOptBridgeBool(a2IsoCapacityAblationVerified, 'a2-iso-capacity-ablation-verified', 'a2IsoCapacityAblationVerified');
+  const b3A3Clean = resolveOptBridgeBool(a3CollateralClean, 'a3-collateral-clean', 'a3CollateralClean');
+  const b5E2Verified = resolveOptBridgeBool(e2LifecycleCostVerified, 'e2-lifecycle-cost-verified', 'e2LifecycleCostVerified');
+  const b6R2Verified = resolveOptBridgeBool(r2ReversalBoundaryVerified, 'r2-reversal-boundary-verified', 'r2ReversalBoundaryVerified');
+  const explicitBridgesList = [
+    ...parseCsvList(bridgesVerified),
+    ...(Array.isArray(parsedMetrics?.bridgesVerified) ? parsedMetrics.bridgesVerified.map(String) : []),
+  ].filter((x) => x && !FORBIDDEN_OBJECT_KEYS.has(x));
+
   const roundEntry = {
     topicId,
     round: numRound,
@@ -1108,6 +1398,13 @@ export function memoryRecordRound({
     beatSota: boolBeatSota,
     primaryMetric,
     metrics: parsedMetrics,
+    ...(b1AntiShortcut !== undefined ? { antiShortcutVerified: b1AntiShortcut } : {}),
+    ...(b2E1Verified !== undefined ? { e1EnhancedBaselineVerified: b2E1Verified } : {}),
+    ...(b3A2Verified !== undefined ? { a2IsoCapacityAblationVerified: b3A2Verified } : {}),
+    ...(b3A3Clean !== undefined ? { a3CollateralClean: b3A3Clean } : {}),
+    ...(b5E2Verified !== undefined ? { e2LifecycleCostVerified: b5E2Verified } : {}),
+    ...(b6R2Verified !== undefined ? { r2ReversalBoundaryVerified: b6R2Verified } : {}),
+    ...(explicitBridgesList.length > 0 ? { bridgesVerified: explicitBridgesList } : {}),
     methodPath: methodRelPath,
     workspaceMethodPath,
     rawMetricsPath: `work/experiments/${topicId}/${roundId}/raw/metrics.json`,
@@ -1443,6 +1740,36 @@ export function memoryRecordRound({
       if (!FORBIDDEN_OBJECT_KEYS.has(cKey)) checklist[cKey] = true;
     }
   }
+  if (b1AntiShortcut === true) {
+    checklist.shortcutProbeQ2 = true;
+    checklist.q2AntiShortcutVerified = true;
+  }
+  if (b2E1Verified === true) {
+    checklist.enhancedBaselineParity = true;
+    checklist.e1EnhancedBaselineVerified = true;
+  }
+  if (b3A2Verified === true) {
+    checklist.a2IsoCapacityAblationVerified = true;
+    if (b3A3Clean !== false) checklist.isoCapacityAblation = true;
+  }
+  if (b3A3Clean !== undefined) {
+    checklist.a3CollateralClean = b3A3Clean;
+    if (b3A3Clean === true) {
+      checklist.rareSubgroupCollateral = true;
+      if (b3A2Verified === true) checklist.matchedRandomControl = true;
+    }
+  }
+  if (b5E2Verified === true) {
+    checklist.lifecycleCostFairness = true;
+    checklist.e2LifecycleCostVerified = true;
+  }
+  if (b6R2Verified === true) {
+    checklist.reversalBoundary = true;
+    checklist.r2ReversalBoundaryVerified = true;
+  }
+  for (const bId of explicitBridgesList) {
+    checklist[bId] = true;
+  }
 
   // Dead-end blacklist tracking
   const deadEndList = Array.isArray(bb.deadEndBlacklist) ? [...bb.deadEndBlacklist] : [];
@@ -1554,14 +1881,35 @@ export function memoryRecordRound({
     nextStagnationCounter >= 3 && nextTrack !== 'paper-evidence'
       ? `NOVEL_EXPLORATION_REQUIRED: ${nextStagnationCounter} stagnant search rounds; allocate a novel_exploration branch on an orthogonal L1..L4 layer.`
       : recommendedNextFocus;
+  const allTopicRounds = [...existingRounds, roundEntry];
+  const baseDataForRound =
+    readJsonPlainOptional(baselinesFilePath(resolvedCwd, topicId), 'BASELINES_JSON', 'baselines.json') || {};
   const explorationAdvisor = computeExplorationBalanceAdvisor({
     topicId,
     blackboard: bb,
-    rounds: [...existingRounds, roundEntry],
+    rounds: allTopicRounds,
     candidates: readTopicCandidatesJsonlSafe(resolvedCwd, topicId),
     portfolio,
+    baselines: baseDataForRound,
+    project,
   });
-  bb.explorationAdvisor = explorationAdvisor;
+  const snapAfterRound = buildTopicThinkingAndRadarSnapshot({
+    canonicalCwd: resolvedCwd,
+    slug,
+    portfolio,
+    topicId,
+    bb,
+    rounds: allTopicRounds,
+    baseData: baseDataForRound,
+    contributionType: normContribType || '',
+  });
+  bb.thinkingMode = snapAfterRound.thinkingMode;
+  bb.explorationAdvisor = {
+    ...explorationAdvisor,
+    thinkingMode: snapAfterRound.thinkingMode,
+    thinkingGearShift: snapAfterRound.thinkingGearShift,
+    sixBridgeRadar: snapAfterRound.sixBridgeRadar,
+  };
   bb.updatedAt = now;
   atomicWriteJson(bbPath, bb);
 
@@ -1596,6 +1944,9 @@ export function memoryRecordRound({
       stagnationCounter: nextStagnationCounter,
       sealedPath: workspaceMethodPath,
       currentTrack: nextTrack,
+      thinkingMode: snapAfterRound.thinkingMode,
+      thinkingGearShift: snapAfterRound.thinkingGearShift,
+      sixBridgeRadar: snapAfterRound.sixBridgeRadar,
       champion: nextChampion,
       complementaryArchive: compArchive,
       experienceRevision: bb.experienceRevision ?? 0,
@@ -1606,7 +1957,7 @@ export function memoryRecordRound({
       evidenceChecklist: checklist,
       warnings: roundWarnings,
       recommendedNextFocus: bb.recommendedNextFocus,
-      explorationAdvisor,
+      explorationAdvisor: bb.explorationAdvisor,
       blackboard: bb,
     },
     resolvedCwd,
@@ -1963,10 +2314,13 @@ export function memoryQuery({
     .filter(([, s]) => isPlainObject(s) && s.status === 'EXHAUSTED')
     .map(([name, s]) => ({ site: name, tries: s.tries, nonSotaTries: s.nonSotaTries }));
 
-  if (normMode === 'brief') {
+  if (normMode === 'brief' || normMode === 'advisor' || normMode === 'full') {
     const openChallenges = Array.isArray(bb.openChallenges)
       ? bb.openChallenges
       : readOpenChallengesCore(canonicalCwd, topicId);
+    const topicPortEntry = Array.isArray(portfolio?.topics) ? portfolio.topics.find((t) => t.topicId === topicId) : null;
+    const rawFastMode = bb.thinkingMode || topicPortEntry?.thinkingMode || portfolio?.thinkingMode || '';
+    const fastThinkingMode = rawFastMode === 'ultra' ? 'ultra' : rawFastMode === 'standard' ? 'standard' : '';
     const currentQueuedTopics = Array.isArray(portfolio?.topics)
       ? portfolio.topics
           .filter(
@@ -1982,7 +2336,12 @@ export function memoryQuery({
     const cachedAdv = isPlainObject(bb.explorationAdvisor) ? bb.explorationAdvisor : null;
     const cachedSig = isPlainObject(cachedAdv?.signals) ? cachedAdv.signals : null;
     const cachedValid =
+      normMode !== 'full' &&
+      !contributionType &&
       Boolean(cachedAdv && cachedSig) &&
+      isPlainObject(cachedAdv.thinkingGearShift) &&
+      isPlainObject(cachedAdv.sixBridgeRadar) &&
+      (!fastThinkingMode || String(cachedAdv.thinkingMode || 'standard') === fastThinkingMode) &&
       Number(cachedSig.completedRounds) === Number(bb.completedRounds || 0) &&
       String(cachedSig.status || '').toUpperCase() === String(bb.verdict || bb.status || 'ACTIVE').toUpperCase() &&
       Number(cachedSig.stagnationCounter ?? 0) === Number(bb.stagnationCounter || 0) &&
@@ -1995,21 +2354,68 @@ export function memoryQuery({
       Array.isArray(cachedSig.queuedCandidateTopics) &&
       cachedSig.queuedCandidateTopics.length === currentQueuedTopics.length &&
       cachedSig.queuedCandidateTopics.every((id, i) => id === currentQueuedTopics[i]);
-    const explorationAdvisor = cachedValid
-      ? cachedAdv
-      : computeExplorationBalanceAdvisor({
-          topicId,
-          blackboard: { ...bb, openChallenges },
-          rounds: readTopicRoundsJsonl(canonicalCwd, topicId),
-          candidates: readTopicCandidatesJsonlSafe(canonicalCwd, topicId),
-          portfolio,
-        });
-    return {
+
+    let effThinkingMode;
+    let effGearShift;
+    let effRadar;
+    let explorationAdvisor;
+    let snap = null;
+
+    if (cachedValid) {
+      effThinkingMode = cachedAdv.thinkingMode === 'ultra' ? 'ultra' : 'standard';
+      effGearShift = cachedAdv.thinkingGearShift;
+      effRadar = cachedAdv.sixBridgeRadar;
+      explorationAdvisor = cachedAdv;
+    } else {
+      snap = buildTopicThinkingAndRadarSnapshot({
+        canonicalCwd,
+        slug,
+        portfolio,
+        topicId,
+        bb,
+        openChallenges,
+        contributionType,
+      });
+      effThinkingMode = snap.thinkingMode;
+      effGearShift = snap.thinkingGearShift;
+      effRadar = snap.sixBridgeRadar;
+      const baseAdvisor = computeExplorationBalanceAdvisor({
+        topicId,
+        blackboard: { ...bb, thinkingMode: snap.thinkingMode, openChallenges },
+        rounds: snap.rounds,
+        candidates: snap.rounds.length > 0 ? readTopicCandidatesJsonlSafe(canonicalCwd, topicId) : [],
+        portfolio,
+        baselines: snap.baseData,
+        project: snap.project,
+      });
+      explorationAdvisor = {
+        ...baseAdvisor,
+        thinkingMode: snap.thinkingMode,
+        thinkingGearShift: snap.thinkingGearShift,
+        sixBridgeRadar: snap.sixBridgeRadar,
+      };
+    }
+
+    if (normMode === 'advisor') {
+      return {
+        ok: true,
+        query: 'advisor',
+        topicId,
+        thinkingMode: effThinkingMode,
+        thinkingGearShift: effGearShift,
+        sixBridgeRadar: effRadar,
+        explorationAdvisor,
+      };
+    }
+    const briefPayload = {
       ok: true,
-      query: 'brief',
+      query: normMode,
       topicId,
       title: bb.title,
       status: bb.status,
+      thinkingMode: effThinkingMode,
+      thinkingGearShift: effGearShift,
+      sixBridgeRadar: effRadar,
       completedRounds: bb.completedRounds,
       roundsPerTopic: bb.roundsPerTopic,
       currentTrack: bb.currentTrack,
@@ -2030,6 +2436,23 @@ export function memoryQuery({
       recommendedNextFocus: bb.recommendedNextFocus,
       explorationAdvisor,
     };
+    if (normMode === 'full') {
+      const brainstormMethod = readJsonPlainOptional(topicMemPath(topicId, 'brainstorm-method.json'), 'BRAINSTORM_JSON', 'brainstorm-method.json');
+      const brainstormTopic = readJsonPlainOptional(path.join(memDir, 'brainstorm-topic.json'), 'BRAINSTORM_JSON', 'brainstorm-topic.json');
+      const ultraTopic = readJsonPlainOptional(topicMemPath(topicId, 'ultra-transfer.json'), 'ULTRA_JSON', 'ultra-transfer.json');
+      const ultraKickoff = readJsonPlainOptional(path.join(memDir, 'ultra-kickoff.json'), 'ULTRA_JSON', 'ultra-kickoff.json');
+      return {
+        ...briefPayload,
+        baselines: snap.baseData.baselines || [],
+        skippedBaselines: snap.baseData.skippedBaselines || [],
+        rounds: snap.rounds,
+        candidates: readTopicCandidatesJsonlSafe(canonicalCwd, topicId),
+        complementaryArchive: bb.complementaryArchive || [],
+        brainstorm: brainstormMethod || brainstormTopic || null,
+        ultraTransfer: ultraTopic || ultraKickoff || null,
+      };
+    }
+    return briefPayload;
   }
 
   if (normMode === 'best') {
@@ -2160,11 +2583,36 @@ export function memoryQuery({
     reproPassed: Boolean(bb.reproPassed),
     champion: bb.champion,
   });
+  const cachedClAdv = isPlainObject(bb.explorationAdvisor) ? bb.explorationAdvisor : null;
+  const targetRadarContrib = String(effectiveContrib || 'learning-method').trim().toLowerCase();
+  const canReuseChecklistRadar =
+    Boolean(cachedClAdv && isPlainObject(cachedClAdv.sixBridgeRadar) && isPlainObject(cachedClAdv.thinkingGearShift)) &&
+    cachedClAdv.sixBridgeRadar.contributionType === targetRadarContrib &&
+    Number(cachedClAdv.signals?.completedRounds) === Number(bb.completedRounds || 0) &&
+    Array.isArray(bb.openChallenges) &&
+    bb.openChallenges.length === 0;
+  const snapChecklist = canReuseChecklistRadar
+    ? {
+        thinkingMode: cachedClAdv.thinkingMode === 'ultra' ? 'ultra' : 'standard',
+        thinkingGearShift: cachedClAdv.thinkingGearShift,
+        sixBridgeRadar: cachedClAdv.sixBridgeRadar,
+      }
+    : buildTopicThinkingAndRadarSnapshot({
+        canonicalCwd,
+        slug,
+        portfolio,
+        topicId,
+        bb,
+        contributionType: effectiveContrib || '',
+      });
 
   return {
     ok: true,
     query: 'checklist',
     topicId,
+    thinkingMode: snapChecklist.thinkingMode,
+    thinkingGearShift: snapChecklist.thinkingGearShift,
+    sixBridgeRadar: snapChecklist.sixBridgeRadar,
     ...(evalRes.contributionType
       ? { contributionType: evalRes.contributionType, requiredChecks: evalRes.requiredChecks }
       : {}),

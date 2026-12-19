@@ -49,6 +49,8 @@ export const TOP_LEVEL_HOOK_ENTRYPOINTS = Object.freeze(
 export const FOUNDATION_HOOK_MODULES = Object.freeze(
   new Set([
     'lib-evidence-policy.mjs',
+    'lib-epistemic-design.mjs',
+    'lib-ultra-transfer.mjs',
     'lib-swarm-scope.mjs',
     'lib-workspace-policy.mjs',
     'lib-swarm-diagnostics.mjs',
@@ -74,6 +76,8 @@ export const HOOK_MODULE_LINE_CEILINGS = Object.freeze({
   'swarm-mcp-server.mjs': 1950,
   'stop-gate.mjs': 2100,
   'lib-evidence-policy.mjs': 300,
+  'lib-epistemic-design.mjs': 800,
+  'lib-ultra-transfer.mjs': 800,
   'lib-worktree-guard.mjs': 1750,
   'lib-workspace-policy.mjs': 650,
   'lib-board-store.mjs': 1200,
@@ -82,6 +86,8 @@ export const HOOK_MODULE_LINE_CEILINGS = Object.freeze({
   'lib-ledger-budget.mjs': 2100,
   'lib-workspace-layout.mjs': 2500,
   'lib-topic-memory.mjs': 2850,
+  'lib-evolution-core.mjs': 4350,
+  'lib-retro-curator.mjs': 5100,
 });
 
 function parseArgs(argv) {

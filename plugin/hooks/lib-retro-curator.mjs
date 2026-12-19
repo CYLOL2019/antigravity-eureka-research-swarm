@@ -58,6 +58,8 @@ import {
   touchBoardWakeupSeq,
   withDecisionLock,
 } from './lib-decision-gate.mjs';
+import { TRANSFER_FOUR_PREMISES, buildTransferPremiseChecklist } from './lib-epistemic-design.mjs';
+import { distillUltraWisdomCards } from './lib-ultra-transfer.mjs';
 
 export { VALID_RETRO_MODES };
 
@@ -2236,6 +2238,16 @@ export function queryWisdom({
   for (const c of cardMatches) {
     formattedLines.push(`- ${c.displayLine}`);
   }
+  const transferPremises = isTransfer
+    ? buildTransferPremiseChecklist({
+        sourceDomain: '跨学科硬理论与异构领域',
+        targetDomain: normDomain || '当前目标课题',
+        mechanism: query || topicFamily || '跨界候选机制',
+      })
+    : null;
+  if (transferPremises) {
+    formattedLines.push(transferPremises.markdown);
+  }
 
   const elapsedMs = Number((performance.now() - t0).toFixed(3));
   return {
@@ -2243,6 +2255,7 @@ export function queryWisdom({
     wisdomDir: hubDir,
     generation: idx.generation,
     transfer: isTransfer,
+    ...(transferPremises ? { transferPremises, transferFourPremises: TRANSFER_FOUR_PREMISES } : {}),
     freshnessDays: effFreshnessDays,
     elapsedMs,
     methodologyMatches,
@@ -3305,13 +3318,63 @@ export function harvestSessionSignals({ cwd = process.cwd(), topicId = '', slug 
     reproReports,
   };
 
+  const harvestedAt = new Date().toISOString();
+  const ultraSessionFiles = [];
+  const kickoffUltraPath = path.join(canonicalRoot, `.${slug}`, 'memory', 'ultra-kickoff.json');
+  if (fs.existsSync(kickoffUltraPath) && !safeLstat(kickoffUltraPath)?.isSymbolicLink()) {
+    ultraSessionFiles.push({ absPath: kickoffUltraPath, topicId: '' });
+  }
+  const topicsMemRoot = path.join(canonicalRoot, `.${slug}`, 'memory', 'topics');
+  const topicsMemSt = safeLstat(topicsMemRoot);
+  if (topicsMemSt && !topicsMemSt.isSymbolicLink() && topicsMemSt.isDirectory()) {
+    for (const ent of fs.readdirSync(topicsMemRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (ent.isSymbolicLink() || !ent.isDirectory() || !/^T\d+$/.test(ent.name)) continue;
+      const uPath = path.join(topicsMemRoot, ent.name, 'ultra-transfer.json');
+      const uSt = safeLstat(uPath);
+      if (uSt && !uSt.isSymbolicLink() && uSt.isFile()) {
+        ultraSessionFiles.push({ absPath: uPath, topicId: ent.name });
+      }
+    }
+  }
+  const ultraSessions = [];
+  const ultraWisdomCards = [];
+  for (const uf of ultraSessionFiles) {
+    try {
+      const parsedU = sanitizePlainManifest(JSON.parse(fs.readFileSync(uf.absPath, 'utf8')));
+      if (!isPlainObject(parsedU)) continue;
+      if (Array.isArray(parsedU.survivingCandidates)) {
+        parsedU.survivingCandidates = parsedU.survivingCandidates.map((c) =>
+          isPlainObject(c) && !c.targetDomain ? { ...c, targetDomain: csDomain } : c
+        );
+      }
+      const cards = distillUltraWisdomCards(parsedU, { topicId: uf.topicId || parsedU.topicId || effectiveTopicId, nowIso: harvestedAt });
+      ultraWisdomCards.push(...cards);
+      ultraSessions.push({
+        topicId: uf.topicId || parsedU.topicId || null,
+        entryMode: cleanSingleLine(parsedU.entryMode || 'auto', 24),
+        structuralProblem: cleanSingleLine(parsedU.structuralProblem || '', 200),
+        survivingCount: Array.isArray(parsedU.survivingCandidates) ? parsedU.survivingCandidates.length : 0,
+        distilledCardCount: cards.length,
+      });
+    } catch {
+      /* skip unreadable optional ultra session */
+    }
+  }
+
   const harvestObj = {
-    schemaVersion: '2.2',
-    harvestedAt: new Date().toISOString(),
+    schemaVersion: '2.9.0',
+    harvestedAt,
     csDomain,
     topicId: effectiveTopicId,
     contrastivePairA,
     contrastivePairB,
+    contrastivePairC: {
+      ultraSessionCount: ultraSessions.length,
+      ultraWisdomCardCount: ultraWisdomCards.length,
+      ultraSessions,
+      ultraWisdomCards,
+    },
+    ultraWisdomCards,
   };
 
   const targets = [canonicalRoot];

@@ -881,7 +881,7 @@ export function validateProjectManifestObject(parsed, filePath, slug = pluginSlu
       };
     }
   }
-  for (const optStrField of ['kickoffApprovedAt', 'kickoffNote']) {
+  for (const optStrField of ['kickoffApprovedAt', 'kickoffNote', 'userSeed']) {
     const sVal = safeOwnGet(parsed, optStrField);
     if (sVal !== undefined && sVal !== null && typeof sVal !== 'string') {
       return {
@@ -889,6 +889,13 @@ export function validateProjectManifestObject(parsed, filePath, slug = pluginSlu
         reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "${optStrField}" must be a string or null (fail closed).`,
       };
     }
+  }
+  const tmVal = safeOwnGet(parsed, 'thinkingMode');
+  if (tmVal !== undefined && (typeof tmVal !== 'string' || (tmVal !== 'standard' && tmVal !== 'ultra'))) {
+    return {
+      ok: false,
+      reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "thinkingMode" must be "standard" or "ultra" (fail closed).`,
+    };
   }
   const modeVal = safeOwnGet(parsed, 'mode');
   if (modeVal !== undefined && (typeof modeVal !== 'string' || !['greenfield', 'mount', 'fast-track'].includes(modeVal))) {
