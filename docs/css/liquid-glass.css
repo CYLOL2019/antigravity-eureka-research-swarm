@@ -25,6 +25,9 @@ html[data-theme="daylight"] {
 
   /* Layer 1 — Primary Jelly Refractive Glass Cards */
   --glass-card-bg: rgba(255, 255, 255, 0.46);
+  --liquid-card: var(--glass-card-bg);
+  --liquid-card-filter: var(--glass-card-filter);
+  --liquid-card-shadow: var(--glass-card-shadow);
   --glass-card-bg-hover: rgba(255, 255, 255, 0.54);
   --glass-card-filter: blur(28px) saturate(195%) brightness(1.05);
   --glass-rim-gradient: linear-gradient(
@@ -150,6 +153,9 @@ html[data-theme="midnight"] {
 
   /* Layer 1 — Midnight Jelly Refractive Glass Cards */
   --glass-card-bg: rgba(15, 25, 45, 0.50);
+  --liquid-card: var(--glass-card-bg);
+  --liquid-card-filter: var(--glass-card-filter);
+  --liquid-card-shadow: var(--glass-card-shadow);
   --glass-card-bg-hover: rgba(19, 32, 58, 0.58);
   --glass-card-filter: blur(28px) saturate(195%) brightness(1.06);
   --glass-rim-gradient: linear-gradient(

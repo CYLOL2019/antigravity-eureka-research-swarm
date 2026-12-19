@@ -9,6 +9,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-339933.svg)](https://nodejs.org/)
 
+**🌐 Showcase UI / 交互式全景导览：** [✨ Interactive Showcase UI (Apple iOS 26 Liquid Glass)](./docs/index.html) ｜ [📦 Single-File Offline Showcase](./docs/eureka-showcase-standalone.html)
+
 ---
 
 ## 1. Overview / 项目定位与 `v2.8.1` 全平台进化亮点

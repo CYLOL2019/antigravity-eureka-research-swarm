@@ -361,6 +361,15 @@ function main() {
       if (diskErrors.length > 0) {
         throw new Error(`DISK_STANDALONE_VALIDATION_FAILED:\n  - ${diskErrors.join('\n  - ')}`);
       }
+      if (!opts.allowPartial && existingDiskHtml !== result.html) {
+        throw new Error(
+          `STALE_STANDALONE_BUNDLE: ${path.relative(REPO_ROOT, opts.outPath)} is out of sync with docs/ sources. Run "npm run build:showcase".`
+        );
+      }
+    } else if (!opts.allowPartial) {
+      throw new Error(
+        `MISSING_STANDALONE_BUNDLE: ${path.relative(REPO_ROOT, opts.outPath)} does not exist. Run "npm run build:showcase".`
+      );
     }
     console.log(
       `[build-showcase --check] PASS · 0 external CDN dependencies · strict GitHub-only links · ${REQUIRED_DOM_IDS.length}/${REQUIRED_DOM_IDS.length} DOM IDs verified (${result.bytes} bytes${result.partial ? ', partial mode' : ''}).`
