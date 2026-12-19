@@ -1256,6 +1256,37 @@ export function hasWindowsAdsStream(rawPath, resolvedPath = '') {
   return resStripped.includes(':');
 }
 
+/**
+ * True when `absPath` is an operating-system symlink that neither the current
+ * user nor any agent running as that user could have planted or redirected:
+ * the link itself is owned by root, and it sits in a root-owned directory that
+ * is not group- or world-writable. Typical cases are macOS `/var`, `/tmp` and
+ * `/etc` (-> `/private/...`) and immutable-distro `/home` (-> `var/home`).
+ *
+ * Never trusted on Windows (no POSIX ownership) or when this process itself
+ * runs as root, because root could have created any root-owned link.
+ */
+export function isTrustedSystemSymlink(absPath, linkStat = null) {
+  if (process.platform === 'win32') return false;
+  if (typeof process.getuid !== 'function' || process.getuid() === 0) return false;
+  let st = linkStat;
+  try {
+    if (!st) st = fs.lstatSync(absPath);
+  } catch {
+    return false;
+  }
+  if (!st || !st.isSymbolicLink() || st.uid !== 0) return false;
+  const parentDir = path.dirname(path.resolve(absPath));
+  let parentSt = null;
+  try {
+    parentSt = fs.lstatSync(parentDir);
+  } catch {
+    return false;
+  }
+  if (!parentSt || !parentSt.isDirectory() || parentSt.uid !== 0) return false;
+  return (parentSt.mode & 0o022) === 0;
+}
+
 export function normalizePosix(p, baseDir = process.cwd()) {
   const abs = path.resolve(baseDir, p);
   const realResolved = resolveDeepestRealPath(abs).replace(/\\/g, '/');

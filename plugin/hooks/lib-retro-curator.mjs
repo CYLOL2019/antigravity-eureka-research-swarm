@@ -33,6 +33,7 @@ import {
   isCuratorRole,
   isPidAlive,
   isPlainObject,
+  isTrustedSystemSymlink,
   pluginRoot,
   pluginSlug,
   readProjectConfig,
@@ -509,6 +510,7 @@ function assertNoSymlinkChain(absTarget) {
     throw makeError('SYMLINK_FORBIDDEN_IN_WISDOM', `Root "${cur}" cannot be a symbolic link.`);
   }
   let allExist = Boolean(rootSt);
+  let crossedTrustedSystemLink = false;
   for (const seg of segs) {
     cur = path.join(cur, seg);
     const st = safeLstat(cur);
@@ -517,6 +519,11 @@ function assertNoSymlinkChain(absTarget) {
       break;
     }
     if (st.isSymbolicLink()) {
+      // OS-owned links such as macOS /var -> /private/var cannot be planted by the user or an agent.
+      if (isTrustedSystemSymlink(cur, st)) {
+        crossedTrustedSystemLink = true;
+        continue;
+      }
       throw makeError('SYMLINK_FORBIDDEN_IN_WISDOM', `Symbolic link "${cur}" is forbidden inside or above Wisdom Hub.`);
     }
   }
@@ -527,7 +534,7 @@ function assertNoSymlinkChain(absTarget) {
         process.platform === 'win32'
           ? nativeReal.toLowerCase() === resolved.toLowerCase()
           : nativeReal === resolved;
-      if (exactSegmentMatch) {
+      if (exactSegmentMatch || crossedTrustedSystemLink) {
         if (verifiedSymlinkFreeChains.size >= 256) verifiedSymlinkFreeChains.clear();
         verifiedSymlinkFreeChains.set(cacheKey, nativeReal);
       }
