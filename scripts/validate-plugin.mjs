@@ -50,6 +50,7 @@ export const FOUNDATION_HOOK_MODULES = Object.freeze(
   new Set([
     'lib-evidence-policy.mjs',
     'lib-epistemic-design.mjs',
+    'lib-experimental-rigor.mjs',
     'lib-ultra-transfer.mjs',
     'lib-swarm-scope.mjs',
     'lib-workspace-policy.mjs',
@@ -77,6 +78,7 @@ export const HOOK_MODULE_LINE_CEILINGS = Object.freeze({
   'stop-gate.mjs': 2100,
   'lib-evidence-policy.mjs': 300,
   'lib-epistemic-design.mjs': 800,
+  'lib-experimental-rigor.mjs': 650,
   'lib-ultra-transfer.mjs': 800,
   'lib-worktree-guard.mjs': 1750,
   'lib-workspace-policy.mjs': 650,

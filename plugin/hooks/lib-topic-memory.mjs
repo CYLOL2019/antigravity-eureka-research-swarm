@@ -28,6 +28,11 @@ import {
   recordUltraMicroProbeCore,
   recordUltraTransferSessionCore,
 } from './lib-ultra-transfer.mjs';
+import {
+  THINKING_MODE_RIGOR_PROFILES,
+  queryReviewerSubtrackChecklist,
+  runExperimentalRigorCheck,
+} from './lib-experimental-rigor.mjs';
 import { writeRetroGovernanceSeal } from './lib-retro-curator.mjs';
 import {
   CONCLUDED_TOPIC_STATUSES,
@@ -2289,6 +2294,8 @@ export function memoryQuery({
   type = '',
   topic = '',
   contributionType = '',
+  subtrack = '',
+  role = 'res-reviewer',
   allTopics = false,
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
@@ -2320,7 +2327,8 @@ export function memoryQuery({
       : readOpenChallengesCore(canonicalCwd, topicId);
     const topicPortEntry = Array.isArray(portfolio?.topics) ? portfolio.topics.find((t) => t.topicId === topicId) : null;
     const rawFastMode = bb.thinkingMode || topicPortEntry?.thinkingMode || portfolio?.thinkingMode || '';
-    const fastThinkingMode = rawFastMode === 'ultra' ? 'ultra' : rawFastMode === 'standard' ? 'standard' : '';
+    const fastThinkingMode =
+      rawFastMode === 'lite' || rawFastMode === 'standard' || rawFastMode === 'ultra' ? rawFastMode : '';
     const currentQueuedTopics = Array.isArray(portfolio?.topics)
       ? portfolio.topics
           .filter(
@@ -2362,7 +2370,7 @@ export function memoryQuery({
     let snap = null;
 
     if (cachedValid) {
-      effThinkingMode = cachedAdv.thinkingMode === 'ultra' ? 'ultra' : 'standard';
+      effThinkingMode = normalizeThinkingMode(cachedAdv.thinkingMode, 'standard');
       effGearShift = cachedAdv.thinkingGearShift;
       effRadar = cachedAdv.sixBridgeRadar;
       explorationAdvisor = cachedAdv;
@@ -2593,7 +2601,7 @@ export function memoryQuery({
     bb.openChallenges.length === 0;
   const snapChecklist = canReuseChecklistRadar
     ? {
-        thinkingMode: cachedClAdv.thinkingMode === 'ultra' ? 'ultra' : 'standard',
+        thinkingMode: normalizeThinkingMode(cachedClAdv.thinkingMode, 'standard'),
         thinkingGearShift: cachedClAdv.thinkingGearShift,
         sixBridgeRadar: cachedClAdv.sixBridgeRadar,
       }
@@ -2605,14 +2613,20 @@ export function memoryQuery({
         bb,
         contributionType: effectiveContrib || '',
       });
+  const cleanSubtrack = String(subtrack ?? '').trim();
+  const subtrackChecklist = cleanSubtrack
+    ? queryReviewerSubtrackChecklist({ subtrack: cleanSubtrack, role: role || 'res-reviewer' })
+    : undefined;
 
   return {
     ok: true,
     query: 'checklist',
     topicId,
     thinkingMode: snapChecklist.thinkingMode,
+    rigorProfile: THINKING_MODE_RIGOR_PROFILES[snapChecklist.thinkingMode] || THINKING_MODE_RIGOR_PROFILES.standard,
     thinkingGearShift: snapChecklist.thinkingGearShift,
     sixBridgeRadar: snapChecklist.sixBridgeRadar,
+    ...(subtrackChecklist ? { subtrackChecklist } : {}),
     ...(evalRes.contributionType
       ? { contributionType: evalRes.contributionType, requiredChecks: evalRes.requiredChecks }
       : {}),
@@ -2625,4 +2639,44 @@ export function memoryQuery({
     missingItems: evalRes.missingItems,
     readyForSucceeded: evalRes.readyForSucceeded,
   };
+}
+
+export function runWorkspaceRigorCheck({
+  cwd = process.cwd(),
+  topic = '',
+  check = '',
+  flags = {},
+  filePayload = null,
+} = {}) {
+  const slug = pluginSlug();
+  const canonicalCwd = resolveCanonicalProjectRoot(path.resolve(cwd), slug);
+  const projState = readProjectConfig(canonicalCwd, slug);
+  const project = projState.exists && !projState.corrupt ? projState.project : null;
+  const memDir = path.join(canonicalCwd, `.${slug}`, 'memory');
+  const portfolio = readJsonPlainOptional(path.join(memDir, 'portfolio.json'), 'PORTFOLIO_MEMORY', 'portfolio.json');
+  const rawTopic = String(topic || filePayload?.topicId || portfolio?.activeTopic || project?.activeTopic || '').trim();
+  const topicId = /^T\d+$/.test(rawTopic) ? rawTopic : '';
+  const bb = topicId
+    ? readJsonPlainOptional(path.join(memDir, 'topics', topicId, 'blackboard.json'), 'BLACKBOARD_JSON', 'blackboard.json')
+    : null;
+  const baseData = topicId
+    ? readJsonPlainOptional(path.join(memDir, 'topics', topicId, 'baselines.json'), 'BASELINES_JSON', 'baselines.json')
+    : null;
+  const topicEntry = topicId && Array.isArray(portfolio?.topics) ? portfolio.topics.find((t) => t.topicId === topicId) : null;
+  const defaultThinkingMode =
+    bb?.thinkingMode || topicEntry?.thinkingMode || portfolio?.thinkingMode || project?.thinkingMode || 'standard';
+  const defaultBeatSota =
+    bb ? Boolean(bb.evidenceChecklist?.beatSota || bb.champion?.beatSota) : undefined;
+  const defaultCanonicalTestCount =
+    baseData?.canonicalTestCount ?? bb?.canonicalTestCount ?? project?.canonicalTestCount;
+
+  return runExperimentalRigorCheck({
+    check,
+    ...(topicId ? { topicId } : {}),
+    flags,
+    filePayload,
+    defaultThinkingMode,
+    defaultBeatSota,
+    defaultCanonicalTestCount,
+  });
 }

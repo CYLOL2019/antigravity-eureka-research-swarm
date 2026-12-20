@@ -891,10 +891,10 @@ export function validateProjectManifestObject(parsed, filePath, slug = pluginSlu
     }
   }
   const tmVal = safeOwnGet(parsed, 'thinkingMode');
-  if (tmVal !== undefined && (typeof tmVal !== 'string' || (tmVal !== 'standard' && tmVal !== 'ultra'))) {
+  if (tmVal !== undefined && (typeof tmVal !== 'string' || (tmVal !== 'lite' && tmVal !== 'standard' && tmVal !== 'ultra'))) {
     return {
       ok: false,
-      reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "thinkingMode" must be "standard" or "ultra" (fail closed).`,
+      reason: `[${slug}-lock] Corrupt project manifest ${filePath}: "thinkingMode" must be "lite", "standard", or "ultra" (fail closed).`,
     };
   }
   const modeVal = safeOwnGet(parsed, 'mode');

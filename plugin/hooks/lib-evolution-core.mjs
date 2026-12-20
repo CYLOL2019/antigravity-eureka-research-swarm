@@ -22,6 +22,7 @@ import {
   isPlainObject,
   pluginSlug,
   readProjectConfig,
+  resolveCanonicalProjectRoot,
   resolveDeepestRealPath,
   safeOwnGet,
 } from './lib-swarm-scope.mjs';
@@ -907,16 +908,38 @@ export function evolutionFreezeMatrix({
   mode = 'search',
   feedbackSummary = '',
   waves,
+  thinkingMode,
 } = {}) {
   const slug = pluginSlug();
   const resolvedCwd = path.resolve(cwd);
   const realCwd = resolveDeepestRealPath(resolvedCwd);
+  const canonicalCwd = resolveCanonicalProjectRoot(resolvedCwd, slug);
   const projState = assertUserGovernanceClear(resolvedCwd, slug);
   const project = projState.project;
   const topicId = validateTopicIdStrict(topic || project?.activeTopic || 'T1');
   const maxRounds = Number(project?.roundsPerTopic || 99);
   const { roundNum, roundId } = normalizePositiveRound(round, maxRounds);
   const normMode = normalizeRoundMode(mode, 'search');
+  let resolvedThinkingMode = 'standard';
+  if (thinkingMode !== undefined && thinkingMode !== null && String(thinkingMode).trim() !== '') {
+    resolvedThinkingMode = normalizeThinkingMode(thinkingMode, 'standard');
+  } else {
+    try {
+      const bbFile = path.join(canonicalCwd, `.${slug}`, 'memory', 'topics', topicId, 'blackboard.json');
+      const portFile = path.join(canonicalCwd, `.${slug}`, 'memory', 'portfolio.json');
+      const bbSt = safeLstat(bbFile);
+      const bb = bbSt && !bbSt.isSymbolicLink() && bbSt.isFile() ? JSON.parse(fs.readFileSync(bbFile, 'utf8')) : null;
+      const pSt = safeLstat(portFile);
+      const port = pSt && !pSt.isSymbolicLink() && pSt.isFile() ? JSON.parse(fs.readFileSync(portFile, 'utf8')) : null;
+      const tEntry = Array.isArray(port?.topics) ? port.topics.find((t) => isPlainObject(t) && t.topicId === topicId) : null;
+      resolvedThinkingMode = normalizeThinkingMode(
+        bb?.thinkingMode || tEntry?.thinkingMode || port?.thinkingMode || project?.thinkingMode,
+        'standard'
+      );
+    } catch {
+      resolvedThinkingMode = 'standard';
+    }
+  }
 
   assertTopicNotConcluded(resolvedCwd, slug, topicId);
   if (isRoundSealedInProject(project, topicId, roundId)) {
@@ -1019,7 +1042,7 @@ export function evolutionFreezeMatrix({
       }
       seenMechanismKeys.set(key, p.branch);
     }
-    const homog = detectSearchBranchHomogeneity(proposals, { roundMode: normMode });
+    const homog = detectSearchBranchHomogeneity(proposals, { roundMode: normMode, thinkingMode: resolvedThinkingMode });
     if (homog.homogeneous) {
       throw makeError(homog.code || 'HOMOGENEOUS_SEARCH_BRANCHES_REJECTED', homog.reason);
     }
@@ -1059,6 +1082,7 @@ export function evolutionFreezeMatrix({
     roundId,
     mode: normMode,
     roundMode: normMode,
+    thinkingMode: resolvedThinkingMode,
     critiqueWaves,
     wavesUsed: critiqueWaves,
     feedbackSummary:
@@ -1080,6 +1104,7 @@ export function evolutionFreezeMatrix({
     roundId,
     mode: normMode,
     roundMode: normMode,
+    thinkingMode: resolvedThinkingMode,
     critiqueWaves,
     wavesUsed: critiqueWaves,
     branchCount: proposals.length,

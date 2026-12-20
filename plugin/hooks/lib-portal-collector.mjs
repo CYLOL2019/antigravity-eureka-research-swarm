@@ -2318,24 +2318,29 @@ function extractSingleTopicDataset({
   const rawModeStr = String(
     bb.thinkingMode || portfolioTopicEntry?.thinkingMode || portfolioObj?.thinkingMode || projectObj?.thinkingMode || 'standard'
   ).trim().toLowerCase();
-  const thinkingMode = rawModeStr === 'ultra' ? 'ultra' : 'standard';
+  const thinkingMode = rawModeStr === 'lite' ? 'lite' : rawModeStr === 'ultra' ? 'ultra' : 'standard';
   const completedRoundsCount = Math.max(Number(bb.completedRounds || 0), rounds.length);
   const hasBeatSota = Boolean(bb.evidenceChecklist?.beatSota || champion?.beatSota || bb.champion?.beatSota);
   const stagCnt = Math.max(0, Math.floor(Number(bb.stagnationCounter || 0)));
   const cachedGear = isPlainObject(bb.explorationAdvisor?.thinkingGearShift) ? bb.explorationAdvisor.thinkingGearShift : null;
   const recommendUltra = cachedGear && cachedGear.currentMode === thinkingMode
     ? Boolean(cachedGear.recommendUltraUpgrade)
-    : thinkingMode === 'standard' && !hasBeatSota && stagCnt >= 2;
+    : (thinkingMode === 'standard' && !hasBeatSota && stagCnt >= 2) ||
+      (thinkingMode === 'lite' && !hasBeatSota && stagCnt >= 3);
   const thinkingGearShift = {
     currentMode: thinkingMode,
     recommendUltraUpgrade: recommendUltra,
     reason: scrubPortalText(
       cachedGear?.reason ||
-        (recommendUltra
-          ? `当前 standard 模式已连续停滞 ${stagCnt} 轮且未破基线，建议升档 ultra 启动跨学科硬理论破局。`
-          : thinkingMode === 'ultra'
-            ? '当前处于 ultra 跨学科源头创新模式。'
-            : '当前 standard 模式推进正常。'),
+        (thinkingMode === 'lite'
+          ? recommendUltra
+            ? `当前 lite 轻装多探索模式已连续 ${stagCnt} 轮未破基线，可继续自由试错或按需切至 standard / ultra 换角度破局。`
+            : '当前处于 lite 轻装多探索模式（高自由度多路试错，零额外前置门槛）。'
+          : recommendUltra
+            ? `当前 standard 模式已连续停滞 ${stagCnt} 轮且未破基线，建议升档 ultra 启动跨学科硬理论破局。`
+            : thinkingMode === 'ultra'
+              ? '当前处于 ultra 跨学科源头创新模式（理论引路，实测为王）。'
+              : '当前 standard 前松后实均衡模式推进正常。'),
       360
     ),
     promptHint: scrubPortalText(cachedGear?.promptHint || '', 260),
@@ -2396,7 +2401,7 @@ function extractSingleTopicDataset({
   const brainstorm = isPlainObject(rawBrainstorm)
     ? {
         scope: scrubPortalText(rawBrainstorm.scope || 'topic', 16),
-        thinkingMode: rawBrainstorm.thinkingMode === 'ultra' ? 'ultra' : 'standard',
+        thinkingMode: rawBrainstorm.thinkingMode === 'lite' ? 'lite' : rawBrainstorm.thinkingMode === 'ultra' ? 'ultra' : 'standard',
         lenses: Array.isArray(rawBrainstorm.lenses) ? rawBrainstorm.lenses.map((l) => scrubPortalText(l, 64)) : [],
         candidateCount: Array.isArray(rawBrainstorm.candidates) ? rawBrainstorm.candidates.length : 0,
         selected: Array.isArray(rawBrainstorm.selected)
@@ -2417,30 +2422,45 @@ function extractSingleTopicDataset({
     (!isolatedMode ? readJsonFileSafe(canonicalRoot, path.join(ctrlMemDir, 'ultra-kickoff.json')) : null);
   const ultraTransfer = isPlainObject(rawUltra)
     ? {
+        realityFirstPrinciple: scrubPortalText(rawUltra.realityFirstPrinciple || 'THEORY_GUIDES_EMPIRICAL_DECIDES', 64),
         entryMode: rawUltra.entryMode === 'user_seed' ? 'user_seed' : 'auto',
         userSeed: scrubPortalText(rawUltra.userSeed || '', 240),
         structuralProblem: scrubPortalText(rawUltra.structuralProblem || '', 360),
         tracks: Array.isArray(rawUltra.tracks) ? rawUltra.tracks.map((t) => scrubPortalText(t, 48)) : [],
         polishRounds: Number(rawUltra.polishRounds || 1),
         survivingRoutes: Array.isArray(rawUltra.survivingCandidates)
-          ? rawUltra.survivingCandidates.slice(0, 6).map((sc) => ({
-              candidateId: scrubPortalText(sc.candidateId || 'U1', 24),
-              title: scrubPortalText(sc.title || '', 140),
-              track: scrubPortalText(sc.track || '', 40),
-              sourceDomain: scrubPortalText(sc.sourceDomain || '', 120),
-              sourceTheoremOrEquation: scrubPortalText(sc.sourceTheoremOrEquation || '', 260),
-              computabilityAndComplexity: scrubPortalText(sc.computabilityAndComplexity || '', 260),
-              bottleneckAttack: scrubPortalText(sc.bottleneckAttack || '', 260),
-              collisionVerdict: scrubPortalText(sc.priorArtAudit?.collisionVerdict || '', 40),
-              microProbe: isPlainObject(sc.microProbe)
-                ? {
-                    passed: Boolean(sc.microProbe.passed),
-                    durationSec: Number(sc.microProbe.durationSec || 0),
-                    lineCount: Number(sc.microProbe.lineCount || 0),
-                    signalSummary: scrubPortalText(sc.microProbe.signalSummary || '', 260),
-                  }
-                : null,
-            }))
+          ? rawUltra.survivingCandidates.slice(0, 6).map((sc) => {
+              const rawAssumpDev = Array.isArray(sc.assumptionDeviations)
+                ? sc.assumptionDeviations.join('；')
+                : sc.assumptionDeviations || sc.theoryDeviationNote || '';
+              return {
+                candidateId: scrubPortalText(sc.candidateId || 'U1', 24),
+                title: scrubPortalText(sc.title || '', 140),
+                track: scrubPortalText(sc.track || '', 40),
+                sourceDomain: scrubPortalText(sc.sourceDomain || '', 120),
+                sourceTheoremOrEquation: scrubPortalText(sc.sourceTheoremOrEquation || '', 260),
+                computabilityAndComplexity: scrubPortalText(sc.computabilityAndComplexity || '', 260),
+                bottleneckAttack: scrubPortalText(sc.bottleneckAttack || '', 260),
+                assumptionDeviations: scrubPortalText(rawAssumpDev, 360),
+                empiricalTakeaway: scrubPortalText(sc.empiricalTakeaway || '', 360),
+                collisionVerdict: scrubPortalText(sc.priorArtAudit?.collisionVerdict || '', 40),
+                microProbe: isPlainObject(sc.microProbe)
+                  ? {
+                      passed: Boolean(sc.microProbe.passed),
+                      empiricalVerdict: scrubPortalText(
+                        sc.microProbe.empiricalVerdict || (sc.microProbe.passed ? 'VALIDATED_BY_REALITY' : 'FALSIFIED_BY_REALITY'),
+                        48
+                      ),
+                      durationSec: Number(sc.microProbe.durationSec || 0),
+                      lineCount: Number(sc.microProbe.lineCount || 0),
+                      signalSummary: scrubPortalText(sc.microProbe.signalSummary || '', 260),
+                      theoryDeviationNote: scrubPortalText(sc.microProbe.theoryDeviationNote || rawAssumpDev || '', 360),
+                      empiricalTakeaway: scrubPortalText(sc.microProbe.empiricalTakeaway || sc.empiricalTakeaway || '', 360),
+                      empiricalOverridesTheory: Boolean(sc.microProbe.empiricalOverridesTheory),
+                    }
+                  : null,
+              };
+            })
           : [],
         discardedCount: Array.isArray(rawUltra.discarded) ? rawUltra.discarded.length : 0,
         salvageBoxMarkdown: scrubPortalText(rawUltra.salvageBoxMarkdown || '', 900),
@@ -2752,7 +2772,14 @@ export function collectProjectPortalDataset({
       csDomain: scrubPortalText(projectObj.csDomain || 'general-cs', 64),
       mode: scrubPortalText(projectObj.mode || 'greenfield', 32),
       preset: scrubPortalText(projectObj.preset || 'standard', 32),
-      thinkingMode: projectObj.thinkingMode === 'ultra' ? 'ultra' : topics.some((t) => t.thinkingMode === 'ultra') ? 'ultra' : 'standard',
+      thinkingMode:
+        projectObj.thinkingMode === 'lite' || projectObj.thinkingMode === 'ultra' || projectObj.thinkingMode === 'standard'
+          ? projectObj.thinkingMode
+          : topics.some((t) => t.thinkingMode === 'ultra')
+            ? 'ultra'
+            : topics.some((t) => t.thinkingMode === 'lite')
+              ? 'lite'
+              : 'standard',
       interactionMode: scrubPortalText(projectObj.interactionMode || 'autonomous', 32),
       kickoffApproved: projectObj.kickoffRequired === true ? projectObj.kickoffApproved === true : true,
       overallStatus,

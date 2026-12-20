@@ -126,7 +126,7 @@ export function readPluginManifestVersion() {
     /* fallback below */
   }
   cachedPluginManifestRoot = root;
-  cachedPluginManifestVersion = '2.9.0';
+  cachedPluginManifestVersion = '2.9.1';
   return cachedPluginManifestVersion;
 }
 

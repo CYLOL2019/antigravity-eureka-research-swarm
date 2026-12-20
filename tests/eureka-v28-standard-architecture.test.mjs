@@ -1013,7 +1013,7 @@ test('T267. [v2.8.0 Multi-Module MCP Stdio Hot-Forwarding] Modifying lib-board-s
       method: 'initialize',
       params: { protocolVersion: '2024-11-05' },
     });
-    assert.equal(initRes.result.serverInfo.version, '2.9.0');
+    assert.equal(initRes.result.serverInfo.version, '2.9.1');
 
     const beforeEdit = await rpc({
       jsonrpc: '2.0',
@@ -1080,7 +1080,7 @@ test('T268. [v2.8.0 100% Export & Hot-Path Performance Parity] Verifies 102 rese
     const mcpKeys = Object.keys(mcpMod).sort();
     const guardKeys = Object.keys(guardMod).sort();
 
-    assert.equal(ledgerKeys.length, 130, `Expected 130 exports on research-ledger-cli.mjs, got ${ledgerKeys.length}`);
+    assert.equal(ledgerKeys.length, 147, `Expected 147 exports on research-ledger-cli.mjs, got ${ledgerKeys.length}`);
     for (const k of ledgerKeys) {
       assert.notEqual(ledgerMod[k], undefined, `Export "${k}" on research-ledger-cli.mjs is undefined`);
     }

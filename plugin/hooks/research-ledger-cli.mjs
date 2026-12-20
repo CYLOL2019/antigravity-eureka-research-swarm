@@ -17,10 +17,16 @@ import {
   normalizeInterventionSiteStem, normalizeThinkingMode, recordTopicBrainstormCore, validateThreeWayCounterfactual,
 } from './lib-epistemic-design.mjs';
 import {
-  ULTRA_SEARCH_CAP_DEFAULTS, VALID_COLLISION_VERDICTS, VALID_ULTRA_ENTRY_MODES, distillUltraWisdomCards,
-  recordUltraMicroProbeCore, recordUltraTransferSessionCore, validateCappedPriorArtAudit,
+  ULTRA_REALITY_FIRST_PRINCIPLE, ULTRA_SEARCH_CAP_DEFAULTS, VALID_COLLISION_VERDICTS, VALID_ULTRA_ENTRY_MODES,
+  distillUltraWisdomCards, recordUltraMicroProbeCore, recordUltraTransferSessionCore, validateCappedPriorArtAudit,
   validateFreeCombinationThreeQuestions, validateHardMechanismSource,
 } from './lib-ultra-transfer.mjs';
+import {
+  REVIEWER_SUBTRACK_CARDS, REVIEWER_SUBTRACK_IDS, REVIEWER_SUBTRACK_MATERIALITY_RULE, THINKING_MODE_RIGOR_PROFILES,
+  VALID_CLAIM_TONES, VALID_DESIGN_RATIONALE_TYPES, VALID_OUTCOME_KINDS, VALID_REVIEWER_CORRECTION_TIERS,
+  detectPercentagePointAmbiguity, evaluateExperimentalSetupCompleteness, evaluateObjectiveReviewerTriage,
+  evaluateTheoryRealityAlignment, queryReviewerSubtrackChecklist, runExperimentalRigorCheck, validateConcreteEvidenceRequest,
+} from './lib-experimental-rigor.mjs';
 import { BANNED_DOC_JARGON_PATTERNS, computeExplorationBalanceAdvisor, evolutionFreezeMatrix, evolutionPropose } from './lib-evolution-core.mjs';
 import { decisionStatus, readDecisionHistory, requestOrRecordDecision, setDecisionPolicy } from './lib-decision-gate.mjs';
 import {
@@ -57,155 +63,72 @@ import {
 import {
   evolutionAuditChallenge, evolutionChallenge, memoryAddTopic, memoryConcludeTopic,
   memoryExportLineage, memoryLockBaselines, memoryQuery, memoryRecordRound, memoryReplay,
-  recordTopicBrainstorm, recordUltraMicroProbe, recordUltraTransferSession, setThinkingMode,
+  recordTopicBrainstorm, recordUltraMicroProbe, recordUltraTransferSession, runWorkspaceRigorCheck, setThinkingMode,
 } from './lib-topic-memory.mjs';
 
 export {
-  BANNED_DOC_JARGON_PATTERNS, INSPIRATION_ARCHETYPES, INSPIRATION_ARCHETYPE_LABELS, TOPIC_BRAINSTORM_LENSES,
-  TOPIC_BRAINSTORM_LENS_LABELS, TRANSFER_FOUR_PREMISES, ULTRA_SEARCH_CAP_DEFAULTS, VALID_COLLISION_VERDICTS,
-  VALID_EARLY_REASONS, VALID_EVOLVE_DECISIONS, VALID_FAILURE_KINDS,
-  VALID_MEMORY_QUERIES, VALID_METHOD_MODALITIES, VALID_NOVELTY_STAGES, VALID_NOVELTY_STATUSES,
-  VALID_OUTCOME_TYPES, VALID_PROJECT_MODES, VALID_REVIEW_VERDICTS, VALID_ROUND_KINDS,
-  VALID_THINKING_MODES, VALID_ULTRA_ENTRY_MODES,
+  BANNED_DOC_JARGON_PATTERNS, INSPIRATION_ARCHETYPES, INSPIRATION_ARCHETYPE_LABELS, REVIEWER_SUBTRACK_CARDS,
+  REVIEWER_SUBTRACK_IDS, REVIEWER_SUBTRACK_MATERIALITY_RULE, THINKING_MODE_RIGOR_PROFILES, TOPIC_BRAINSTORM_LENSES,
+  TOPIC_BRAINSTORM_LENS_LABELS, TRANSFER_FOUR_PREMISES, ULTRA_REALITY_FIRST_PRINCIPLE, ULTRA_SEARCH_CAP_DEFAULTS,
+  VALID_CLAIM_TONES, VALID_COLLISION_VERDICTS, VALID_DESIGN_RATIONALE_TYPES, VALID_EARLY_REASONS, VALID_EVOLVE_DECISIONS,
+  VALID_FAILURE_KINDS, VALID_MEMORY_QUERIES, VALID_METHOD_MODALITIES, VALID_NOVELTY_STAGES, VALID_NOVELTY_STATUSES,
+  VALID_OUTCOME_KINDS, VALID_OUTCOME_TYPES, VALID_PROJECT_MODES, VALID_REVIEWER_CORRECTION_TIERS, VALID_REVIEW_VERDICTS,
+  VALID_ROUND_KINDS, VALID_THINKING_MODES, VALID_ULTRA_ENTRY_MODES,
   appendLedgerEntry, applyRetro, approveDecision, approveSchedule, autoRefreshProjectPortalSafe,
   baselinesFilePath, blackboardFilePath, budgetConsume, budgetFilePath, buildProjectPortal,
   buildTransferPremiseChecklist, buildWorkerWisdomInjection, cacheFilePath, candidatesFilePath, canonicalizeSpec, challengesFilePath,
   checkHumanDocs, checkNoveltyAudit, checkWorkspaceLayout, collectProjectPortalDataset,
   computeConfigFingerprint, computeExplorationBalanceAdvisor, computeThinkingGearShiftAdvisor, configurePortalHost, consumeBudget,
-  decisionStatus, detectSearchBranchHomogeneity, distillUltraWisdomCards, donorsRootDirPath, ensureProjectPortalConfig, ensureWisdomInitialized,
-  evaluateSixBridgeCompletenessRadar, eventsFilePath, evolutionAuditChallenge, evolutionChallenge, evolutionFreezeMatrix,
-  evolutionPropose, experienceBoardFilePath, exportWisdomBundle, formatSalvageBoxMarkdown, getBudgetStatus, getPortalStatus,
-  getQueueStatus, getRetroStatus, harvestSessionSignals, importWisdomBundle, initHumanDocs,
+  decisionStatus, detectPercentagePointAmbiguity, detectSearchBranchHomogeneity, distillUltraWisdomCards, donorsRootDirPath,
+  ensureProjectPortalConfig, ensureWisdomInitialized, evaluateExperimentalSetupCompleteness, evaluateObjectiveReviewerTriage,
+  evaluateSixBridgeCompletenessRadar, evaluateTheoryRealityAlignment, eventsFilePath, evolutionAuditChallenge, evolutionChallenge,
+  evolutionFreezeMatrix, evolutionPropose, experienceBoardFilePath, exportWisdomBundle, formatSalvageBoxMarkdown,
+  getBudgetStatus, getPortalStatus, getQueueStatus, getRetroStatus, harvestSessionSignals, importWisdomBundle, initHumanDocs,
   initProjectWorkspace, initResearchWorkspace, inspectWisdomHealth, kickoffApprove, kickoffStatus,
   ledgerAppend, ledgerFilePath, lookupCache, markRetroTurnYielded, memoryAddTopic,
   memoryConcludeTopic, memoryDirPath, memoryExportLineage, memoryLockBaselines, memoryQuery,
   memoryRecordRound, memoryReplay, normalizeInterventionSiteStem, normalizeThinkingMode, portfolioFilePath, projectFilePath, promoteMethodologyToPlugin,
-  proposeRetro, queryWisdom, readDecisionHistory, readLedgerEntries, readOpenChallenges,
+  proposeRetro, queryReviewerSubtrackChecklist, queryWisdom, readDecisionHistory, readLedgerEntries, readOpenChallenges,
   readPortalHostConfig, readTopicChallenges, recordCacheFailure, recordCacheSuccess, recordSmokeGate,
   recordTopicBrainstorm, recordTopicBrainstormCore, recordUltraMicroProbe, recordUltraMicroProbeCore,
   recordUltraTransferSession, recordUltraTransferSessionCore,
   releaseSlot, renderPortalHtml, renderWisdomTree, requestOrRecordDecision, resolveInsideWorkspace,
-  resolvePortalHostConfigPath, resolveWisdomDir, rollbackWisdom, roundsFilePath, sanitizeWisdomText,
-  setDecisionPolicy, setRetroPolicy, setThinkingMode, smokeGate, startPortalHttpServer, summarizeLedger,
-  topicMemoryDirPath, translateJargon, validateCappedPriorArtAudit, validateFreeCombinationThreeQuestions,
-  validateHardMechanismSource, validateRetroProposal, validateThreeWayCounterfactual, voteWisdom,
+  resolvePortalHostConfigPath, resolveWisdomDir, rollbackWisdom, roundsFilePath, runExperimentalRigorCheck,
+  runWorkspaceRigorCheck, sanitizeWisdomText, setDecisionPolicy, setRetroPolicy, setThinkingMode, smokeGate,
+  startPortalHttpServer, summarizeLedger, topicMemoryDirPath, translateJargon, validateCappedPriorArtAudit,
+  validateConcreteEvidenceRequest, validateFreeCombinationThreeQuestions, validateHardMechanismSource,
+  validateRetroProposal, validateThreeWayCounterfactual, voteWisdom,
 };
 
 const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
-  'json',
-  'force',
-  'strict',
-  'all-topics',
-  'promote-next',
-  'external-blocker',
-  'deliverables',
-  'paper-kit',
-  'with-paper-draft',
-  'require-paper-draft',
-  'data-profile',
-  'per-sample-envelope',
-  'prune',
-  'require-kickoff',
-  'auto-approve-kickoff',
-  'sanity-checked',
-  'sanity',
-  'q1-impl-clean',
-  'q2-fairness-checked',
-  'q3-sunk-cost-checked',
-  'q1',
-  'q2',
-  'q3',
-  'reopen-kickoff',
-  'substituted',
-  'transfer',
-  'auto',
-  'to-plugin',
-  'retro-report',
-  'disable',
-  'rotate-token',
-  'no-deliverables',
-  'no-web-sync',
-  'passed',
-  'anti-shortcut-verified',
-  'q2-anti-shortcut-verified',
-  'e1-enhanced-baseline-verified',
-  'a2-iso-capacity-ablation-verified',
-  'a3-collateral-clean',
-  'e2-lifecycle-cost-verified',
-  'r2-reversal-boundary-verified',
+  'json', 'force', 'strict', 'all-topics', 'promote-next', 'external-blocker', 'deliverables', 'paper-kit',
+  'with-paper-draft', 'require-paper-draft', 'data-profile', 'per-sample-envelope', 'prune', 'require-kickoff',
+  'auto-approve-kickoff', 'sanity-checked', 'sanity', 'q1-impl-clean', 'q2-fairness-checked', 'q3-sunk-cost-checked',
+  'q1', 'q2', 'q3', 'reopen-kickoff', 'substituted', 'transfer', 'auto', 'to-plugin', 'retro-report', 'disable',
+  'rotate-token', 'no-deliverables', 'no-web-sync', 'passed', 'anti-shortcut-verified', 'q2-anti-shortcut-verified',
+  'e1-enhanced-baseline-verified', 'a2-iso-capacity-ablation-verified', 'a3-collateral-clean',
+  'e2-lifecycle-cost-verified', 'r2-reversal-boundary-verified', 'beat-sota', 'full-denominator-reported',
+  'full-denominator-score-reported', 'retries-accounted', 'retries-and-history-accounted', 'peak-ram-separated',
+  'saved-size-vs-peak-ram-separated', 'curve-vs-final-separated', 'early-curve-vs-final-separated',
+  'uses-oracle-prior', 'uses-unobservable-oracle-prior', 'empirical-passed', 'probe-passed', 'assumptions-violated',
+  'claims-strict-proof', 'variance-verified', 'modified-proof-verified', 'exam-integrity-ok', 'leakage-detected',
+  'core-claim-invalidated', 'missing-table-units', 'missing-table-units-or-directions', 'mixed-config-row',
+  'mixed-config-in-single-row', 'claim-overreach', 'empirical-overrides-theory',
 ]);
 
 const KNOWN_POSITIONAL_CMDS = new Set([
-  'init',
-  'project-init',
-  'init-project',
-  'thinking-mode',
-  'brainstorm',
-  'ultra-transfer',
-  'ultra-probe',
-  'kickoff',
-  'decision',
-  'retro',
-  'portal',
-  'layout-check',
-  'evolution',
-  'memory',
-  'novelty-check',
-  'doc',
-  'budget',
-  'smoke-gate',
-  'schedule-approve',
-  'slot-release',
-  'queue-status',
-  'ledger',
-  'cache',
+  'init', 'project-init', 'init-project', 'thinking-mode', 'brainstorm', 'ultra-transfer', 'ultra-probe', 'rigor-check',
+  'kickoff', 'decision', 'retro', 'portal', 'layout-check', 'evolution', 'memory', 'novelty-check', 'doc', 'budget',
+  'smoke-gate', 'schedule-approve', 'slot-release', 'queue-status', 'ledger', 'cache',
 ]);
 
 const KNOWN_POSITIONAL_SUBS = new Set([
-  'status',
-  'set',
-  'standard',
-  'ultra',
-  'topic',
-  'method',
-  'thinking-mode',
-  'approve',
-  'request',
-  'policy',
-  'propose',
-  'freeze-matrix',
-  'challenge',
-  'audit-challenge',
-  'init',
-  'add-topic',
-  'lock-baselines',
-  'record-round',
-  'conclude-topic',
-  'query',
-  'replay',
-  'export-lineage',
-  'check-novelty',
-  'check',
-  'consume',
-  'append',
-  'summary',
-  'fingerprint',
-  'lookup',
-  'record-success',
-  'record-failure',
-  'tree',
-  'harvest',
-  'validate',
-  'apply',
-  'vote',
-  'rollback',
-  'export',
-  'import',
-  'promote',
-  'host-config',
-  'config',
-  'build',
-  'serve',
+  'status', 'set', 'lite', 'standard', 'ultra', 'topic', 'method', 'thinking-mode', 'approve', 'request', 'policy',
+  'propose', 'freeze-matrix', 'challenge', 'audit-challenge', 'init', 'add-topic', 'lock-baselines', 'record-round',
+  'conclude-topic', 'query', 'replay', 'export-lineage', 'check-novelty', 'check', 'consume', 'append', 'summary',
+  'fingerprint', 'lookup', 'record-success', 'record-failure', 'tree', 'harvest', 'validate', 'apply', 'vote',
+  'rollback', 'export', 'import', 'promote', 'host-config', 'config', 'build', 'serve', 'setup', 'theory-reality',
+  'reviewer-triage', 'subtrack',
 ]);
 
 function parseCliPositionalsAndFlags(argv) {
@@ -266,6 +189,21 @@ function parseListFlagParam(rawVal) {
     return parsed;
   }
   return s.split(',').map((item) => item.trim()).filter(Boolean);
+}
+
+function enrichUltraCandidatesWithFlags(rawCandidates, flags) {
+  const list = Array.isArray(rawCandidates) ? rawCandidates : [];
+  const devFlag = flags['assumption-deviations'] ?? flags['theory-deviation-note'];
+  const takeFlag = flags['empirical-takeaway'];
+  if (devFlag === undefined && takeFlag === undefined) return list;
+  return list.map((c) => {
+    if (!isPlainObject(c)) return c;
+    return {
+      ...c,
+      ...(devFlag !== undefined && c.assumptionDeviations === undefined && c.theoryDeviationNote === undefined ? { assumptionDeviations: devFlag } : {}),
+      ...(takeFlag !== undefined && c.empiricalTakeaway === undefined ? { empiricalTakeaway: takeFlag } : {}),
+    };
+  });
 }
 
 const isMain = isDirectExecution(import.meta.filename);
@@ -334,7 +272,7 @@ if (isMain) {
       const targetFlagMode =
         flags['thinking-mode'] ??
         flags.mode ??
-        (cmd === 'thinking-mode' && (sub === 'standard' || sub === 'ultra') ? sub : arg3);
+        (cmd === 'thinking-mode' && (sub === 'lite' || sub === 'standard' || sub === 'ultra') ? sub : arg3);
       if (cmd === 'thinking-mode' && sub === 'status' && !flags['thinking-mode'] && !flags.mode) {
         const res = memoryQuery({ cwd, mode: 'advisor', topic: flags.topic || '' });
         console.log(
@@ -361,6 +299,7 @@ if (isMain) {
         filePayload?.structuralProblem || flags['structural-problem']
       );
       if (isUltraSessionPayload) {
+        const rawCands = flags.candidates !== undefined ? parseListFlagParam(flags.candidates) : filePayload?.candidates || [];
         const res = recordUltraTransferSession({
           cwd,
           topicId: flags.topic || filePayload?.topicId || null,
@@ -368,7 +307,7 @@ if (isMain) {
           userSeed: flags['user-seed'] ?? filePayload?.userSeed ?? '',
           structuralProblem: flags['structural-problem'] ?? filePayload?.structuralProblem,
           tracks: flags.tracks !== undefined ? parseListFlagParam(flags.tracks) : filePayload?.tracks || [],
-          candidates: flags.candidates !== undefined ? parseListFlagParam(flags.candidates) : filePayload?.candidates || [],
+          candidates: enrichUltraCandidatesWithFlags(rawCands, flags),
           polishRounds: flags['polish-rounds'] ?? filePayload?.polishRounds ?? 1,
           discarded: flags.discarded !== undefined ? parseListFlagParam(flags.discarded) : filePayload?.discarded || [],
           caps: filePayload?.caps,
@@ -398,6 +337,7 @@ if (isMain) {
       }
     } else if (cmd === 'ultra-transfer') {
       const filePayload = readWorkspaceJsonPayloadFlag(cwd, flags.file);
+      const rawCands = flags.candidates !== undefined ? parseListFlagParam(flags.candidates) : filePayload?.candidates || [];
       const res = recordUltraTransferSession({
         cwd,
         topicId: flags.topic || filePayload?.topicId || null,
@@ -405,7 +345,7 @@ if (isMain) {
         userSeed: flags['user-seed'] ?? filePayload?.userSeed ?? '',
         structuralProblem: flags['structural-problem'] ?? filePayload?.structuralProblem,
         tracks: flags.tracks !== undefined ? parseListFlagParam(flags.tracks) : filePayload?.tracks || [],
-        candidates: flags.candidates !== undefined ? parseListFlagParam(flags.candidates) : filePayload?.candidates || [],
+        candidates: enrichUltraCandidatesWithFlags(rawCands, flags),
         polishRounds: flags['polish-rounds'] ?? filePayload?.polishRounds ?? 1,
         discarded: flags.discarded !== undefined ? parseListFlagParam(flags.discarded) : filePayload?.discarded || [],
         caps: filePayload?.caps,
@@ -416,21 +356,34 @@ if (isMain) {
           : `ULTRA_TRANSFER_RECORDED: routes=${res.survivingCandidates.length} (${res.recordRelPath})`
       );
     } else if (cmd === 'ultra-probe') {
+      const filePayload = readWorkspaceJsonPayloadFlag(cwd, flags.file);
       const res = recordUltraMicroProbe({
         cwd,
-        topicId: flags.topic || null,
-        candidateId: flags.candidate || flags['candidate-id'] || sub || '',
-        scriptRelPath: flags.script || flags['script-path'] || flags['script-rel-path'] || '',
-        durationSec: flags['duration-sec'] ?? flags.duration ?? 0,
-        lineCount: flags.lines ?? flags['line-count'] ?? 0,
-        passed: parseStrictBoolean(flags.passed, 'passed', false),
-        signalSummary: flags.signal || flags['signal-summary'] || '',
+        topicId: flags.topic || filePayload?.topicId || null,
+        candidateId: flags.candidate || flags['candidate-id'] || sub || filePayload?.candidateId || '',
+        scriptRelPath: flags.script || flags['script-path'] || flags['script-rel-path'] || filePayload?.scriptRelPath || '',
+        durationSec: flags['duration-sec'] ?? flags.duration ?? filePayload?.durationSec ?? 0,
+        lineCount: flags.lines ?? flags['line-count'] ?? filePayload?.lineCount ?? 0,
+        passed: flags.passed !== undefined ? parseStrictBoolean(flags.passed, 'passed', false) : Boolean(filePayload?.passed),
+        signalSummary: flags.signal || flags['signal-summary'] || filePayload?.signalSummary || '',
+        theoryDeviationNote: flags['theory-deviation-note'] ?? flags['assumption-deviations'] ?? filePayload?.theoryDeviationNote ?? '',
+        assumptionDeviations: flags['assumption-deviations'] ?? filePayload?.assumptionDeviations ?? '',
+        empiricalTakeaway: flags['empirical-takeaway'] ?? filePayload?.empiricalTakeaway ?? '',
+        empiricalOverridesTheory:
+          flags['empirical-overrides-theory'] !== undefined
+            ? parseStrictBoolean(flags['empirical-overrides-theory'], 'empirical-overrides-theory', true)
+            : filePayload?.empiricalOverridesTheory,
       });
       console.log(
         asJson
           ? JSON.stringify(res, null, 2)
-          : `ULTRA_MICRO_PROBE_RECORDED: candidate=${res.candidateId} verified=${res.microProbeVerified} (${res.recordRelPath})`
+          : `ULTRA_MICRO_PROBE_RECORDED: candidate=${res.candidateId} verified=${res.microProbeVerified} verdict=${res.empiricalVerdict} (${res.recordRelPath})`
       );
+    } else if (cmd === 'rigor-check') {
+      const filePayload = readWorkspaceJsonPayloadFlag(cwd, flags.file);
+      const res = runWorkspaceRigorCheck({ cwd, topic: flags.topic || '', check: flags.check || sub || '', flags, filePayload });
+      console.log(asJson ? JSON.stringify(res, null, 2) : `RIGOR_CHECK [${res.check}]: ${res.verdict || (res.ok ? 'PASS' : 'BLOCK')}`);
+      if (!res.ok) process.exit(2);
     } else if (cmd === 'decision' && (sub === 'status' || !sub)) {
       const res = decisionStatus({ cwd });
       console.log(
@@ -555,6 +508,7 @@ if (isMain) {
         mode: flags.mode || flags['round-mode'] || 'search',
         feedbackSummary: flags['feedback-summary'] || flags.feedback || '',
         waves: flags.waves,
+        thinkingMode: flags['thinking-mode'] || '',
       });
       console.log(
         asJson
@@ -692,6 +646,8 @@ if (isMain) {
         topic: flags.topic || '',
         allTopics: parseStrictBoolean(flags['all-topics'], 'all-topics', false),
         contributionType: flags['contribution-type'] || '',
+        subtrack: flags.subtrack || '',
+        role: flags.role || 'res-reviewer',
       });
       if (asJson) {
         console.log(JSON.stringify(res, null, 2));
@@ -1265,7 +1221,7 @@ if (isMain) {
       }
     } else {
       console.log(
-        'Commands: project-init | thinking-mode [<standard|ultra|status>] | brainstorm [topic|method] | ultra-transfer | ultra-probe | kickoff <status|approve> | decision <status|request|approve|policy> | retro <init|status|tree|query|harvest|validate|propose|apply|vote|rollback|policy|export|import|promote> | portal <host-config|config|build|status|serve> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|thinking-mode|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
+        'Commands: project-init | thinking-mode [<lite|standard|ultra|status>] | brainstorm [topic|method] | ultra-transfer | ultra-probe | rigor-check [setup|theory-reality|reviewer-triage|subtrack] | kickoff <status|approve> | decision <status|request|approve|policy> | retro <init|status|tree|query|harvest|validate|propose|apply|vote|rollback|policy|export|import|promote> | portal <host-config|config|build|status|serve> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|thinking-mode|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
       );
       process.exit(cmd ? 2 : 0);
     }

@@ -39,87 +39,47 @@ function freezeSubtrackCard(id, title, whenApplicable, checks) {
 }
 
 export const REVIEWER_SUBTRACK_CARDS = Object.freeze({
-  'llm-agent': freezeSubtrackCard(
-    'llm-agent',
-    '大模型与智能体（LLM & Agent）',
-    '涉及大模型提示/微调、工具调用、多轮推理、Best-of-N 采样或大模型裁判（LLM-as-a-Judge）的课题',
-    [
-      '底座与环境锁定：核查对比方法是否锁定同一底座模型版本、系统提示词、工具权限与解码采样参数。',
-      '全调用链 Token 账单：核查重试（retry）、Best-of-N 候选采样与多轮历史重填（prefill）Token 是否全额计入总成本。',
-      '防裁判偏见（Judge Bias）：若采用大模型打分，核查是否做位置交换消偏、长度偏好校准或确定性/人工抽检锚定。',
-      '解析失败与弃答全分母：格式解析失败、超时或拒答样本须留在总分母中如实计分，不可静默剔除。',
-    ]
-  ),
-  'search-evo-mo': freezeSubtrackCard(
-    'search-evo-mo',
-    '进化搜索、黑盒优化与多目标寻优（Search / Evolutionary / Multi-Objective）',
-    '涉及进化算法、组合搜索、架构/超参黑盒优化或多目标帕累托（Pareto）寻优的课题',
-    [
-      '总评估预算对齐：核查是否按目标函数/梯度总评估次数（含种群规模、热启动预筛与失败重启）同预算对比，而非仅看迭代代数。',
-      '帕累托非支配前沿：多目标主张须报告非支配解集或超体积（HV/IGD），避免仅靠单一主观加权和掩盖分项退化。',
-      '硬可行性与软惩罚分离：明确披露严格满足硬约束的可行解比例，不可将越界软惩罚得分混充合法可行解。',
-    ]
-  ),
-  'rare-event-uncertainty': freezeSubtrackCard(
-    'rare-event-uncertainty',
-    '低发生率检测与不确定性预测区间（Rare Event & Uncertainty）',
-    '涉及异常/故障/欺诈等极低正例率检测、概率校准或预测区间（prediction interval）的课题',
-    [
-      '低发生率误报透明：类别极度偏斜时不能只报整体 Accuracy，须披露低假阳率（low-FPR）工作点召回率或 PR-AUC。',
-      '覆盖率与区间宽度并列：预测区间/共形预测必须同时汇报经验覆盖率（coverage）与区间宽度（width），防靠无限放宽区间凑满覆盖率。',
-      '长尾子群条件校准：若宣称分布外或高风险子群可靠度，核查稀缺子群上的条件覆盖率是否塌缩。',
-    ]
-  ),
-  'physics-ai4sci': freezeSubtrackCard(
-    'physics-ai4sci',
-    '物理建模、偏微分方程与科学反演（Physics & AI4Science）',
-    '涉及物理场预测、PDE 神经算子、动力学仿真或物理参数反演（inverse problem）的课题',
-    [
-      '前向拟合不等于参数物理真值：未经独立可辨识性校准或参数真值对比前，不可仅凭轨迹预测误差低就宣称反演出真实物理常数。',
-      '守恒量与长时外推残差：多步动力学递推须核查能量/质量/动量等守恒律残差漂移，而非仅报单步拟合误差。',
-      '同精度数值基线计时：与传统数值求解器比速度时，须对齐离散网格精度容限（accuracy-matched）后再比耗时。',
-    ]
-  ),
-  'multimodal-gen-video': freezeSubtrackCard(
-    'multimodal-gen-video',
-    '多模态对齐、图像视频与时序音画生成（Multimodal / Gen / Video）',
-    '涉及图文音视频跨模态对齐、可控生成、视频编辑或音画同步合成的课题',
-    [
-      '同实体配对与跨实体非配对区分：明确测试集属于同实体/同场景配对重构还是未见实体组合泛化，防身份记忆误充泛化。',
-      '跨帧时序连贯与音画同步：视频/音频任务不能仅报单帧静态质量分，须核查跨帧时序稳定性、运动连贯或音画同步指标。',
-      '定性展示含真实失败案例：可视化定性对比除代表性成功样例外应包含典型失效/伪影边界，避免纯挑最优样本。',
-    ]
-  ),
-  'graph-equivariance': freezeSubtrackCard(
-    'graph-equivariance',
-    '图学习、几何结构与对称等变（Graph & Equivariance）',
-    '涉及图神经网络、分子/点云三维几何等变算子或拓扑关系推理的课题',
-    [
-      '直推式与归纳式边可见性：明确训练期是否可见测试节点拓扑连边或全局统计量，防直推（transductive）设定下误发未见图归纳主张。',
-      '置换与填充不变性作用范围：宣称节点置换或旋转等变时，核查批处理补零（padding）、邻居截断采样或位置编码是否破坏等变范围。',
-      '有效传播跳数与节点规模解耦：区分增益源于多跳关系传播（hop distance）还是单纯节点度统计捷径。',
-    ]
-  ),
-  'rl-multiagent-online': freezeSubtrackCard(
-    'rl-multiagent-online',
-    '强化学习、多智能体与在线流式学习（RL / Multi-Agent / Online）',
-    '涉及环境交互强化学习、多智能体协作博弈（MARL）或在线流式适应的课题',
-    [
-      '总环境交互预算对齐：对比须对齐环境总交互步数（含预热探索、离线预训练与失败轨迹），不可仅对齐策略更新步。',
-      '训练随机种子与评估回合方差分离：须汇报多个独立训练种子（train seeds）间方差，不可拿单权重多次评估回合（eval episodes）方差替代。',
-      'CTDE 执行期观测隔离与流式遍数：核查分散执行期未偷用集中训练全局状态；在线流式学习须写清真单遍（1-pass）还是多遍回放。',
-    ]
-  ),
-  'trust-privacy-unlearning': freezeSubtrackCard(
-    'trust-privacy-unlearning',
-    '对抗鲁棒、隐私保护与机器遗忘（Trustworthy / Privacy / Unlearning）',
-    '涉及对抗鲁棒防御、差分隐私/防记忆或机器遗忘（machine unlearning）的课题',
-    [
-      '自适应白盒攻击排除梯度掩码：鲁棒防御须经知晓防御机制的自适应白盒或无梯度攻击检验，排除梯度掩码（gradient masking）假象。',
-      '直接输出泄漏核查：隐私或知识擦除主张不能仅看表征投影不可分，须核查改写提问、前缀续写或成员推断下的直接输出泄漏。',
-      '从头重训基准与近邻样本保留：机器遗忘须对照剔除数据从头重训（retrain parity），并核查与遗忘集相近的保留样本是否被连带误伤。',
-    ]
-  ),
+  'llm-agent': freezeSubtrackCard('llm-agent', '大模型与智能体（LLM & Agent）', '涉及大模型提示/微调、工具调用、多轮推理、Best-of-N 采样或大模型裁判（LLM-as-a-Judge）的课题', [
+    '底座与环境锁定：核查对比方法是否锁定同一底座模型版本、系统提示词、工具权限与解码采样参数。',
+    '全调用链 Token 账单：核查重试（retry）、Best-of-N 候选采样与多轮历史重填（prefill）Token 是否全额计入总成本。',
+    '防裁判偏见（Judge Bias）：若采用大模型打分，核查是否做位置交换消偏、长度偏好校准或确定性/人工抽检锚定。',
+    '解析失败与弃答全分母：格式解析失败、超时或拒答样本须留在总分母中如实计分，不可静默剔除。',
+  ]),
+  'search-evo-mo': freezeSubtrackCard('search-evo-mo', '进化搜索、黑盒优化与多目标寻优（Search / Evolutionary / Multi-Objective）', '涉及进化算法、组合搜索、架构/超参黑盒优化或多目标帕累托（Pareto）寻优的课题', [
+    '总评估预算对齐：核查是否按目标函数/梯度总评估次数（含种群规模、热启动预筛与失败重启）同预算对比，而非仅看迭代代数。',
+    '帕累托非支配前沿：多目标主张须报告非支配解集或超体积（HV/IGD），避免仅靠单一主观加权和掩盖分项退化。',
+    '硬可行性与软惩罚分离：明确披露严格满足硬约束的可行解比例，不可将越界软惩罚得分混充合法可行解。',
+  ]),
+  'rare-event-uncertainty': freezeSubtrackCard('rare-event-uncertainty', '低发生率检测与不确定性预测区间（Rare Event & Uncertainty）', '涉及异常/故障/欺诈等极低正例率检测、概率校准或预测区间（prediction interval）的课题', [
+    '低发生率误报透明：类别极度偏斜时不能只报整体 Accuracy，须披露低假阳率（low-FPR）工作点召回率或 PR-AUC。',
+    '覆盖率与区间宽度并列：预测区间/共形预测必须同时汇报经验覆盖率（coverage）与区间宽度（width），防靠无限放宽区间凑满覆盖率。',
+    '长尾子群条件校准：若宣称分布外或高风险子群可靠度，核查稀缺子群上的条件覆盖率是否塌缩。',
+  ]),
+  'physics-ai4sci': freezeSubtrackCard('physics-ai4sci', '物理建模、偏微分方程与科学反演（Physics & AI4Science）', '涉及物理场预测、PDE 神经算子、动力学仿真或物理参数反演（inverse problem）的课题', [
+    '前向拟合不等于参数物理真值：未经独立可辨识性校准或参数真值对比前，不可仅凭轨迹预测误差低就宣称反演出真实物理常数。',
+    '守恒量与长时外推残差：多步动力学递推须核查能量/质量/动量等守恒律残差漂移，而非仅报单步拟合误差。',
+    '同精度数值基线计时：与传统数值求解器比速度时，须对齐离散网格精度容限（accuracy-matched）后再比耗时。',
+  ]),
+  'multimodal-gen-video': freezeSubtrackCard('multimodal-gen-video', '多模态对齐、图像视频与时序音画生成（Multimodal / Gen / Video）', '涉及图文音视频跨模态对齐、可控生成、视频编辑或音画同步合成的课题', [
+    '同实体配对与跨实体非配对区分：明确测试集属于同实体/同场景配对重构还是未见实体组合泛化，防身份记忆误充泛化。',
+    '跨帧时序连贯与音画同步：视频/音频任务不能仅报单帧静态质量分，须核查跨帧时序稳定性、运动连贯或音画同步指标。',
+    '定性展示含真实失败案例：可视化定性对比除代表性成功样例外应包含典型失效/伪影边界，避免纯挑最优样本。',
+  ]),
+  'graph-equivariance': freezeSubtrackCard('graph-equivariance', '图学习、几何结构与对称等变（Graph & Equivariance）', '涉及图神经网络、分子/点云三维几何等变算子或拓扑关系推理的课题', [
+    '直推式与归纳式边可见性：明确训练期是否可见测试节点拓扑连边或全局统计量，防直推（transductive）设定下误发未见图归纳主张。',
+    '置换与填充不变性作用范围：宣称节点置换或旋转等变时，核查批处理补零（padding）、邻居截断采样或位置编码是否破坏等变范围。',
+    '有效传播跳数与节点规模解耦：区分增益源于多跳关系传播（hop distance）还是单纯节点度统计捷径。',
+  ]),
+  'rl-multiagent-online': freezeSubtrackCard('rl-multiagent-online', '强化学习、多智能体与在线流式学习（RL / Multi-Agent / Online）', '涉及环境交互强化学习、多智能体协作博弈（MARL）或在线流式适应的课题', [
+    '总环境交互预算对齐：对比须对齐环境总交互步数（含预热探索、离线预训练与失败轨迹），不可仅对齐策略更新步。',
+    '训练随机种子与评估回合方差分离：须汇报多个独立训练种子（train seeds）间方差，不可拿单权重多次评估回合（eval episodes）方差替代。',
+    'CTDE 执行期观测隔离与流式遍数：核查分散执行期未偷用集中训练全局状态；在线流式学习须写清真单遍（1-pass）还是多遍回放。',
+  ]),
+  'trust-privacy-unlearning': freezeSubtrackCard('trust-privacy-unlearning', '对抗鲁棒、隐私保护与机器遗忘（Trustworthy / Privacy / Unlearning）', '涉及对抗鲁棒防御、差分隐私/防记忆或机器遗忘（machine unlearning）的课题', [
+    '自适应白盒攻击排除梯度掩码：鲁棒防御须经知晓防御机制的自适应白盒或无梯度攻击检验，排除梯度掩码（gradient masking）假象。',
+    '直接输出泄漏核查：隐私或知识擦除主张不能仅看表征投影不可分，须核查改写提问、前缀续写或成员推断下的直接输出泄漏。',
+    '从头重训基准与近邻样本保留：机器遗忘须对照剔除数据从头重训（retrain parity），并核查与遗忘集相近的保留样本是否被连带误伤。',
+  ]),
 });
 
 export const VALID_DESIGN_RATIONALE_TYPES = Object.freeze(new Set(['theoretical', 'diagnostic', 'heuristic']));
@@ -569,4 +529,97 @@ export function evaluateObjectiveReviewerTriage(rawOpts = {}) {
     ...baseZeroCompute, verdict: 'PASS', correctionTier: 'NONE', activeTiers: [],
     neutralOrNegativeRespected: rawOutcome !== 'positive',
   };
+}
+
+function coerceCliBool(v, flagName) {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v === 'boolean') return v;
+  const s = String(v).trim().toLowerCase();
+  if (s === 'true' || s === '1' || s === 'yes') return true;
+  if (s === 'false' || s === '0' || s === 'no') return false;
+  throw makeError('INVALID_BOOLEAN_FLAG', `Invalid boolean value "${v}" for --${flagName}.`);
+}
+
+function coerceCliItems(v) {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (Array.isArray(v)) return v;
+  const s = String(v).trim();
+  if (!s) return [];
+  if (s.startsWith('[') || s.startsWith('{')) {
+    const parsed = JSON.parse(s);
+    return Array.isArray(parsed) ? parsed : [parsed];
+  }
+  return [s];
+}
+
+const RIGOR_STR_FLAG_MAP = Object.freeze([
+  ['phase', ['phase']], ['subtrack', ['subtrack', 'tag']], ['role', ['role']], ['splitUnit', ['split-unit']],
+  ['generalizationClaimScope', ['claim-scope', 'generalization-claim-scope']],
+  ['evaluatedCount', ['evaluated-count']], ['abstainOrFailCount', ['abstain-count', 'abstain-or-fail-count']],
+  ['designRationaleType', ['design-rationale', 'design-rationale-type']],
+  ['theoryDeviationNote', ['theory-deviation-note']], ['outcomeKind', ['outcome-kind']],
+  ['baselinePct', ['baseline-pct']], ['currentPct', ['current-pct']],
+  ['reportedRelativeGainPct', ['reported-relative-gain-pct']], ['reportedPpDelta', ['reported-pp-delta']],
+  ['claimText', ['claim-text']], ['claimTone', ['claim-tone']], ['supportedClaimTone', ['supported-claim-tone']],
+  ['futureWorkText', ['future-work-text']], ['concreteBoundary', ['concrete-boundary']],
+]);
+const RIGOR_BOOL_FLAG_MAP = Object.freeze([
+  ['fullDenominatorScoreReported', ['full-denominator-reported', 'full-denominator-score-reported']],
+  ['retriesAndHistoryAccounted', ['retries-accounted', 'retries-and-history-accounted']],
+  ['savedSizeVsPeakRamSeparated', ['peak-ram-separated', 'saved-size-vs-peak-ram-separated']],
+  ['earlyCurveVsFinalSeparated', ['curve-vs-final-separated', 'early-curve-vs-final-separated']],
+  ['usesUnobservableOraclePrior', ['uses-oracle-prior', 'uses-unobservable-oracle-prior']],
+  ['empiricalPassed', ['empirical-passed', 'probe-passed', 'passed']],
+  ['assumptionsViolated', ['assumptions-violated']], ['claimsStrictProof', ['claims-strict-proof']],
+  ['varianceVerified', ['variance-verified']], ['modifiedProofVerified', ['modified-proof-verified']],
+  ['examIntegrityOk', ['exam-integrity-ok']], ['leakageDetected', ['leakage-detected']],
+  ['coreClaimInvalidated', ['core-claim-invalidated']],
+  ['missingTableUnitsOrDirections', ['missing-table-units', 'missing-table-units-or-directions']],
+  ['mixedConfigInSingleRow', ['mixed-config-row', 'mixed-config-in-single-row']], ['claimOverreach', ['claim-overreach']],
+]);
+
+export function runExperimentalRigorCheck(rawOpts = {}) {
+  const opts = isPlainObject(rawOpts) ? rawOpts : {};
+  const flags = isPlainObject(safeOwnGet(opts, 'flags')) ? opts.flags : {};
+  const filePayload = isPlainObject(safeOwnGet(opts, 'filePayload')) ? opts.filePayload : {};
+  const merged = Object.create(null);
+  for (const src of [filePayload, opts]) {
+    for (const k of Object.keys(src)) {
+      if (!FORBIDDEN_OBJECT_KEYS.has(k) && k !== 'flags' && k !== 'filePayload') merged[k] = src[k];
+    }
+  }
+  const pickFlag = (names) => { for (const n of names) { if (Object.hasOwn(flags, n) && flags[n] !== undefined) return flags[n]; } return undefined; };
+  merged.thinkingMode = pickFlag(['thinking-mode', 'thinking', 'mode']) ?? merged.thinkingMode ?? opts.defaultThinkingMode ?? 'standard';
+  const bsVal = coerceCliBool(pickFlag(['beat-sota']), 'beat-sota') ?? merged.beatSota ?? opts.defaultBeatSota;
+  if (bsVal !== undefined) merged.beatSota = bsVal;
+  const canonCnt = pickFlag(['canonical-test-count']) ?? merged.canonicalTestCount ?? opts.defaultCanonicalTestCount;
+  if (canonCnt !== undefined) merged.canonicalTestCount = canonCnt;
+  for (const [field, names] of RIGOR_STR_FLAG_MAP) { const v = pickFlag(names); if (v !== undefined) merged[field] = v; }
+  for (const [field, names] of RIGOR_BOOL_FLAG_MAP) { const v = coerceCliBool(pickFlag(names), names[0]); if (v !== undefined) merged[field] = v; }
+  for (const [field, names] of [['assumptionDeviations', ['assumption-deviations']], ['advisoryNotes', ['advisory-notes', 'advisory']], ['fixes', ['fixes', 'evidence-requests']]]) {
+    const v = coerceCliItems(pickFlag(names));
+    if (v !== undefined) merged[field] = v;
+  }
+
+  const rawCheck = String(flags.check ?? merged.check ?? '').trim().toLowerCase();
+  const aliasMap = { triage: 'reviewer-triage', reviewer_triage: 'reviewer-triage', theory: 'theory-reality', theory_reality: 'theory-reality' };
+  let kind = aliasMap[rawCheck] || rawCheck;
+  if (kind && !['setup', 'theory-reality', 'reviewer-triage', 'subtrack'].includes(kind)) {
+    throw makeError('INVALID_RIGOR_CHECK_KIND', `Unknown --check "${rawCheck}" (expected setup, theory-reality, reviewer-triage, or subtrack).`);
+  }
+  if (!kind) {
+    const hasAny = (keys) => keys.some((k) => merged[k] !== undefined && merged[k] !== null && merged[k] !== '');
+    if (hasAny(['outcomeKind', 'fixes', 'evidenceRequests', 'advisoryNotes', 'baselinePct', 'currentPct', 'claimOverreach', 'futureWorkText', 'coreClaimInvalidated', 'leakageDetected', 'examIntegrityOk', 'missingTableUnitsOrDirections', 'mixedConfigInSingleRow'])) kind = 'reviewer-triage';
+    else if (hasAny(['empiricalPassed', 'probePassed', 'passed', 'claimsStrictProof', 'assumptionsViolated', 'modifiedProofVerified', 'assumptionDeviations', 'theoryDeviationNote'])) kind = 'theory-reality';
+    else if (hasAny(['subtrack', 'tag']) && !hasAny(['splitUnit', 'generalizationClaimScope', 'evaluatedCount', 'abstainOrFailCount', 'fullDenominatorScoreReported', 'retriesAndHistoryAccounted', 'savedSizeVsPeakRamSeparated', 'earlyCurveVsFinalSeparated', 'designRationaleType', 'usesUnobservableOraclePrior'])) kind = 'subtrack';
+    else kind = 'setup';
+  }
+  const resolvedMode = resolveRigorThinkingMode(merged.thinkingMode, 'standard');
+  const topicMeta = merged.topicId ? { topicId: String(merged.topicId) } : {};
+  const subChecklist = merged.subtrack ? queryReviewerSubtrackChecklist(merged) : null;
+  if (kind === 'subtrack') {
+    return { check: 'subtrack', ...topicMeta, thinkingMode: resolvedMode, rigorProfile: THINKING_MODE_RIGOR_PROFILES[resolvedMode], ...queryReviewerSubtrackChecklist(merged) };
+  }
+  const res = kind === 'theory-reality' ? evaluateTheoryRealityAlignment(merged) : kind === 'reviewer-triage' ? evaluateObjectiveReviewerTriage(merged) : evaluateExperimentalSetupCompleteness(merged);
+  return { check: kind, ...topicMeta, ...res, ...(subChecklist ? { subtrackChecklist: subChecklist } : {}) };
 }

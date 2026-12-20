@@ -821,7 +821,9 @@ function buildInlinePortalStyles() {
     '.advisor-axis-body { font-size: 12.5px; color: var(--ink); margin: 0; line-height: 1.55; }',
     '.badge-thinking-ultra { background: var(--accent); border-color: var(--accent); color: #fff; }',
     '[data-theme="dark"] .badge-thinking-ultra { color: #0b1120; }',
+    '.badge-thinking-lite { background: var(--emerald-soft); border-color: var(--emerald-border); color: var(--emerald); font-weight: 600; }',
     '.badge-thinking-standard { background: var(--surface-subtle); border-color: var(--border-strong); color: var(--ink-secondary); }',
+    '.reality-deviation-note { margin-top: 4px !important; font-size: 12px !important; color: var(--ink-secondary) !important; border-left: 2px solid var(--accent-border); padding-left: 8px; }',
     '.six-bridge-box { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 14px 18px; margin-top: 12px; }',
     '.bridge-progress-track { width: 100%; height: 8px; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 8px 0 10px; }',
     '.bridge-progress-fill { height: 100%; background: var(--emerald); transition: width .2s ease; }',
@@ -1563,10 +1565,10 @@ function buildInlinePortalClientScript() {
     '      ]);',
     '    }',
     '',
-    '    var tMode = topic.thinkingMode === "ultra" ? "ultra" : "standard";',
+    '    var tMode = topic.thinkingMode === "lite" ? "lite" : (topic.thinkingMode === "ultra" ? "ultra" : "standard");',
     '    var tModeBadge = el("span", {',
-    '      className: "badge " + (tMode === "ultra" ? "badge-thinking-ultra" : "badge-thinking-standard"),',
-    '      text: tMode === "ultra" ? tr("ULTRA 跨界源头创新", "ULTRA Open-Universe Mode") : tr("STANDARD 稳健诊断", "STANDARD Diagnostic Mode")',
+    '      className: "badge " + (tMode === "ultra" ? "badge-thinking-ultra" : (tMode === "lite" ? "badge-thinking-lite" : "badge-thinking-standard")),',
+    '      text: tMode === "ultra" ? tr("ULTRA 理论引路·实测为王", "ULTRA Reality-First Mode") : (tMode === "lite" ? tr("LITE 轻装多探索", "LITE Exploration Mode") : tr("STANDARD 前松后实", "STANDARD Balanced Mode"))',
     '    });',
     '    var gearBadge = (topic.thinkingGearShift && topic.thinkingGearShift.recommendUltraUpgrade)',
     '      ? el("span", { className: "badge badge-amber", text: tr("建议升档 ULTRA", "Recommend ULTRA Upgrade") })',
@@ -1621,18 +1623,22 @@ function buildInlinePortalClientScript() {
     '          tModeBadge.cloneNode(true)',
     '        ])',
     '      ];',
-    '      if (ut) {',
-    '        if (ut.structuralProblem) idChildren.push(el("p", { className: "advisor-rationale", text: tr("脱壳结构矛盾：", "De-jargonized Structural Contradiction: ") + ut.structuralProblem }));',
-    '        var routeItems = (Array.isArray(ut.survivingRoutes) ? ut.survivingRoutes : []).map(function(sr) {',
-    '          var probeTxt = sr.microProbe ? (sr.microProbe.passed ? "Micro-Probe PASS (" + sr.microProbe.durationSec + "s/" + sr.microProbe.lineCount + "L)" : "Micro-Probe FAIL") : "Micro-Probe Pending";',
-    '          return el("div", { className: "advisor-axis-card", style: "margin-bottom:8px;" }, [',
-    '            el("div", { className: "advisor-axis-head" }, [',
-    '              el("span", { text: "[" + sr.candidateId + "] " + sr.title + " (" + sr.sourceDomain + ")" }),',
-    '              el("span", { className: sr.microProbe && sr.microProbe.passed ? "badge badge-emerald" : "badge", text: probeTxt })',
-    '            ]),',
-    '            el("p", { className: "advisor-axis-body", text: sr.sourceTheoremOrEquation + (sr.microProbe && sr.microProbe.signalSummary ? " · " + sr.microProbe.signalSummary : "") })',
-    '          ]);',
-    '        });',
+      '      if (ut) {',
+      '        if (ut.structuralProblem) idChildren.push(el("p", { className: "advisor-rationale", text: tr("脱壳结构矛盾（理论引路，实测为王）：", "De-jargonized Structural Contradiction (Reality-First): ") + ut.structuralProblem }));',
+      '        var routeItems = (Array.isArray(ut.survivingRoutes) ? ut.survivingRoutes : []).map(function(sr) {',
+      '          var probeTxt = sr.microProbe ? (sr.microProbe.passed ? (sr.microProbe.empiricalVerdict || "VALIDATED_BY_REALITY") + " (" + sr.microProbe.durationSec + "s/" + sr.microProbe.lineCount + "L)" : (sr.microProbe.empiricalVerdict || "FALSIFIED_BY_REALITY")) : "Micro-Probe Pending";',
+      '          var devTxt = (sr.microProbe && sr.microProbe.theoryDeviationNote) || sr.assumptionDeviations || "";',
+      '          var takeTxt = (sr.microProbe && sr.microProbe.empiricalTakeaway) || sr.empiricalTakeaway || "";',
+      '          var cardKids = [',
+      '            el("div", { className: "advisor-axis-head" }, [',
+      '              el("span", { text: "[" + sr.candidateId + "] " + sr.title + " (" + sr.sourceDomain + ")" }),',
+      '              el("span", { className: sr.microProbe && sr.microProbe.passed ? "badge badge-emerald" : "badge", text: probeTxt })',
+      '            ]),',
+      '            el("p", { className: "advisor-axis-body", text: sr.sourceTheoremOrEquation + (sr.microProbe && sr.microProbe.signalSummary ? " · " + sr.microProbe.signalSummary : "") })',
+      '          ];',
+      '          if (devTxt) cardKids.push(el("p", { className: "advisor-axis-body reality-deviation-note", text: tr("理论与现实偏差实录：", "Theory-vs-Reality Deviation: ") + devTxt + (takeTxt ? " · " + takeTxt : "") }));',
+      '          return el("div", { className: "advisor-axis-card", style: "margin-bottom:8px;" }, cardKids);',
+      '        });',
     '        for (var ri = 0; ri < routeItems.length; ri++) idChildren.push(routeItems[ri]);',
     '        if (ut.salvageBoxMarkdown) idChildren.push(el("div", { className: "salvage-pre", text: ut.salvageBoxMarkdown }));',
     '      } else if (bs) {',
@@ -2459,7 +2465,10 @@ export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '', wo
       : null;
   const noscriptAdvisor =
     primaryTopic && isPlainObject(primaryTopic.explorationAdvisor) ? primaryTopic.explorationAdvisor : null;
-  const nsMode = primaryTopic?.thinkingMode === 'ultra' ? 'ultra' : 'standard';
+  const nsMode = primaryTopic?.thinkingMode === 'lite' ? 'lite' : primaryTopic?.thinkingMode === 'ultra' ? 'ultra' : 'standard';
+  const nsModeBadgeCls =
+    nsMode === 'ultra' ? 'badge-thinking-ultra' : nsMode === 'lite' ? 'badge-thinking-lite' : 'badge-thinking-standard';
+  const nsModeBadgeLabel = nsMode === 'ultra' ? 'ULTRA' : nsMode === 'lite' ? 'LITE' : 'STANDARD';
   const nsRadar = primaryTopic && isPlainObject(primaryTopic.sixBridgeRadar) ? primaryTopic.sixBridgeRadar : null;
   const nsConn = nsRadar ? Math.max(0, Math.min(6, Number(nsRadar.connectedCount || 0))) : 0;
   const nsPct = Math.round((nsConn / 6) * 100);
@@ -2468,7 +2477,7 @@ export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '', wo
   const nsRadarHtml = nsRadar
     ? [
         '<div class="six-bridge-box">',
-        `<div class="advisor-nav-head"><span class="advisor-nav-title">六座证据桥系统完备性雷达</span><span class="badge ${nsMode === 'ultra' ? 'badge-thinking-ultra' : 'badge-thinking-standard'}">${nsMode === 'ultra' ? 'ULTRA' : 'STANDARD'}</span><span class="badge num">${nsConn} / 6 Bridges</span></div>`,
+        `<div class="advisor-nav-head"><span class="advisor-nav-title">六座证据桥系统完备性雷达</span><span class="badge ${nsModeBadgeCls}">${nsModeBadgeLabel}</span><span class="badge num">${nsConn} / 6 Bridges</span></div>`,
         `<div class="bridge-progress-track" role="progressbar"><div class="bridge-progress-fill" style="width:${nsPct}%;"></div></div>`,
         `<div class="bridges-grid">${(Array.isArray(nsRadar.bridges) ? nsRadar.bridges : [])
           .map((b) => `<div class="bridge-chip${b.verified ? ' bridge-verified' : ''}"><span class="num">${esc(scrubPortalText(b.id || '', 8))}</span> ${esc(scrubPortalText(b.title || '', 80))} (${esc(scrubPortalText(b.code || '', 24))})</div>`)
@@ -2476,11 +2485,20 @@ export function renderPortalHtml(dataset, { mode = 'portal', focusTopic = '', wo
         '</div>',
       ].join('')
     : '';
+  const nsUltraDevHtml = nsUltra && Array.isArray(nsUltra.survivingRoutes)
+    ? nsUltra.survivingRoutes
+        .map((sr) => {
+          const dev = scrubPortalText(sr?.microProbe?.theoryDeviationNote || sr?.assumptionDeviations || '', 360);
+          return dev ? `<p class="advisor-axis-body reality-deviation-note">理论与现实偏差实录 [${esc(scrubPortalText(sr?.candidateId || 'U1', 24))}]：${esc(dev)}</p>` : '';
+        })
+        .filter(Boolean)
+        .join('')
+    : '';
   const nsIdeationHtml =
     nsUltra || nsBrain
       ? `<div class="ideation-box">${
           nsUltra
-            ? `<p class="advisor-rationale">${esc(scrubPortalText(nsUltra.structuralProblem || '', 360))}</p><div class="salvage-pre">${esc(scrubPortalText(nsUltra.salvageBoxMarkdown || '', 900))}</div>`
+            ? `<p class="advisor-rationale">${esc(scrubPortalText(nsUltra.structuralProblem || '', 360))}</p>${nsUltraDevHtml}<div class="salvage-pre">${esc(scrubPortalText(nsUltra.salvageBoxMarkdown || '', 900))}</div>`
             : `<p class="advisor-rationale">${esc(scrubPortalText(nsBrain.summary || '', 300))}</p><div class="salvage-pre">${esc(scrubPortalText(nsBrain.salvageBoxMarkdown || '', 900))}</div>`
         }</div>`
       : '';
