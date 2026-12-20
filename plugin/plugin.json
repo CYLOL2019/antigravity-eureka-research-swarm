@@ -1,8 +1,8 @@
 {
   "name": "eureka-research-swarm",
   "displayName": "Eureka Research Swarm",
-  "version": "2.9.0",
-  "description": "Autonomous zero-trust multi-agent CS research swarm (v2.9.0) with Dual Thinking Modes (--thinking-mode standard|ultra: Diagnostic-First & Anti-Homogeneity Matrix in standard; Math-First & Open-Universe All-Science Hard-Theorem Transfer, Back-to-Back Blind Ideation, Capped Semantic Prior-Art Audit, 1-3 Round 2nd-Order Rescue, Free-Combination 3-Outcome Check, 5-Min <=100L Micro-Probe & Salvage Box in ultra), Phased 6-Bridge Epistemic Completeness Radar (B1..B6 post-beatSota), Standardized 32-Module Acyclic Architecture (CYCLES: []), Empirical Execution Gate & Raw-Evidence Anti-Deadlock Policy, Single-Source Declarative Workspace Policy & Active-Peer Concurrent Attribution, 3-State Liveness Adjudication & Multi-Module stdio MCP Hot-Forwarding, Startup Fast Update Check & 1-Click Self-Upgrade Handoff, unbiased 2D Topic Breadth × Method Depth Balance, unified zero-CDN offline interactive experiment explorer (explore.html) & live multi-topic server web portal, silent 8-dimension Swarm Self-Diagnostics, Session-Sticky Auto-Recall, Smart Intent Triage, Dual-Loop @user-liaison <-> @res-controller <-> 14-specialist architecture across Antigravity, Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code, Windsurf, OpenCode, and Roo Code, dual-mode decision gates, and @res-curator Two-Layer Scientist Wisdom Evolution.",
+  "version": "2.9.1",
+  "description": "Autonomous zero-trust multi-agent CS research swarm (v2.9.1) with 3-Tier Thinking Modes (--thinking-mode lite|standard|ultra: lightweight high-freedom multi-route exploration in lite; loose-early/rigorous-late splitUnit/denominator/full-cost completeness & honest heuristic tagging in standard; Theory-Guided, Empirically-Decided Open-Universe Hard-Theorem Transfer, 5-Min <=100L Micro-Probe, Theory-vs-Reality Deviation Logging & Salvage Box in ultra), Impartial Objective @res-reviewer Calibration (0 fault-finding bias, neutral/negative-result PASS, non-blocking [ADVISORY], 0-compute fix triage & reviewer-only 8-subtrack rigor cards), Phased 6-Bridge Epistemic Completeness Radar (B1..B6 post-beatSota), Standardized Acyclic Architecture (CYCLES: []), Empirical Execution Gate, Single-Source Workspace Policy, 3-State Liveness & Multi-Module MCP Hot-Forwarding, Startup Fast Update Check & 1-Click Self-Upgrade, 2D Exploration Balance, Zero-CDN Offline Explorer & Live Web Portal, Silent Swarm Self-Diagnostics, Session-Sticky Recall, Dual-Loop @user-liaison <-> @res-controller <-> 14-specialist architecture across 9 hosts, and Two-Layer Scientist Wisdom Evolution.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "cxbrucewayen",
@@ -14,7 +14,7 @@
     "url": "https://github.com/cxbrucewayen/antigravity-eureka-research-swarm"
   },
   "suggestedPrompts": [
-    "/swarm 启动 eureka-research-swarm（支持 --thinking-mode standard|ultra 双思考档位 + 经验沉淀）：围绕【研究方向或目标指标】先查历史经验库与近两年顶会开源 SOTA 产出 <=80 行开题简报供确认（冲刺跨学科与数学源头创新可指定 ultra 模式或给半句直觉种子）；遇计划外改道或连续停滞生成 <=35 行大白话 A/B/C 决策卡等你拍板，破基线后自动激活六座证据桥完备性雷达，终局交付 paper-kit 并由 @res-curator 生成 <=55 行双层认知进化提案供审核入库。",
+    "/swarm 启动 eureka-research-swarm（支持 --thinking-mode lite|standard|ultra 三档思考模式 + 客观审稿校准）：围绕【研究方向或目标指标】先查历史经验库与近两年顶会开源 SOTA 产出 <=80 行开题简报供确认（快跑多试错选 lite，前松后实选默认 standard，跨学科源头创新选 ultra 理论引路实测为王）；遇计划外改道或连续停滞生成 <=35 行大白话 A/B/C 决策卡等你拍板，终局交付 paper-kit 并由 @res-curator 生成 <=55 行双层认知进化提案供审核入库。",
     "/swarm 启动 eureka-research-swarm（起点 A 论文复核与边界探查）：核查【论文标题/arXiv ID/开源仓库】的核心主张、增强基线公平性与隐含前提，执行 15 分钟冒烟复现并实事求是探测收益反转边界或改进切口。",
     "/swarm 启动 eureka-research-swarm（低交互全自动挂机档）：针对命题「【待证定理、系统优化设想、评测基准或综述主题】」启用 autonomous 低交互档（常规改道经独立四问核查自动留痕，结题由 @res-curator 自动快照沉淀双层科研认知库，仅在大前提崩塌时暂停请示）。"
   ]

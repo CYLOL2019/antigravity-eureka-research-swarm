@@ -1,4 +1,4 @@
-/* Eureka Research Swarm v2.9.0 — Bilingual Showcase Copy (plain-language edition · classic <script defer>, file:// & GitHub Pages safe) */
+/* Eureka Research Swarm v2.9.1 — Bilingual Showcase Copy (plain-language edition · classic <script defer>, file:// & GitHub Pages safe) */
 (function () {
   'use strict';
 
@@ -18,11 +18,11 @@
 
   var DATA = {
     meta: {
-      version: 'v2.9.0',
+      version: 'v2.9.1',
       repoUrl: REPO_URL,
       license: 'MIT',
       nodeRequirement: 'Node.js >= 20.0.0',
-      moduleCount: 32,
+      moduleCount: 33,
       zeroExternalDeps: true
     },
 
@@ -44,7 +44,7 @@
         'nav.themeDay': '切换到深色模式',
         'nav.themeNight': '切换到浅色模式',
 
-        'hero.eyebrow': 'v2.9.0 开源免费 · Standard / Ultra 双思考档位 + 六桥完备性雷达',
+        'hero.eyebrow': 'v2.9.1 开源免费 · Lite / Standard / Ultra 三档思考模式 × 客观无偏审稿',
         'hero.title': '给你的 AI 配一支靠谱的科研小组',
         'hero.subtitle': '你说想研究什么，它们负责查资料、搭实验、反复试错，最后再请一位“外人”从头重跑一遍确认结果。你只在关键节点做决定，最后拿到能复现的结果，和可以直接放进论文的表格。',
         'hero.ctaCopy': '复制安装提示词',
@@ -75,25 +75,28 @@
         'pipeline.boardTraceLabel': '进展记录',
         'pipeline.artifactsLabel': '产出的文件',
 
-        'thinking.eyebrow': 'v2.9.0 新引擎 · 双思考档位 × 六桥完备性雷达',
-        'thinking.title': '日常稳健快跑，遇瓶颈一键切入跨学科源头创新',
-        'thinking.subtitle': '默认 Standard 模式先诊断真病根再做正交实验；连续 2–3 轮遇到瓶颈（或开局直接指定）可无缝升档 Ultra 模式，从数学与全学科硬方程里寻找源头突破。跑赢基线后，自动激活“六座证据桥”补齐顶会审稿死穴。',
-        'thinking.tabStandard': 'Standard · 稳健快跑',
-        'thinking.tabUltra': 'Ultra · 跨学科源头突破',
+        'thinking.eyebrow': 'v2.9.1 新引擎 · 三档思考模式 × 客观无偏审稿',
+        'thinking.title': '鼓励大胆多探索，按需切换完备度与跨学科破局',
+        'thinking.subtitle': 'Lite 轻装多路试错不怕失败；默认 Standard 前松后实，跑出苗头再补齐切分、全分母与全成本；Ultra 跨学科“理论引路、实测为王”（成败全看实际跑分）并附废案打捞箱。配合客观无偏审稿员与 8 赛道专属防漏微卡，不吹黑哨、不捆手脚。',
+        'thinking.tabLite': 'Lite · 轻装多探索',
+        'thinking.tabStandard': 'Standard · 前松后实',
+        'thinking.tabUltra': 'Ultra · 理论引路实测为王',
         'thinking.wakeLabel': '一键唤醒方式',
         'thinking.copyModeBtn': '复制命令',
         'thinking.stepsLabel': '核心工作机制',
-        'thinking.gearShiftBtn': '模拟连续停滞：一键切入 Ultra 模式 →',
+        'thinking.gearShiftLiteBtn': '跑出好苗头：一键升档 Standard 补齐实验完备性 →',
+        'thinking.gearShiftBtn': '模拟连续停滞：一键切入 Ultra 跨学科破局 →',
         'thinking.salvageTitle': '底部附带：废案打捞箱（3–4 行透明呈现，随时一句话捞回）',
-        'thinking.radarBadge': '双模式共享闭环',
-        'thinking.radarTitle': '分阶段“六座证据桥”系统完备性雷达',
-        'thinking.radarDesc': '未破基线前只守防捷径底线（Q2），不捆住探索手脚；一旦跑赢基线（beatSota），0 额外文书开销自动扫描 6 座证据桥，点选下方任意一座桥查看审稿死穴与对策。',
+        'thinking.radarBadge': '三档共享闭环 × 客观无偏校准',
+        'thinking.radarTitle': '分阶段“六座证据桥”完备性雷达 & 客观审稿官',
+        'thinking.radarDesc': '未破基线前仅守防捷径底线（Q2），不捆住探索手脚；跑赢基线（beatSota）后自动扫描 6 座证据桥，并由客观无偏 @res-reviewer 按需核对 8 类细分赛道防漏微卡。',
         'thinking.phaseExplore': '探索期 · 仅守 Q2 底线 (1/6)',
         'thinking.phaseConverge': '破基线后 · 六桥全开 (6/6)',
         'thinking.bridgeActiveBadge': '已激活',
         'thinking.bridgeDeferredBadge': '破基线后开启',
         'thinking.bridgeBlindSpotLabel': '顶会审稿常见一票否决死穴',
         'thinking.bridgeActionLabel': 'Eureka 自动核查与补证动作',
+        'thinking.reviewerSubtrackLabel': '审稿人专属按需微卡（rigor-check --subtrack，前方探索零负担）',
 
         'portal.eyebrow': '真实例子',
         'portal.title': '每做完一轮，自动生成一份结果报告',
@@ -224,7 +227,7 @@
         'nav.themeDay': 'Switch to dark mode',
         'nav.themeNight': 'Switch to light mode',
 
-        'hero.eyebrow': 'v2.9.0 Free & open source · Standard / Ultra thinking modes + 6-Bridge Radar',
+        'hero.eyebrow': 'v2.9.1 Free & open source · Lite / Standard / Ultra modes × Objective Reviewer',
         'hero.title': 'Give your AI a research team you can trust',
         'hero.subtitle': 'Tell it what you want to study. The team reads up, builds the experiments, iterates—and then has an outsider re-run everything from scratch to confirm it. You only step in for key decisions, and you end up with reproducible results and tables ready for your paper.',
         'hero.ctaCopy': 'Copy install prompt',
@@ -255,25 +258,28 @@
         'pipeline.boardTraceLabel': 'Activity',
         'pipeline.artifactsLabel': 'Files produced',
 
-        'thinking.eyebrow': 'New in v2.9.0 · Dual thinking modes × 6-Bridge Radar',
-        'thinking.title': 'Fast and solid day to day—shift to cross-science breakthroughs when stuck',
-        'thinking.subtitle': 'Standard mode diagnoses the real bottleneck first and keeps parallel branches orthogonal. After 2–3 stalled rounds—or whenever you ask—it shifts into Ultra mode to transfer hard theorems and equations across all sciences. Once you beat the baseline, a 6-Bridge Radar closes top-venue reviewer blind spots.',
-        'thinking.tabStandard': 'Standard · Fast & Solid',
-        'thinking.tabUltra': 'Ultra · Cross-Science',
+        'thinking.eyebrow': 'New in v2.9.1 · 3-Tier thinking modes × Objective Referee',
+        'thinking.title': 'Explore boldly early—scale up rigor or cross-science ideas on demand',
+        'thinking.subtitle': 'Lite keeps multi-route trials fast and fearless; default Standard stays loose early and completes split, denominator, and full-cost alignment on convergence; Ultra lets cross-science math inspire while real experiments decide 100% of outcomes. Paired with an impartial @res-reviewer and reviewer-only 8-subtrack cards.',
+        'thinking.tabLite': 'Lite · Bold Explore',
+        'thinking.tabStandard': 'Standard · Balanced',
+        'thinking.tabUltra': 'Ultra · Empirical-First',
         'thinking.wakeLabel': 'How to launch this mode',
         'thinking.copyModeBtn': 'Copy',
         'thinking.stepsLabel': 'How this mode works',
+        'thinking.gearShiftLiteBtn': 'Promising signal found: shift to Standard completeness →',
         'thinking.gearShiftBtn': 'Simulate 2–3 stalled rounds: shift to Ultra →',
         'thinking.salvageTitle': 'Included at the bottom: Salvage Box (3–4 transparent lines you can rescue anytime)',
-        'thinking.radarBadge': 'Shared across both modes',
-        'thinking.radarTitle': 'Phased 6-Bridge Epistemic Completeness Radar',
-        'thinking.radarDesc': 'Before beating the baseline, only the anti-shortcut guard (Q2) runs so exploration stays fast. Once beatSota triggers, all 6 bridges light up with zero extra paperwork—tap any bridge below to inspect what it verifies.',
-        'thinking.phaseExplore': 'Exploration · Q2 guard only (1/6)',
-        'thinking.phaseConverge': 'Post-beatSota · All 6 bridges (6/6)',
+        'thinking.radarBadge': 'Shared across all 3 tiers × Impartial Referee',
+        'thinking.radarTitle': 'Phased 6-Bridge Completeness Radar & Objective Referee',
+        'thinking.radarDesc': 'Before beating the baseline, only the Q2 anti-shortcut guard runs so exploration stays free. Once beatSota triggers, all 6 bridges light up and the impartial @res-reviewer consults 8 subtrack micro-cards on demand.',
+        'thinking.phaseExplore': 'Exploration · Q2 guard (1/6)',
+        'thinking.phaseConverge': 'Post-beatSota · All 6 (6/6)',
         'thinking.bridgeActiveBadge': 'Active',
         'thinking.bridgeDeferredBadge': 'Unlocks post-beatSota',
         'thinking.bridgeBlindSpotLabel': 'Common top-venue desk-reject blind spot',
         'thinking.bridgeActionLabel': 'What Eureka verifies automatically',
+        'thinking.reviewerSubtrackLabel': 'Reviewer-only subtrack cards (rigor-check --subtrack, zero pre-burden on explorers)',
 
         'portal.eyebrow': 'A real example',
         'portal.title': 'Every round produces a results report—automatically',
@@ -745,53 +751,103 @@
     ],
 
     /* ------------------------------------------------------------------
-     * v2.9.0 Dual Thinking Modes (Standard <-> Ultra) & 6-Bridge Radar
+     * v2.9.1 3-Tier Thinking Modes (Lite / Standard / Ultra), 6-Bridge Radar & Objective Reviewer
      * ------------------------------------------------------------------ */
     thinkingModes: {
-      standard: {
-        id: 'standard',
-        icon: 'compass',
-        tint: 'blue',
-        flag: '--thinking-mode standard',
-        badge: { zh: '默认档 · 零填表负担', en: 'Default · Zero paperwork' },
-        title: { zh: 'Standard 模式：先诊断真病根，轻装正交推进', en: 'Standard Mode: Diagnose first, explore orthogonally' },
+      lite: {
+        id: 'lite',
+        icon: 'flask',
+        tint: 'teal',
+        flag: '--thinking-mode lite',
+        badge: { zh: '高自由度 · 轻装多探索', en: 'High freedom · Bold exploration' },
+        title: { zh: 'Lite 模式：轻装多探索 · 鼓励大胆试错不怕失败', en: 'Lite Mode: Lightweight multi-route exploration—fail fast, pivot freely' },
         summary: {
-          zh: '剔除每轮手填长表格的繁琐文书：先跑 10 分钟最小探针定位真实失败样本，自动拦住扎堆微调的同质化分支，连续 2–3 轮停滞主动建议升档。',
-          en: 'Zero bureaucratic forms: runs a 10-minute probe on real failure cases first, blocks copycat parallel tweaks, and suggests Ultra when local tweaks plateau.'
+          zh: '沿用最清爽轻快的探索节奏，零额外前置设计门槛：仅守住测试集不缩水、零偷看答案与并行分支反同质化底线，鼓励多路大胆试探，最快速度跑出多组真实实验信号。',
+          en: 'Preserves a brisk, unburdened pace with zero extra upfront hurdles: enforces only sealed test invariance, zero leakage, and branch diversity so you can test bold ideas fearlessly.'
         },
         command: {
-          zh: '/swarm 启动 eureka-research-swarm（--thinking-mode standard）：先跑 M1 探针定位基线真实瓶颈，再做多分支正交探索',
-          en: '/swarm start eureka-research-swarm (--thinking-mode standard): run an M1 bottleneck probe first, then explore orthogonal branches'
+          zh: '/swarm 启动 eureka-research-swarm --thinking-mode lite：轻装多试几条大胆新路线，不怕负结果，快速摸清哪些方向有戏',
+          en: '/swarm start eureka-research-swarm --thinking-mode lite: try several bold routes quickly without upfront paperwork'
         },
         pillars: [
           {
-            icon: 'search',
-            tint: 'blue',
-            code: 'M1 + 3-Way Counterfactual',
-            title: { zh: '先诊断真病根 + 真实三态反事实路由', en: 'Bottleneck diagnosis first + real 3-way counterfactuals' },
+            icon: 'flask',
+            tint: 'teal',
+            code: 'n_test === canonicalTestCount · Zero Pre-Hurdles',
+            title: { zh: '探索自由度拉满：大胆多路试错，负结果同样有价值', en: 'Maximum exploration freedom: bold trials & clean negatives welcome' },
             desc: {
-              zh: '提案必须锚定具体坏例与瓶颈证据，并写清“若涨分怎么推进 / 若负结果排除了哪条解释并转哪一层 / 若落入共同预测区补什么最小探针”，严禁复读原假设。',
-              en: 'Every proposal anchors on real failure evidence and specifies distinct routes for support, falsification, and shared-prediction zones—never copying the hypothesis.'
+              zh: '不设任何前置填表条框，失败和负结果本是科研常态——只要测试集一道题不少、不偷看测试答案，跑不通就干脆记下经验快速换招。',
+              en: 'Zero upfront forms—negative findings are normal science. As long as the sealed test set is untouched, failed routes are logged cleanly so the team pivots fast.'
             }
           },
           {
             icon: 'branch',
             tint: 'indigo',
             code: 'HOMOGENEOUS_SEARCH_BRANCHES_REJECTED',
-            title: { zh: '启发式巧思库 + 反同质化矩阵硬门禁', en: 'Heuristic inspiration lenses + anti-homogeneity gate' },
+            title: { zh: '反同质化并行脑暴，拒绝换汤不换药微调', en: 'Anti-homogeneity parallel branches—no copycat tweaks' },
             desc: {
-              zh: 'Q1–Q4 透镜与 M2–M7 巧思切口只作灵感参考、绝不设强制单选框；但当并行分支 >=2 扎堆同一层同一位点换皮微调时，freeze-matrix 会当场拦截。',
-              en: 'Q1–Q4 and M2–M7 lenses inspire without restricting freedom, while freeze-matrix blocks >=2 parallel branches from clustering on the same layer and site.'
+              zh: '并行开跑 2–3 条分支时，自动拦住扎堆同一位置改个超参的伪并行，确保每条分支都在试探真正不同的机制切口。',
+              en: 'When running 2–3 branches in parallel, freeze-matrix blocks copycat hyperparameter tweaks so each branch tests a distinct mechanism.'
+            }
+          },
+          {
+            icon: 'check',
+            tint: 'green',
+            code: 'VERDICT: PASS + Non-Blocking [ADVISORY]',
+            title: { zh: '客观审稿不卡节奏：顺手细节走 1 行非阻断 [ADVISORY]', en: 'Non-blocking [ADVISORY] notes keep exploration moving' },
+            desc: {
+              zh: '无硬伤即干脆放行 PASS；表头单位、百分点表述等细节提醒全部作为 1 行非阻断 [ADVISORY] 顺手附带，绝不拦停探索势头。',
+              en: 'Clean runs pass immediately; minor presentation tips ride along as a 1-line non-blocking [ADVISORY] without interrupting momentum.'
+            }
+          }
+        ],
+        salvageBox: []
+      },
+
+      standard: {
+        id: 'standard',
+        icon: 'compass',
+        tint: 'blue',
+        flag: '--thinking-mode standard',
+        badge: { zh: '默认均衡档 · 前松后实', en: 'Default balanced · Loose early, rigorous late' },
+        title: { zh: 'Standard 模式：前松后实 · 早期放手试 + 收敛补齐完备性', en: 'Standard Mode: Loose early exploration, complete evidence on convergence' },
+        summary: {
+          zh: '未破基线前与 Lite 一样放开手脚（先跑 M1 探针找真病根）；在 R0 底座与跑出好苗头后的收敛期，温柔补齐切分独立性、弃答全分母、全调用链成本与最简基线，并鼓励坦诚标为启发式（heuristic）。',
+          en: 'Explores as freely as Lite before beating the baseline (with M1 bottleneck probes); during R0 setup and post-breakthrough convergence, aligns splitUnit, full denominators, full-chain costs, and simplest baselines—welcoming honest heuristic tags.'
+        },
+        command: {
+          zh: '/swarm 启动 eureka-research-swarm（--thinking-mode standard）：早期放手正交探索，收敛期补齐切分、全分母与全口径成本完备性',
+          en: '/swarm start eureka-research-swarm (--thinking-mode standard): explore freely early, then align splitUnit, full denominator & full-chain cost on convergence'
+        },
+        pillars: [
+          {
+            icon: 'search',
+            tint: 'blue',
+            code: 'M1 + HOMOGENEOUS_SEARCH_BRANCHES_REJECTED',
+            title: { zh: '早期放手诊断真病根 + 反同质化三态反事实', en: 'Early M1 bottleneck diagnosis + orthogonal 3-way counterfactuals' },
+            desc: {
+              zh: '探索期绝不卡脖子：先跑 10 分钟最小探针定位真实失败坏例，写清涨分、证伪与共同预测区三态路由，拦截扎堆同层换皮微调。',
+              en: 'Zero early red tape: runs a 10-minute probe on real failure cases, maps support/falsify/shared-zone routes, and blocks homogeneous parallel tweaks.'
+            }
+          },
+          {
+            icon: 'scale',
+            tint: 'indigo',
+            code: 'splitUnit · abstainedCount · Full-Chain Cost',
+            title: { zh: '收敛期温柔补齐：切分隔离 · 全分母透明 · 全口径成本', en: 'Convergence completeness: splitUnit · full denominator · full-chain cost' },
+            desc: {
+              zh: '按泛化主张核对样本/同实体/跨时间切分（splitUnit），披露超时或解析失败弃答率防隐式吞分母，计入重试、长上下文与峰值显存全账单及最简基线对照。',
+              en: 'Aligns sample/entity/temporal splitUnit with claims, discloses abstention/parse-failure rates, accounts for retries/context/peak VRAM, and checks simplest baselines.'
             }
           },
           {
             icon: 'refresh',
             tint: 'teal',
-            code: '2–3 Rounds Stagnation -> Ultra',
-            title: { zh: '连续 2–3 轮停滞，决策卡主动建议一键升档 Ultra', en: 'Automatic 1-click Ultra upgrade advice on 2–3 stalled rounds' },
+            code: 'Honest heuristic · 2–3R Stagnation -> Ultra',
+            title: { zh: '鼓励坦诚写明“启发式（heuristic）” + 连滞温和建议升档', en: 'Welcomes honest heuristic tags + gentle Ultra shift option when stalled' },
             desc: {
-              zh: '当常规方法改良连续 2–3 轮卡在瓶颈未能突破基线时，DECISION_BRIEF.md 自动附上切入 Ultra 跨学科理论破局的选项，由你拍板决定。',
-              en: 'If 2–3 rounds of local improvements stall below the baseline, DECISION_BRIEF.md automatically offers a 1-click shift into Ultra cross-science mode.'
+              zh: '工程经验选择鼓励大大方方标为 heuristic，绝不逼 AI 事后硬编伪数学理由；连续 2–3 轮停滞未破基线时，决策卡温和提供切入 Ultra 的选项。',
+              en: 'Encourages labeling empirical design choices honestly as heuristic rather than inventing fake math, and gently offers an Ultra shift after 2–3 stalled rounds.'
             }
           }
         ],
@@ -803,11 +859,11 @@
         icon: 'sparkles',
         tint: 'purple',
         flag: '--thinking-mode ultra',
-        badge: { zh: '顶会源头突破 · 全学科硬定理', en: 'All-science hard theorems' },
-        title: { zh: 'Ultra 模式：数学优先 + 全人类学科 100% 无界敞开', en: 'Ultra Mode: Math-first & 100% open-universe hard science' },
+        badge: { zh: '跨学科源头破局 · 理论引路，实测为王', en: 'Cross-science · Theory-guided, empirically decided' },
+        title: { zh: 'Ultra 模式：跨学科源头破局 · 理论引路、实测为王（以实际实验为准）', en: 'Ultra Mode: Cross-science breakthroughs—theory guides, real experiments decide' },
         summary: {
-          zh: '零学科白名单、零固定桥接模板、零期刊审美预筛——唯一门槛是写出显式方程或定理，经背靠背盲想、限额精搜、1–3 轮二阶救活与 5 分钟微探针实测验真。',
-          en: 'Zero discipline whitelists, zero rigid bridge menus, zero venue-style pre-filters—admits any science with an explicit equation or theorem, vetted by blind tracks, capped search, 2nd-order rescue, and a 5-min micro-probe.'
+          zh: '借数学与全人类学科硬方程跳出 CS 圈子，同时死守“成败 100% 以实际实验与微探针结果为准”：现实数据偏离理想定理完全正常，实测有效绝不因纸面假设不完美而否定（如实记录偏差本身就是好发现），理论再美实测无效也果断转向。',
+          en: 'Borrows explicit equations and theorems across all sciences to break out of CS groupthink, while 100% of verdicts rest on real runs: deviations between messy data and idealized premises are normal—if it works empirically, keep it and log the deviation as a discovery; if pretty math fails in practice, pivot immediately.'
         },
         command: {
           zh: '/swarm 启动 eureka-research-swarm --thinking-mode ultra --user-seed "试试从最优停时或地震波反演切入尾延迟控制"',
@@ -838,30 +894,30 @@
             icon: 'book',
             tint: 'blue',
             code: '2–3 Queries · Top 3–5 Papers · 1–3R Rescue',
-            title: { zh: 'Agent 限额语义查重 + 1–3 轮建设性二阶救活', en: 'Capped semantic prior-art audit + 1–3 round 2nd-order rescue' },
+            title: { zh: 'Agent 限额语义查重 + 1–3 轮二阶救活与自由结合 3 问', en: 'Capped prior-art audit + 1–3R 2nd-order rescue & 3 outcome checks' },
             desc: {
-              zh: '文献员每候选精搜 2–3 次、研读最相关 3–5 篇识破“换名撞车”；若前人刚发过初版但假设太死，允许 1–3 轮聚焦打磨踩着前人缺陷做二阶理论破局。',
-              en: 'The librarian runs 2–3 semantic queries and reads the top 3–5 papers; promising ideas with rigid prior-art assumptions get 1–3 focused rounds of 2nd-order breakthrough polishing.'
+              zh: '每候选精搜 2–3 次、读最相关 3–5 篇识破换名撞车；不套死板桥接模板，自由结合只验“对得上吗 / 算得动吗 / 打中软肋了吗”，允许 1–3 轮聚焦救活。',
+              en: 'Runs 2–3 semantic queries over top 3–5 papers, checks variable mapping, computability, and bottleneck attack without rigid menus, and polishes 2nd-order rescues in 1–3 rounds.'
             }
           },
           {
             icon: 'wand',
             tint: 'teal',
-            code: '100% Free Combination · 3 Outcome Checks',
-            title: { zh: '结合方式 100% 自由创造，只验 3 个落地拷问', en: '100% free combination checked by 3 outcome questions' },
+            code: 'assumptionDeviations · empiricalTakeaway',
+            title: { zh: '理论引路、实测为王：一切以实际跑分为准，偏差实录即发现', en: 'Theory guides, real runs decide: theory-vs-reality deviations are findings' },
             desc: {
-              zh: '不套死板公式焊接菜单，只核验：① 对得上吗（变量映射与前提松弛）？② 算得动吗（复杂度与近似/预计算技巧）？③ 真打中最强基线的软肋了吗？',
-              en: 'No fixed constructor templates—only checks: (1) Do variables & relaxed premises map? (2) Is the complexity computable? (3) Does it hit the baseline’s actual failure point?'
+              zh: '绝不用死板理论假设绑架实验！离散代码或真实分布偏离理想定理条件时，只要真实实验有效就果断保留并如实记下偏差机理；公式再漂亮但实测不行立刻认账淘汰。',
+              en: 'Never lets textbook assumptions veto working code: when real data deviates from ideal theorems yet gains hold empirically, Eureka keeps the win and logs the deviation as a scientific finding.'
             }
           },
           {
             icon: 'flask',
             tint: 'green',
             code: 'ultra-probe <= 5 min · <= 100 lines',
-            title: { zh: '端上桌前先过“5 分钟百行微探针”玩具实测', en: '5-minute, <=100-line Micro-Sanity Probe before full builds' },
+            title: { zh: '端上桌前先过“5 分钟百行微探针”玩具实测 + 废案打捞箱', en: '5-minute, <=100-line Micro-Sanity Probe & Salvage Box' },
             desc: {
-              zh: '通过理论审视后，先花 3–5 分钟跑 <=100 行的极小受控玩具仿真，把数值发散或性质不成立的纸上谈兵提前筛掉，最后连同废案打捞箱呈交你拍板。',
-              en: 'Runs a <=5-minute, <=100-line controlled toy script first to filter out numerical divergence or vaporware before presenting surviving routes and the Salvage Box.'
+              zh: '先花 3–5 分钟跑 <=100 行极小受控玩具仿真过滤数值发散空谈，将实测过关路线连同底部 3–4 行废案打捞箱透明呈交你拍板。',
+              en: 'Runs a <=5-minute, <=100-line controlled toy probe first to filter out numerical divergence before presenting surviving routes and the transparent Salvage Box.'
             }
           }
         ],
@@ -874,21 +930,53 @@
             }
           },
           {
-            tag: { zh: '同构撞车淘汰', en: 'Saturated collision' },
+            tag: { zh: '实测否决漂亮公式', en: 'Pretty math failed probe' },
             text: {
-              zh: '经典 M/M/1 双阈值分流 —— 限额精搜发现与近两年 3 篇系统论文底层排队公式完全同构。',
-              en: 'Classic M/M/1 dual-threshold split — capped semantic check found 3 recent systems papers with identical underlying equations.'
+              zh: '连续谱拉普拉斯精确求逆限流 —— 纸面界优美，但 5 分钟微探针显示拓扑微抖动下单步重算开销超预算 11 倍，按“实测为王”果断淘汰。',
+              en: 'Exact continuous Laplacian inversion throttling — elegant closed-form bound, but micro-probe measured 11× budget blowup under jitter; dropped empirically.'
             }
           },
           {
-            tag: { zh: '可一句话捞回', en: '1-line rescuable' },
+            tag: { zh: '偏差实录·可捞回', en: 'Deviation logged · rescuable' },
             text: {
-              zh: '孤立子波包无锁批合并（KdV 色散守恒） —— 5 分钟微探针尾延迟降 44%，因极端乱序到达需额外松弛缓冲暂列备选，看好可随时点名捞回。',
-              en: 'KdV soliton wave-packet lock-free batching — cut toy P99 by 44% in micro-probe, parked only due to out-of-order buffer premise; rescue anytime.'
+              zh: '孤立子波包无锁批合并（KdV 色散近似） —— 离散突发流虽偏离连续波假设，微探针尾延迟仍降 44%（已记入理论偏差实录），随时可一句话捞回。',
+              en: 'KdV soliton wave-packet lock-free batching — cut toy P99 by 44% despite discrete bursty arrivals deviating from continuous wave premises; rescue anytime.'
             }
           }
         ]
       }
+    },
+
+    objectiveReviewer: {
+      badge: { zh: '客观无偏 @res-reviewer · 拒绝找茬偏见', en: 'Impartial @res-reviewer · Zero fault-finding bias' },
+      title: {
+        zh: '客观中立科学校准官：中性结果直通 PASS · 0 算力纠偏优先 · 8 赛道专属防漏微卡',
+        en: 'Impartial Scientific Referee: Direct PASS for clean neutral results · 0-compute triage · 8 reviewer-only subtrack cards'
+      },
+      rules: [
+        {
+          zh: '无硬伤与中性结果直通 PASS：局部有效/其余持平、正常精度—耗时折中、坦诚标为 heuristic 的工程经验与干净探索负结果一律客观放行（顺手提醒走 1 行非阻断 [ADVISORY]）。',
+          en: 'Direct PASS when leak-free & honest: partial gains, normal accuracy-latency trade-offs, candid heuristic choices, and clean negative findings pass without nitpicking (minor tips use 1-line [ADVISORY]).'
+        },
+        {
+          zh: '能 0 算力修绝不重跑 GPU：优先分清百分点 pp 与相对 %、补表头单位 ↑/↓，或 0 算力收窄措辞（观察到 / 推测解释 / 已证明）；仅核心主张确缺唯一排他依据时才开单变量补证单。',
+          en: '0-compute calibration first: fixes pp-vs-% / unit headers or calibrates claim tone (observed / hypothesized / proved) with zero GPU reruns; requests extra runs only for one specific confounding variable.'
+        },
+        {
+          zh: '8 类高频赛道防漏微卡仅挂在 @res-reviewer 侧按需查阅（07-reviewer-subtrack-checks.md），绝不给前方探索团队增加前置包袱：',
+          en: '8 high-frequency subtrack check-cards live exclusively on @res-reviewer on demand (07-reviewer-subtrack-checks.md), adding zero upfront burden to explorers:'
+        }
+      ],
+      subtracks: [
+        'llm-agent',
+        'search-evo-mo',
+        'rare-event-uncertainty',
+        'physics-ai4sci',
+        'multimodal-gen-video',
+        'graph-equivariance',
+        'rl-multiagent-online',
+        'trust-privacy-unlearning'
+      ]
     },
 
     sixBridges: [
@@ -1538,23 +1626,23 @@
         handle: '@res-reviewer',
         group: 'audit',
         icon: 'shield',
-        tint: 'red',
+        tint: 'teal',
         skillDir: 'plugin/skills/eureka-research-swarm-reviewer',
-        title: { zh: '审稿员', en: 'Reviewer' },
+        title: { zh: '客观校准审稿员', en: 'Objective Referee' },
         summary: {
-          zh: '只能写审稿意见，改不了任何代码。专门检查：对比公不公平、最差情况有没有变差、有没有虚报。',
-          en: 'Can only write reviews—never code. Checks that comparisons are fair, the worst case didn’t get worse, and nothing is overstated.'
+          zh: '不吹黑哨、不硬挑刺：无硬伤与中性结果干脆放行 PASS，优先 0 算力纠偏，独享 8 类细分赛道按需防漏微卡。',
+          en: 'Zero fault-finding bias: passes leak-free neutral/trade-off results directly, prioritizes 0-compute calibration, and holds 8 reviewer-only subtrack cards.'
         },
         duty: {
-          zh: '每一轮写一份不超过 20 行的检查清单：考题数量对不对、对手资源是否一样、最差情况有没有变差、有没有从多次结果里挑最好的拼凑。连续 3 次不通过会自动升级处理。',
-          en: 'Writes a checklist of no more than 20 lines every round: the same number of test cases, equal resources for rivals, no worse worst case, no cherry-picking the best run. Three rejections in a row escalate automatically.'
+          zh: '只能写审稿意见、改不了任何代码。每轮出具 <=20 行客观校准单：只要考卷未泄漏、对比公平、结论没吹过头，哪怕是局部有效、精度—延迟正常折中、坦诚标为 heuristic 的设计或干净负结果也干脆签发 PASS（细节优化附 1 行非阻断 [ADVISORY]）；需纠偏时优先 0 算力修呈现（pp vs %）或收窄措辞，收敛期按需查阅专属 8 赛道防漏微卡。',
+          en: 'Can only write <=20-line calibration receipts—never code. Whenever the sealed test set is intact, rivals are fair, and claims match evidence—including partial gains, normal latency trade-offs, honest heuristic choices, or clean negative results—it issues PASS directly (with optional 1-line non-blocking [ADVISORY]), prefers 0-compute fixes first, and checks 8 subtrack micro-cards on demand.'
         },
         allow: 'work/reviews/**',
         deny: '** (everything except work/reviews/)',
         canEdit: { zh: '只有审稿意见文件夹（work/reviews/）', en: 'Only the reviews folder (work/reviews/)' },
         offLimits: { zh: '除审稿意见以外的一切文件', en: 'Everything except reviews' },
-        signoff: { zh: '给出结论：通过 / 不通过 / 升级处理', en: 'Gives a verdict: pass, reject or escalate' },
-        stopCode: 'VERDICT: PASS | REJECT | ESCALATE'
+        signoff: { zh: '客观裁决：直通 PASS（可附 [ADVISORY]）/ 0 算力收窄主张 / 单变量补证 / 修实现', en: 'Objective verdict: PASS (+[ADVISORY]) / 0-compute claim calibration / 1-variable evidence / rework' },
+        stopCode: 'VERDICT: PASS | DOWNGRADE_CLAIM | NEEDS_MORE_EVIDENCE | REWORK_IMPL'
       },
       {
         id: 'fw-reproducer',
@@ -2551,7 +2639,7 @@
         '   在 `~/.eureka-research-swarm-src` 里运行 `node install.mjs`；如果我当前打开了一个项目，再运行 `node install.mjs --workspace "<当前项目的绝对路径>"`。',
         '   然后运行 `node install.mjs --doctor`，确认所有检查都是 `[PASS]`。我以前积累的经验库和结果报告都会保留。',
         '',
-        '4. 告诉我：装好的版本号、自检结果，以及在我现在用的这个工具里，怎么用一句话开始一个课题。请各给一个例子：默认的 Standard 稳健模式、冲刺跨学科源头突破的 Ultra 模式，以及可以挂机过夜的全自动模式。'
+        '4. 告诉我：装好的版本号、自检结果，以及在我现在用的这个工具里，怎么用一句话开始一个课题。请各给一个例子：轻装多探索的 Lite 模式、默认前松后实的 Standard 模式、跨学科“理论引路、实测为王”的 Ultra 模式，以及可以挂机过夜的全自动模式。'
       ].join('\n'),
 
       en: [
@@ -2570,7 +2658,7 @@
         '   Inside `~/.eureka-research-swarm-src`, run `node install.mjs`. If I have a project open, also run `node install.mjs --workspace "<absolute path of the current project>"`.',
         '   Then run `node install.mjs --doctor` and confirm every check shows `[PASS]`. My existing knowledge base and results reports are kept.',
         '',
-        '4. Tell me the installed version, the self-check result, and how to start a project with one sentence in the tool I’m using right now. Give examples for default Standard mode, cross-science Ultra mode (--thinking-mode ultra), and fully automatic overnight mode.'
+        '4. Tell me the installed version, the self-check result, and how to start a project with one sentence in the tool I’m using right now. Give examples for lightweight Lite mode (--thinking-mode lite), default balanced Standard mode, cross-science empirical-first Ultra mode (--thinking-mode ultra), and fully automatic overnight mode.'
       ].join('\n')
     },
 

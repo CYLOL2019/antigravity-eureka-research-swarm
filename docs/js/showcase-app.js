@@ -1,4 +1,4 @@
-/* Eureka Research Swarm v2.9.0 — showcase interactions (classic <script defer>; works from file:// and GitHub Pages; DOM built with textContent only) */
+/* Eureka Research Swarm v2.9.1 — showcase interactions (classic <script defer>; works from file:// and GitHub Pages; DOM built with textContent only) */
 (function () {
   'use strict';
 
@@ -263,11 +263,14 @@
   var observedSegmentedBars = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
   var segmentedResizeObserver = null;
 
-  function syncCapsuleThumb(bar) {
+  function syncCapsuleThumb(bar, instant) {
     if (!bar) return;
     var thumb = bar.querySelector('.capsule-thumb');
     var activeBtn = bar.querySelector('.seg-btn.is-active');
     if (!thumb || !activeBtn) return;
+    if (instant && thumb.style) {
+      thumb.style.transition = 'none';
+    }
     var x = activeBtn.offsetLeft;
     var y = activeBtn.offsetTop !== undefined ? activeBtn.offsetTop : 3;
     var w = activeBtn.offsetWidth;
@@ -289,6 +292,12 @@
     if (w > 0) {
       bar.classList.add('is-synced');
     }
+    if (instant && thumb.style) {
+      thumb.classList.remove('is-morphing');
+      void thumb.offsetWidth;
+      thumb.style.transition = '';
+      return;
+    }
     /* Liquid "jelly" stretch while the droplet travels to a new segment */
     if ((prevX && prevX !== x + 'px') || (prevY && prevY !== y + 'px')) {
       thumb.classList.remove('is-morphing');
@@ -304,7 +313,7 @@
     var bars = document.querySelectorAll('.liquid-segmented');
     for (var i = 0; i < bars.length; i += 1) {
       observeSegmentedBar(bars[i]);
-      syncCapsuleThumb(bars[i]);
+      syncCapsuleThumb(bars[i], true);
     }
     syncDockThumb();
   }
@@ -316,7 +325,7 @@
       if (!segmentedResizeObserver) {
         segmentedResizeObserver = new window.ResizeObserver(function (entries) {
           for (var i = 0; i < entries.length; i += 1) {
-            syncCapsuleThumb(entries[i].target);
+            syncCapsuleThumb(entries[i].target, true);
           }
         });
       }
@@ -887,17 +896,29 @@
     }, PHASE_AUTOPLAY_MS);
   }
 
-  /* v2.9.0 Dual Thinking Modes (Standard <-> Ultra) & Phased 6-Bridge Radar */
+  /* v2.9.1 3-Tier Thinking Modes (Lite / Standard / Ultra), 6-Bridge Radar & Objective Reviewer */
+  function normalizeThinkingModeKey(raw) {
+    if (raw === 'lite' || raw === 'ultra') return raw;
+    return 'standard';
+  }
+
+  function thinkingModeTone(modeKey) {
+    if (modeKey === 'lite') return 'teal';
+    if (modeKey === 'ultra') return 'purple';
+    return 'blue';
+  }
+
   function renderThinkingAndBridges() {
     if (!DATA.thinkingModes || !DATA.sixBridges) return;
     var lang = state.lang;
-    var modeKey = state.thinkingMode === 'ultra' ? 'ultra' : 'standard';
+    var modeKey = normalizeThinkingModeKey(state.thinkingMode);
     var mode = DATA.thinkingModes[modeKey] || DATA.thinkingModes.standard;
 
     ensureSegmentedButtons(
       document.getElementById('thinking-mode-tabs'),
       'data-thinking-mode',
       [
+        { val: 'lite', key: 'thinking.tabLite' },
         { val: 'standard', key: 'thinking.tabStandard' },
         { val: 'ultra', key: 'thinking.tabUltra' }
       ],
@@ -916,7 +937,7 @@
       mHead.appendChild(squircle(mode.icon, mode.tint, 'lg'));
       var mTitles = el('div', 'ei-thinking-card-titles');
       var mMeta = el('div', 'ei-thinking-meta-row');
-      mMeta.appendChild(capsule(pick(mode.badge, lang), modeKey === 'ultra' ? 'purple' : 'blue'));
+      mMeta.appendChild(capsule(pick(mode.badge, lang), thinkingModeTone(modeKey)));
       mMeta.appendChild(el('code', 'ei-thinking-flag', mode.flag));
       mTitles.appendChild(mMeta);
       mTitles.appendChild(el('h4', 'ei-thinking-card-title', pick(mode.title, lang)));
@@ -949,7 +970,16 @@
       }
       modeCard.appendChild(pList);
 
-      if (modeKey === 'standard') {
+      if (modeKey === 'lite') {
+        var liteShiftWrap = el('div', 'ei-gearshift-row');
+        var liteShiftBtn = el('button', 'liquid-btn liquid-btn-sm ei-gearshift-btn ei-gearshift-btn--teal');
+        liteShiftBtn.type = 'button';
+        liteShiftBtn.setAttribute('data-thinking-mode', 'standard');
+        liteShiftBtn.appendChild(icon('compass'));
+        liteShiftBtn.appendChild(el('span', null, t('thinking.gearShiftLiteBtn')));
+        liteShiftWrap.appendChild(liteShiftBtn);
+        modeCard.appendChild(liteShiftWrap);
+      } else if (modeKey === 'standard') {
         var shiftWrap = el('div', 'ei-gearshift-row');
         var shiftBtn = el('button', 'liquid-btn liquid-btn-sm ei-gearshift-btn');
         shiftBtn.type = 'button';
@@ -1045,6 +1075,41 @@
       detail.appendChild(act);
 
       rBody.appendChild(detail);
+
+      if (DATA.objectiveReviewer) {
+        var rev = DATA.objectiveReviewer;
+        var revBox = el('div', 'ei-reviewer-box');
+        revBox.id = 'objective-reviewer-callout';
+
+        var revHead = el('div', 'ei-reviewer-head');
+        revHead.appendChild(squircle('shield', 'teal', 'xs'));
+        revHead.appendChild(capsule(pick(rev.badge, lang), 'teal'));
+        revBox.appendChild(revHead);
+
+        revBox.appendChild(el('h5', 'ei-reviewer-title', pick(rev.title, lang)));
+
+        if (rev.rules && rev.rules.length) {
+          var rList = el('ul', 'ei-reviewer-rules');
+          for (var rr = 0; rr < rev.rules.length; rr += 1) {
+            var rItem = el('li', 'ei-reviewer-rule');
+            rItem.appendChild(icon('check'));
+            rItem.appendChild(el('span', null, pick(rev.rules[rr], lang)));
+            rList.appendChild(rItem);
+          }
+          revBox.appendChild(rList);
+        }
+
+        if (rev.subtracks && rev.subtracks.length) {
+          revBox.appendChild(label(t('thinking.reviewerSubtrackLabel')));
+          var chipWrap = el('div', 'ei-subtrack-chips');
+          for (var st = 0; st < rev.subtracks.length; st += 1) {
+            chipWrap.appendChild(el('code', 'ei-subtrack-chip', rev.subtracks[st]));
+          }
+          revBox.appendChild(chipWrap);
+        }
+
+        rBody.appendChild(revBox);
+      }
     }
   }
 
@@ -1923,18 +1988,20 @@
 
       var thinkBtn = target.closest('[data-thinking-mode]');
       if (thinkBtn) {
-        var nextMode = thinkBtn.getAttribute('data-thinking-mode') === 'ultra' ? 'ultra' : 'standard';
+        var nextMode = normalizeThinkingModeKey(thinkBtn.getAttribute('data-thinking-mode'));
         if (nextMode !== state.thinkingMode) {
           state.thinkingMode = nextMode;
           renderThinkingAndBridges();
-          centerActivePillHorizontally(document.getElementById('thinking-mode-tabs'), thinkBtn);
+          var thinkBar = document.getElementById('thinking-mode-tabs');
+          var activeThinkTab = thinkBar ? thinkBar.querySelector('[data-thinking-mode="' + nextMode + '"]') : null;
+          centerActivePillHorizontally(thinkBar, activeThinkTab || thinkBtn);
         }
         return;
       }
 
       var copyThinkBtn = target.closest('[data-copy-thinking-mode]');
       if (copyThinkBtn && DATA.thinkingModes) {
-        var mKey = copyThinkBtn.getAttribute('data-copy-thinking-mode') === 'ultra' ? 'ultra' : 'standard';
+        var mKey = normalizeThinkingModeKey(copyThinkBtn.getAttribute('data-copy-thinking-mode'));
         var mObj = DATA.thinkingModes[mKey];
         if (mObj) {
           copyTextUniversal(pick(mObj.command, state.lang), 'toast.copiedThinking');
