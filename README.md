@@ -1,11 +1,11 @@
-# Eureka Research Swarm (`antigravity-eureka-research-swarm` v2.9.0)
+# Eureka Research Swarm (`antigravity-eureka-research-swarm` v2.9.1)
 
-> **Eureka Research · 通吃 9 大 CLI 与 AI 编辑器的「`standard / ultra` 双思考模式（数学优先与全学科无界硬定理源头创新 × `5` 分钟微探针 × 废案打捞箱）× 分阶段六座证据桥系统完备性雷达」、标准化高内聚 32 模块无环架构、「实证执行门禁与 `raw/` 防占位死锁 × 单一声明式工作区权属策略 × 并发活跃同伴归属零误报 × 三态存活心跳裁决」、「启用前极速查更 → 一键自升级 → 多端自动重启/多模块常驻 MCP 热转发」科研集群、「横向课题广度 × 纵向方法深挖」动态平衡引擎、统一零 CDN 离线交互式实验面板（`explore.html`）、服务器多课题实时 Web 门户、静默架构自诊断黑匣子与双层科学家认知进化军团**  
-> *Universal Cross-CLI & Cross-IDE Autonomous Zero-Trust Computer Science Research Swarm with Dual Thinking Modes (`--thinking-mode <standard|ultra>`: Diagnostic-First `M1` & Anti-Homogeneity Matrix in `standard`; Math-First & Open-Universe All-Science Hard-Theorem Transfer, Back-to-Back Blind Ideation, Capped Semantic Prior-Art Audit, `1~3`-Round 2nd-Order Rescue, Free-Combination 3-Outcome Check, `5-Min` Micro-Sanity Probe & Salvage Box in `ultra`), Phased 6-Bridge Epistemic Completeness Radar (`B1..B6` post-`beatSota`), Standardized 32-Module Acyclic Architecture (`CYCLES: []`), Empirical Execution Gate & Raw-Evidence Anti-Deadlock Policy, Single-Source Declarative Workspace Policy & Active-Peer Concurrent Attribution, 3-State Swarm Liveness & Multi-Module stdio MCP Hot-Forwarding, Startup Fast Update Check (`Commit SHA + Version`), Recommended 1-Click Self-Upgrade & Multi-Host Auto-Restart / Zero-Retype Handoff, Unbiased 2D Research Exploration Balance, Unified Zero-CDN Offline Interactive Experiment Explorer (`explore.html`), Live Multi-Topic Server Web Portal, Silent 8-Dimension Swarm Self-Diagnostics, Session-Sticky Auto-Recall, Dual-Loop `@user-liaison <-> @res-controller` Architecture, Two-Layer Scientist Wisdom Evolution & Dual-Mode Decision Gates (v2.9.0)*
+> **Eureka Research · 通吃 9 大 CLI 与 AI 编辑器的「`lite / standard / ultra` 三档思考模式（轻装大胆多探索 × 前松后实完备收敛 × 理论引路、实测为王跨学科源头创新 + 废案打捞箱）× 客观无偏审稿校准官（中性结果直通 `PASS` + 审稿人专属 8 赛道防漏微卡）× 分阶段六座证据桥系统完备性雷达」、标准化高内聚单向无环架构、「实证执行门禁与 `raw/` 防占位死锁 × 单一声明式工作区权属策略 × 并发活跃同伴归属零误报 × 三态存活心跳裁决」、「启用前极速查更 → 一键自升级 → 多端自动重启/多模块常驻 MCP 热转发」科研集群、「横向课题广度 × 纵向方法深挖」动态平衡引擎、统一零 CDN 离线交互式实验面板（`explore.html`）、服务器多课题实时 Web 门户、静默架构自诊断黑匣子与双层科学家认知进化军团**  
+> *Universal Cross-CLI & Cross-IDE Autonomous Zero-Trust Computer Science Research Swarm with 3-Tier Thinking Modes (`--thinking-mode <lite|standard|ultra>`: High-Freedom Multi-Route Exploration in `lite`; Loose-Early / Rigorous-Late `splitUnit`, Full-Denominator & Full-Chain Cost Completeness with Honest `heuristic` Tagging in `standard`; Theory-Guided, Empirically-Decided Open-Universe Hard-Theorem Transfer, `5-Min` Micro-Sanity Probe, Theory-vs-Reality Deviation Logging & Salvage Box in `ultra`), Impartial Objective `@res-reviewer` Calibration (`0` Fault-Finding Bias, Direct `PASS` for Clean Neutral/Trade-Off/Negative Results, Non-Blocking `[ADVISORY]`, `0`-Compute Fix Triage & Reviewer-Only 8-Subtrack Rigor Cards), Phased 6-Bridge Epistemic Completeness Radar (`B1..B6` post-`beatSota`), Standardized Acyclic Architecture (`CYCLES: []`), Empirical Execution Gate, Single-Source Declarative Workspace Policy, 3-State Swarm Liveness & Multi-Module stdio MCP Hot-Forwarding, Startup Fast Update Check (`Commit SHA + Version`), Recommended 1-Click Self-Upgrade & Multi-Host Auto-Restart / Zero-Retype Handoff, Unbiased 2D Research Exploration Balance, Unified Zero-CDN Offline Interactive Experiment Explorer (`explore.html`), Live Multi-Topic Server Web Portal, Silent 8-Dimension Swarm Self-Diagnostics, Session-Sticky Auto-Recall, Dual-Loop `@user-liaison <-> @res-controller` Architecture, Two-Layer Scientist Wisdom Evolution & Dual-Mode Decision Gates (v2.9.1)*
 
 [![CI](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v2.9.0-2563EB.svg)](./plugin/plugin.json)
-[![Hosts](https://img.shields.io/badge/Hosts-Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20Gemini%20%7C%20Cursor%20%7C%20VSCode%20%7C%20Windsurf%20%7C%20OpenCode%20%7C%20Roo-7C3AED.svg)](#2-quick-start--九大平台一键安装升级双模切换与跨机器认知同步)
+[![Version](https://img.shields.io/badge/Version-v2.9.1-2563EB.svg)](./plugin/plugin.json)
+[![Hosts](https://img.shields.io/badge/Hosts-Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20Gemini%20%7C%20Cursor%20%7C%20VSCode%20%7C%20Windsurf%20%7C%20OpenCode%20%7C%20Roo-7C3AED.svg)](#2-quick-start--九大平台一键安装升级三档切换与跨机器认知同步)
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-339933.svg)](https://nodejs.org/)
 
@@ -13,16 +13,21 @@
 
 ---
 
-## 1. Overview / 项目定位与 `v2.9.0` 全平台进化亮点
+## 1. Overview / 项目定位与 `v2.9.1` 全平台进化亮点
 
-**Eureka Research Swarm (`eureka-research-swarm` v2.9.0)** 是面向计算机科学（CS）全领域的全自动零信任科研多智能体系统。仓库仅维护**唯一一套 `15+1` 角色技能与纯 Node.js（`>=20`）零外部依赖高内聚模块化内核（`32` 个单向无环模块 `CYCLES: []`，零复制文件膨胀）**，支持**`standard / ultra` 双思考模式无缝升降档与分阶段六座证据桥完备性闭环**、**启用前 `<=1.2s` 极速查更与一键无损升级自动重启续跑**，让科研军团每轮零 Token 实时同步导师/学生/论文执笔三层交互式实验门户，越做课题越聪明，并在遇到框架自身 Bug 时自动留存脱敏黑匣子工单：
+**Eureka Research Swarm (`eureka-research-swarm` v2.9.1)** 是面向计算机科学（CS）全领域的全自动零信任科研多智能体系统。仓库仅维护**唯一一套 `15+1` 角色技能与纯 Node.js（`>=20`）零外部依赖高内聚模块化内核（单向无环架构 `CYCLES: []`，零复制文件膨胀）**，支持**`lite / standard / ultra` 三档思考模式自由切换、去找茬偏见的客观无偏审稿校准与分阶段六座证据桥完备性闭环**、**启用前 `<=1.2s` 极速查更与一键无损升级自动重启续跑**，让科研军团每轮零 Token 实时同步导师/学生/论文执笔三层交互式实验门户，越做课题越聪明，并在遇到框架自身 Bug 时自动留存脱敏黑匣子工单：
 
-1. **`v2.9.0` 可升降档双思考模式（`--thinking-mode <standard|ultra>`，默认 `standard`）× 无界跨学科与数学源头创新引擎 × 分阶段「六座证据桥」系统完备性雷达**：
-   - **无缝双思考档位升降档联动**：日常默认跑 **`standard` 模式**（节奏快、开销省、稳健高效）；随时可通过 `--thinking-mode ultra` 或自然语言（*“开启 ultra 模式 / 冲顶刊顶会跨界思考”*）启动 **`ultra` 模式**；当 `standard` 连续 `2~3` 轮常规迭代停滞未破基线时，系统自动评估并在 `DECISION_BRIEF.md` 决策卡推荐一键升档 `ultra` 跨界破局。
-   - **`ultra` 模式（`lib-ultra-transfer.mjs` · 零思维枷锁 · 理论与代码双落地）**：① **双入口启动 + 脱壳抽象 → `2~3` 路背靠背错位盲想**（支持全自动寻宝 + `--user-seed` 顺着你的半截直觉深推；先擦除 CS 业务行话还原纯数学/动力学结构矛盾，再并行开启 `math_foundation` 纯数学本源 + `cross_science` 跨自然科学/工程硬理论 + `user_seed` 用户灵感独立盲想，防单模型同质化撞车）；② **数学优先 + 全人类学科 100% 敞开（零学科白名单、零顶会风格预设）**——唯一准入证是原领域必须写出显式**方程、定理、守恒律、不变量或形式界**，对“模仿灰狼捕食”类无方程伪仿生比喻一票否决（`PSEUDO_BIONIC_METAPHOR_REJECTED`）；③ **100% 自由结合创造（零固定桥接构造器菜单）**——只验 3 个落地结果拷问：**对得上吗**（变量映射与前提松弛）、**算得动吗**（时空复杂度与近似/预计算）、**打中病根了吗**（直击当前基线具体软肋）；④ **Agent 原生限额语义查重 + `1~3` 轮建设性二阶救活**——`@res-librarian` 每条候选精搜 `2~3` 次核心词组、研读最相关 `3~5` 篇论文判定蓝海（`green_ocean`）/ 二阶破局（`second_order_breakthrough`）/ 饱和淘汰（`saturated_reject`），对高潜力但初版假设过死的路线允许 `@res-methodologist`、`@res-lead` 与 `@res-librarian` 进行 `1~3` 轮聚焦打磨；⑤ **`5` 分钟 `<=100` 行微探针（`ultra-probe`）+ 带「废案打捞箱」的透明决策卡**——`@res-specialist` 先在极小玩具环境实测筛掉数值发散空谈，端出 `2~3` 条精锐跨界路线并在底部附 `3~4` 行**《废案打捞箱》**供你随时一句话捞回大胆脑洞。
-   - **`standard` 模式认识论硬化与双模共享「分阶段六座证据桥完备性雷达」（`lib-epistemic-design.mjs`）**：① **先诊断真病根（`M1`）+ 真实三态反事实路由**（`--if-supports` / `--if-falsifies` / `--shared-zone`，根治假反事实复读假设漏洞，同时将 `Q1~Q4` 透镜与 `M2~M7` 高巧思原型作为纯启发灵感库而非强制单选框）；② **反同质化矩阵门禁**（`freeze-matrix` 在并行分支 `k >= 2` 时自动拦截扎堆同一层同一位点换汤不换药微调 `HOMOGENEOUS_SEARCH_BRANCHES_REJECTED`）；③ **分阶段六座证据桥雷达（`B1..B6`）**——未破基线前仅守 `Q2` 防捷径底线轻装冲刺；一旦突破基线（`beatSota`），账本以 `0` 额外文书开销按五类主贡献动态扫描 **B1 问题与防捷径效度（`Q1/Q2`）**、**B2 同条件增强最近基线（`E1`）**、**B3 等容量平滑替代消融与防筛选旁损（`A1/A2/A3`）**、**B4 多籽方差与考卷零缩水（`R1`）**、**B5 全周期回本成本（`E2/E4`）** 与 **B6 最弱子群及收益反转边界（`E3/R2`）**，指导 `evidence` 轮精准补齐顶会审稿死穴，结题时由 `@res-curator` 将跨学科同构骨架与成立前提锁沉淀回 `~/.eureka-research-swarm/wisdom/`。
+1. **`v2.9.0..v2.9.1` 可自由升降三档思考模式（`--thinking-mode <lite|standard|ultra>`，默认 `standard`）×「理论引路、实测为王」无界跨学科创新 × 客观无偏 `@res-reviewer` 校准与分阶段六桥雷达**：
+   - **`lite / standard / ultra` 三档梯次分明，科研先保探索活力、随时一句话无缝切档**：
+     - **`lite` 模式（轻装多探索 · 大胆试错不怕败）**：沿用最清爽轻快的探索节奏，仅保留防作弊硬底线（测试集 `n_test === canonicalTestCount` 不缩水、零偷看测试集、并行分支反同质化不撞车），**零额外前置设计门槛**，鼓励多路大胆试探、快速败、快速换招，最快跑出多组真实实验信号。
+     - **`standard` 模式（默认均衡档 · 前松后实）**：**未破基线探索期与 `lite` 一样放手试探、不卡脖子**（先跑 `M1` 最小探针诊断真病根，`Q1~Q4 / M2~M7` 仅作纯启发灵感库，`freeze-matrix` 拦同层同位点换皮微调 `HOMOGENEOUS_SEARCH_BRANCHES_REJECTED` 并写实三态反事实路由）；**在底座 `R0` 与破基线（`beatSota`）收敛期**温柔补齐关键实验完备性——**`splitUnit` 泛化切分对齐**（样本级 vs 同实体/同源/跨时间隔离）、**弃答/解析失败全分母透明**、**含重试/多轮上下文/峰值显存的全口径成本**与**最简基线对照**；工程经验选择**鼓励坦诚标为启发式（`heuristic`）**，绝不逼 AI 事后硬编伪数学理由。
+     - **`ultra` 模式（跨学科源头创新 · 明确确立「理论引路、实测为王（以实际情况为准）」）**：支持全自动寻宝 + `--user-seed` 半句直觉双入口 → 擦除 CS 行话还原纯数学/结构矛盾 → `2~3` 路背靠背盲想（`math_foundation` + `cross_science` + `user_seed`）→ 全人类学科 100% 无界准入显式方程/定理/守恒律（一票否决无方程伪仿生 `PSEUDO_BIONIC_METAPHOR_REJECTED`）→ `@res-librarian` 限额语义查重（`2~3` 次精搜、读 `3~5` 篇）+ `1~3` 轮二阶救活 + 100% 自由结合 3 问校验 → `@res-specialist` `5` 分钟 `<=100` 行微探针（`ultra-probe`）与底部 `3~4` 行**《废案打捞箱》**。**核心铁律：数学与跨界理论只管提供灵感跳出 CS 圈子，成败 100% 以实际实验与微探针结果为准**——现实数据/离散代码与理想定理存在偏差完全正常：**实测有效绝不因纸面假设不完美而否定**（如实记录理论与实际的偏差 `assumptionDeviations / empiricalTakeaway` 本身即是高质量科学发现）；**纸面公式再漂亮但实测无效也果断认账转向**！`lite / standard` 连滞 `2~3` 轮时决策卡仅做温和升档建议，绝不强迫。
+   - **重塑客观中立 `@res-reviewer`（根除提示词诱导的负面挑刺偏见）+ 审稿人专属 8 赛道按需微卡（`lib-experimental-rigor.mjs` + `07-reviewer-subtrack-checks.md`）**：
+     - **不吹黑哨、绝不为了问问题而硬凑修改意见**：只要测试集守恒无泄漏、对照公平、结论分寸与实测一致，**干脆利落签发 `VERDICT: PASS`**；对局部有效/其余持平的中性结果、精度与延迟正常折中、坦诚标为 `heuristic` 的工程设计、`ultra` 理论—实际偏差实录及干净探索负结果**零负面滤镜平视放行 `PASS`**；不影响核心结论立住的顺手细节提醒一律附 `1` 行非阻断 **`[ADVISORY]`** 绝不拦停研发节奏。
+     - **三级轻重纠偏分流（能 `0` 算力修绝不重跑 GPU）**：① `0` 算力修呈现（分清绝对百分点 `pp` 与相对增幅 `%`、补齐表头单位与 `↑/↓`、拆开同行混拼配置）；② `0` 算力收窄分寸（`VERDICT: DOWNGRADE_CLAIM`，区分「观察到 / 推测解释 / 已证明」三档语气并写实失效边界，拒绝“未来扩大规模”空话）；③ 仅收敛期核心主张确缺唯一关键排他依据时发 `VERDICT: NEEDS_MORE_EVIDENCE`（必须精确到单一控制变量，严禁“需加强实验/多补数据集”模糊废话）。
+     - **8 类高频细分赛道防漏微卡仅挂载在 `@res-reviewer` 侧按需核对**（`rigor-check --subtrack <llm-agent|search-evo-mo|rare-event-uncertainty|physics-ai4sci|multimodal-gen-video|graph-equivariance|rl-multiagent-online|trust-privacy-unlearning>`），前方探索与开发角色零前置包袱；配合破基线后动态开启的**分阶段六座证据桥完备性雷达（`B1..B6`）**，既保住早期大胆试错活力，又让终局成果扎实经得起推敲。
 2. **`v2.8.0..v2.8.1` 标准化高内聚单向无环架构（`CYCLES: []`）× 实证执行门禁与 `raw/` 防占位死锁 × 单一声明式工作区权属与官方 CLI `accepted-trees` 锚定 × 三态存活心跳与多模块常驻 MCP 热转发**：
-   - **高内聚单向无环内核拆分 + 永久防膨胀架构门禁**：将科研账本、实证门禁与便携看板内核拆分为职责单一的领域模块（`lib-evidence-policy`、`lib-workspace-policy`、`lib-ledger-budget`、`lib-workspace-layout`、`lib-topic-memory`、`lib-board-store`、`lib-worktree-sandbox`、`lib-swarm-reactor`）与薄入口门面（`research-ledger-cli`、`swarm-mcp-server`），100% 保持导出符号与 `<15ms` 热路径性能一致，并由 `validate-plugin.mjs` 自动执行三色 DFS 零循环、分层纯度、模块行数天花板与 15 角色注册表同源校验。
+   - **高内聚单向无环内核拆分 + 永久防膨胀架构门禁**：将科研账本、实证门禁与便携看板内核拆分为职责单一的领域模块（`lib-experimental-rigor`、`lib-epistemic-design`、`lib-ultra-transfer`、`lib-evidence-policy`、`lib-workspace-policy`、`lib-ledger-budget`、`lib-workspace-layout`、`lib-topic-memory`、`lib-board-store`、`lib-worktree-sandbox`、`lib-swarm-reactor`）与薄入口门面（`research-ledger-cli`、`swarm-mcp-server`），100% 保持导出符号与 `<15ms` 热路径性能一致，并由 `validate-plugin.mjs` 自动执行三色 DFS 零循环、分层纯度、模块行数天花板与 15 角色注册表同源校验。
    - **实证执行门禁（`lib-evidence-policy.mjs`）、`raw/` 防占位死锁与 Codex 全别名租约护栏**：物理禁止向只增证据区 `raw/**` 误写可执行脚本（`RAW_DIR_FORBIDS_EXECUTABLE_SCRIPTS`）或 `{"status":"STARTED|STAGED"}` 占位 JSON（`RAW_DIR_FORBIDS_STAGING_PLACEHOLDER`）；封堵 Specialist「只写 runner 脚本未跑实证便空手报 `STARTED/STAGED` 退场」三大漏洞（含 Codex 通用 `SubagentStop` 活跃回合绑定与 Mode A 重试失败看板显式告警 `[DELIVERY_CONTRACT_UNMET]`），同步扩展 Codex 五大 Shell 工具别名（`Bash|exec_command|shell|shell_command|local_shell`）前台租约硬锁与外环 `swarm_wait` 静默续调协议。
    - **单一声明式工作区策略（`lib-workspace-policy.mjs`）、控制面防套娃护栏与官方 CLI `accepted-trees` 锚定**：物理拦截在 `.eureka-research-swarm/**` 控制面内嵌套初始化工作区（`NESTED_CONTROL_PLANE_WORKSPACE_FORBIDDEN`）；`project-init`、`doc init`、`portal build --deliverables` 与 `memory export-lineage` 官方 CLI 落盘自动锚定 `accepted-trees`，结合活跃同伴并发写入自动晋升（`PEER_CONCURRENT_ARTIFACT_ACCEPTED`），实现 **`0` `AMBIGUOUS_ATTRIBUTION_PRESERVED` P1 误报**，同时对 Tier-0 全局不变量篡改执行 100% 字节级回滚。
    - **标准化三态存活心跳（`HEALTHY_WORKING` / `RECOVERABLE_IDLE_QUEUE` / `GENUINE_STALL`）与多模块 stdio MCP 热转发**：长时实验只要存在存活子进程 PID 或 `work/**` / `board/logs/*.log` 字节推进即判定健康运行（`0` `SWARM_WAIT_STALL_DETECTED` 误报），空闲漏跑的未读 CLI `@mention` 队列在心跳边界自动唤醒自愈，且 `swarm-mcp-server --mcp` 自动追踪 `plugin/hooks/*.mjs` 全模块指纹实现任一 `lib-*.mjs` 热更新后的无感进程热转发。
@@ -62,7 +67,7 @@
 
 ---
 
-## 2. Quick Start / 九大平台一键安装升级、双模切换与跨机器认知同步
+## 2. Quick Start / 九大平台一键安装升级、三档切换与跨机器认知同步
 
 ### 2.1 一键安装 / 拉取最新 GitHub 版热升级、体检与无痕卸载
 
@@ -98,10 +103,12 @@ node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs retro export
 node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs retro import --in my-wisdom.json
 node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs retro promote --id M-19 --to-plugin
 
-# 5) v2.9.0 双思考模式（standard | ultra）升降档、无界跨界硬定理脑暴、5 分钟微探针与六桥完备性检查
+# 5) v2.9.1 三档思考模式（lite | standard | ultra）切换、理论引路实测为王跨界脑暴、5 分钟微探针与审稿人专属客观校准检查
+node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs project-init --thinking-mode lite --topic T1 --title "轻装多路快速试错"
 node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs project-init --thinking-mode ultra --topic T1 --title "跨学科尾延迟控制"
 node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs brainstorm --topic T1 --thinking-mode ultra --file work/plan/ultra-session.json --json
-node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs ultra-probe --topic T1 --candidate U1 --duration-sec 180 --lines 72 --passed true --signal "玩具高偏斜队列 P99 下降 41% 且数值稳定" --json
+node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs ultra-probe --topic T1 --candidate U1 --duration-sec 180 --lines 72 --passed true --signal "玩具高偏斜队列 P99 下降 41%，记录离散到达与连续假设偏差" --json
+node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs rigor-check --topic T1 --thinking-mode standard --subtrack llm-agent --json
 node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs memory query --type checklist --topic T1 --contribution-type systems
 
 # 6) Swarm 架构自诊断黑匣子查询与游标确认（平时静默，捕获框架异常时查看脱敏 SWARM_BUG_REPORT.md）
@@ -143,12 +150,12 @@ flowchart LR
 flowchart LR
     W[("~/.eureka-research-swarm/wisdom/<br/>Layer 1: 01-methodology (<=36 大白话招式)<br/>Layer 2: 02-knowledge-base (四级金字塔)<br/>createdAt/updatedAt >180d 陈旧待复验")]
     W -->|"<5ms retro query [--transfer]<br/>+ <=42行自动注入"| P0
-    P0["Phase 0 轻骑兵开题把关<br/>1~3个正交课题假说 (T1..Tk) + 查最新SOTA<br/>PORTFOLIO.md (<=80行) 停等确认"] --> P1
-    P1["Phase 1 底座与裁判锁死 (R0)<br/>kickoff approve -> 洗脏数据<br/>Q2探针 + 15m开源SOTA -> 锁死n_test"] --> P2
+    P0["Phase 0 轻骑兵开题把关 (lite/standard/ultra)<br/>1~3个正交课题假说 (T1..Tk) + 查最新SOTA<br/>PORTFOLIO.md (<=80行) 停等确认"] --> P1
+    P1["Phase 1 底座与裁判锁死 (R0)<br/>kickoff approve -> splitUnit 切分<br/>Q2探针 + 15m开源SOTA -> 锁死n_test"] --> P2
     W -->|"--transfer 跨学科破死局"| P2
-    P2["Phase 2 纵横双轴演化 × 0-Token 态势天平<br/>同题纵向自迭代 (变异/强弱杂交/换层/瘦身)<br/>单轮 <=40行3要点卡 + <=20行核验条"] -->|"默认停靠 (保持 <T> ACTIVE 未封存)"| M["阶段交付 MILESTONE_READY<br/>0-Token 实时交互门户 + <=50行双维建议 TOPIC.md<br/>(0源码拷贝·0初稿·0盲测重训·0 zip)"]
-    M -->|"继续纵向深挖 r(X+1) 或横向切 T2"| P2
-    M -->|"仅用户显式拍板正式结题"| P3["Phase 3 唯一赢家结题 COMPLETED × @res-curator<br/>1次从零盲跑 + 精简 paper-kit/ (--with-paper-draft可选)<br/>收官1次 <=55行 RETRO_REPORT.md / 快照直入"] -->|"去重合并 / 证伪退役"| W
+    P2["Phase 2 纵横双轴演化 × 客观无偏审稿<br/>同题纵向自迭代 + 中性结果/折中直通 PASS<br/>单轮 <=40行3要点卡 + <=20行客观回执"] -->|"默认停靠 (保持 <T> ACTIVE 未封存)"| M["阶段交付 MILESTONE_READY<br/>0-Token 实时交互门户 + <=50行双维建议 TOPIC.md<br/>(0源码拷贝·0初稿·0盲测重训·0 zip)"]
+    M -->|"继续纵向深挖 r(X+1)、随时切档或横向切 T2"| P2
+    M -->|"仅用户显式拍板正式结题"| P3["Phase 3 唯一赢家结题 COMPLETED × @res-curator<br/>1次从零盲跑 + 精简 paper-kit/ (--with-paper-draft可选)<br/>收官1次 <=55行 RETRO_REPORT.md / 快照直入"] -->|"去重合并 / 理论偏差入库"| W
 ```
 
 ```text
@@ -177,7 +184,7 @@ flowchart LR
 | **Research Core** | `res-methodologist` | `eureka-research-swarm-methodologist` | `work/plan/**` (`method-protocol.md`, `evolution/rXX-matrix.json`) | `METHOD_STATUS:` |
 | **Research Core** | `res-specialist` (`-1..k`) | `eureka-research-swarm-specialist` | `topics/*/{methods,rounds}/**`, `work/{experiments,data,framework,baselines}/**` | `EXPERIMENT_STATUS:` |
 | **Paper-Kit Synth** | `res-synthesizer` | `eureka-research-swarm-synthesizer` | `work/deliverables/**` (`paper-kit/`), `work/drafts/**` | `SYNTHESIS_STATUS:` |
-| **Zero-Trust Audit** | `res-reviewer` | `eureka-research-swarm-reviewer` | **3-Ring locked to `work/reviews/**` ONLY** | `VERDICT:` |
+| **Objective Referee** | `res-reviewer` | `eureka-research-swarm-reviewer` | **3-Ring locked to `work/reviews/**` ONLY** (impartial scientific calibration + reviewer-only 8-subtrack cards) | `VERDICT:` |
 | **Dual-Pool Evolver** | `res-evolver` | `eureka-research-swarm-evolver` | `PORTFOLIO.md`, `topics/*/{TOPIC.md,rounds/**}`, `plan/evolution/**`, `memory/**`, `ledger.jsonl` | `EVOLVE_DECISION:` |
 | **Wisdom Curator** | `res-curator` | `eureka-research-swarm-curator` | `work/plan/**` (`RETRO_REPORT.md`), `.eureka-research-swarm/**` (`retro` CLI -> `~/.eureka-research-swarm/wisdom/`) | `CURATOR_STATUS:` |
 | **Resource Steward** | `res-scheduler` | `eureka-research-swarm-scheduler` | `work/plan/schedule/**`, `budget.json`, `cache-index.json`, `resource-state.json` | `SCHEDULE_STATUS:` |
@@ -190,18 +197,18 @@ antigravity-eureka-research-swarm/                      # 单一事实源仓库�
 ├── install.mjs & uninstall.mjs                         # 九大平台自动安装器（烙印 gitCommitSha + 安装 ~/.eureka-research-swarm/bin/eureka 启动器）、--doctor 体检器与默认保护 wisdom/、diagnostics/ & www/ 的无痕卸载器
 ├── install.{ps1,sh} & uninstall.{ps1,sh}               # 100% 向后兼容薄包装脚本
 ├── plugin/                                             # 唯一权威源（Antigravity 2.0 原生直装 + 其它宿主薄壳底座）
-│   ├── plugin.json (v2.9.0) / hooks.json / rules/AGENTS.md (<1024B) / mcp_config.example.json
-│   ├── hooks/                                          # 32 个单向无环模块 (CYCLES: []): lib-epistemic-design, lib-ultra-transfer, lib-evidence-policy, lib-workspace-policy,
-│   │                                                   # lib-{board-store,worktree-sandbox,swarm-reactor}, lib-{ledger-budget,workspace-layout,topic-memory},
+│   ├── plugin.json (v2.9.1) / hooks.json / rules/AGENTS.md (<1024B) / mcp_config.example.json
+│   ├── hooks/                                          # 单向无环模块架构 (CYCLES: []): lib-experimental-rigor, lib-epistemic-design, lib-ultra-transfer, lib-evidence-policy,
+│   │                                                   # lib-workspace-policy, lib-{board-store,worktree-sandbox,swarm-reactor}, lib-{ledger-budget,workspace-layout,topic-memory},
 │   │                                                   # swarm-mcp-server (多模块热转发), research-ledger-cli, lib-self-update, self-update-cli, lib-portal-{collector,renderer},
 │   │                                                   # lib-swarm-diagnostics, lib-write-attribution, lib-sticky-session, pre-prompt-sticky, lib-retro-curator, lib-decision-gate,
 │   │                                                   # lib-hook-adapter, lib-worktree-guard, lib-swarm-scope, pre-tool-{write,bash}, stop-gate, lib-evolution-core, resource-steward-cli, forge-agent-cli
 │   └── skills/
-│       ├── eureka-research-swarm/                      # 总控 SKILL.md (96~116L) + references/ + research-design/ + plot_evolution.py
-│       └── eureka-research-swarm-{lead..curator}/      # 15 份宿主中立岗位 SKILL.md (64~84L，含 @res-controller 与 @res-curator)
+│       ├── eureka-research-swarm/                      # 总控 SKILL.md (96~116L) + references/ + research-design/ (含审稿人专属 07-reviewer-subtrack-checks.md) + plot_evolution.py
+│       └── eureka-research-swarm-{lead..curator}/      # 15 份宿主中立岗位 SKILL.md (64~84L，含客观校准 @res-reviewer、@res-controller 与 @res-curator)
 └── scripts/{eureka-launcher,host-adapters,validate-plugin,scaffold,build-showcase}.mjs & docs/ & tests/
 ```
 
 ## 5. Ecosystem & License
 
-Part of the Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v2.9.0`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).
+Part of the Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v2.9.1`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).

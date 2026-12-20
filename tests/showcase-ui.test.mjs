@@ -541,22 +541,40 @@ test('T284: Complete bilingual (zh & en) dataset integrity in window.EUREKA_SHOW
   const expectedTactics = Array.from({ length: 18 }, (_, i) => `M-${String(i + 1).padStart(2, '0')}`);
   assert.deepEqual(tacticIds, expectedTactics, 'Wisdom Layer 1 must expose authentic M-01..M-18 tactics across 6 axes');
 
-  // 4. v2.9.0 metadata, Standard / Ultra dual thinking modes & 6-Bridge Radar bilingual integrity
-  assert.equal(data.meta.version, 'v2.9.0', 'Showcase dataset meta.version must be v2.9.0');
-  assert.ok(data.meta.moduleCount >= 32, 'Showcase dataset meta.moduleCount must reflect >=32 acyclic modules');
+  // 4. v2.9.1 metadata, 3-Tier Lite / Standard / Ultra thinking modes, Objective Reviewer & 6-Bridge Radar bilingual integrity
+  assert.equal(data.meta.version, 'v2.9.1', 'Showcase dataset meta.version must be v2.9.1');
+  assert.ok(data.meta.moduleCount >= 33, 'Showcase dataset meta.moduleCount must reflect >=33 acyclic modules');
   assert.equal(/\bv2\.8\.1\b/.test(indexHtml), false, 'docs/index.html must not contain stale v2.8.1 badge');
-  assert.match(indexHtml, /\bv2\.9\.0\b/, 'docs/index.html must display v2.9.0 version badges');
+  assert.equal(/\bv2\.9\.0\b/.test(indexHtml), false, 'docs/index.html must not contain stale v2.9.0 badge');
+  assert.match(indexHtml, /\bv2\.9\.1\b/, 'docs/index.html must display v2.9.1 version badges');
 
-  assert.ok(data.thinkingModes?.standard && data.thinkingModes?.ultra, 'Must define both standard and ultra thinkingModes');
+  assert.ok(
+    data.thinkingModes?.lite && data.thinkingModes?.standard && data.thinkingModes?.ultra,
+    'Must define all 3 thinkingModes: lite, standard, and ultra'
+  );
+  assert.equal(data.thinkingModes.lite.pillars.length, 3);
   assert.equal(data.thinkingModes.standard.pillars.length, 3);
   assert.equal(data.thinkingModes.ultra.pillars.length, 5);
   assert.equal(data.thinkingModes.ultra.salvageBox.length, 3, 'Ultra mode must include 3-line Salvage Box examples');
-  for (const modeKey of ['standard', 'ultra']) {
+  for (const modeKey of ['lite', 'standard', 'ultra']) {
     const m = data.thinkingModes[modeKey];
     assert.ok(m.title?.zh && m.title?.en, `thinkingModes.${modeKey} missing bilingual title`);
     assert.ok(m.summary?.zh && m.summary?.en, `thinkingModes.${modeKey} missing bilingual summary`);
     assert.ok(m.command?.zh && m.command?.en, `thinkingModes.${modeKey} missing bilingual wake command`);
   }
+
+  assert.ok(data.objectiveReviewer?.title?.zh && data.objectiveReviewer?.title?.en, 'Must define bilingual objectiveReviewer');
+  assert.equal(data.objectiveReviewer.rules?.length, 3, 'objectiveReviewer must define 3 impartial calibration rules');
+  assert.deepEqual([...data.objectiveReviewer.subtracks].map(String), [
+    'llm-agent',
+    'search-evo-mo',
+    'rare-event-uncertainty',
+    'physics-ai4sci',
+    'multimodal-gen-video',
+    'graph-equivariance',
+    'rl-multiagent-online',
+    'trust-privacy-unlearning',
+  ]);
 
   assert.equal(data.sixBridges?.length, 6, 'Must define all 6 epistemic completeness bridges B1..B6');
   assert.deepEqual(
@@ -742,14 +760,15 @@ test('T287: LaTeX tabular export & evergreen AI install prompt accuracy', () => 
   }
 });
 
-test('T288: v2.9.0 Interactive Standard <-> Ultra Thinking Mode switcher, Salvage Box & Phased 6-Bridge Radar (ZH & EN)', () => {
+test('T288: v2.9.1 Interactive 3-Tier Lite / Standard / Ultra Thinking Mode switcher, Objective Reviewer, Salvage Box & Phased 6-Bridge Radar (ZH & EN)', () => {
   const indexHtml = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
   const standaloneHtml = fs.readFileSync(STANDALONE_HTML_PATH, 'utf8');
   const dataJs = fs.readFileSync(DATA_JS_PATH, 'utf8');
   const appJs = fs.readFileSync(APP_JS_PATH, 'utf8');
 
-  assert.match(standaloneHtml, /\bv2\.9\.0\b/, 'Standalone bundle must carry v2.9.0 version');
+  assert.match(standaloneHtml, /\bv2\.9\.1\b/, 'Standalone bundle must carry v2.9.1 version');
   assert.equal(/\bv2\.8\.1\b/.test(standaloneHtml), false, 'Standalone bundle must have 0 stale v2.8.1 strings');
+  assert.equal(/\bv2\.9\.0\b/.test(standaloneHtml), false, 'Standalone bundle must have 0 stale v2.9.0 strings');
 
   const dom = createMinimalShowcaseDom({ htmlSource: indexHtml, throwOnStorage: false });
   const vmCtx = {
@@ -765,19 +784,42 @@ test('T288: v2.9.0 Interactive Standard <-> Ultra Thinking Mode switcher, Salvag
   vm.runInNewContext(dataJs, vmCtx, { filename: 'showcase-data.js' });
   vm.runInNewContext(appJs, vmCtx, { filename: 'showcase-app.js' });
 
-  // 1. Default mode is Standard (M1 diagnostic + anti-homogeneity + gear-shift button, no Salvage Box yet)
+  // 0. Verify 3 thinking mode tabs exist (lite, standard, ultra)
+  const modeTabBtns = dom.document.getElementById('thinking-mode-tabs').querySelectorAll('[data-thinking-mode]');
+  assert.equal(modeTabBtns.length, 3, 'Must render 3 interactive thinking mode tabs (lite, standard, ultra)');
+
+  // 1. Default mode is Standard (loose-early / rigorous-late splitUnit/denominator/full-cost + honest heuristic + gear-shift button)
   const modeCard = dom.document.getElementById('thinking-mode-card');
   assert.equal(modeCard.getAttribute('data-active-mode'), 'standard');
   assert.match(modeCard.textContent, /--thinking-mode standard/);
-  assert.match(modeCard.textContent, /HOMOGENEOUS_SEARCH_BRANCHES_REJECTED/);
+  assert.match(modeCard.textContent, /splitUnit/);
+  assert.match(modeCard.textContent, /heuristic/);
   assert.equal(dom.document.getElementById('ultra-salvage-box'), null);
 
-  // 2. Toggle to Ultra mode and verify Math-First Open-Universe, Micro-Probe, and Salvage Box render
-  const ultraBtn = dom.document.querySelector('[data-thinking-mode="ultra"]');
+  // 1b. Switch to Lite mode, verify high-freedom exploration & [ADVISORY], copy command, and gear-shift back to Standard
+  const thinkTabsBar = dom.document.getElementById('thinking-mode-tabs');
+  const liteBtn = thinkTabsBar.querySelector('[data-thinking-mode="lite"]');
+  dom.dispatchClick(liteBtn);
+  assert.equal(modeCard.getAttribute('data-active-mode'), 'lite');
+  assert.match(modeCard.textContent, /--thinking-mode lite/);
+  assert.match(modeCard.textContent, /\[ADVISORY\]/);
+  assert.equal(dom.document.getElementById('ultra-salvage-box'), null);
+  dom.dispatchClick(dom.document.querySelector('[data-copy-thinking-mode="lite"]'));
+  assert.match(dom.getLastCopiedText(), /--thinking-mode lite/);
+
+  const liteGearShiftBtn = modeCard.querySelector('.ei-gearshift-btn[data-thinking-mode="standard"]');
+  assert.ok(liteGearShiftBtn, 'Lite card must expose gear-shift button to Standard');
+  dom.dispatchClick(liteGearShiftBtn);
+  assert.equal(modeCard.getAttribute('data-active-mode'), 'standard');
+
+  // 2. Toggle to Ultra mode and verify Theory-Guided/Empirically-Decided, Micro-Probe, and Salvage Box render
+  const ultraBtn = thinkTabsBar.querySelector('[data-thinking-mode="ultra"]');
   dom.dispatchClick(ultraBtn);
   assert.equal(modeCard.getAttribute('data-active-mode'), 'ultra');
   assert.match(modeCard.textContent, /--thinking-mode ultra/);
   assert.match(modeCard.textContent, /PSEUDO_BIONIC_METAPHOR_REJECTED/);
+  assert.match(modeCard.textContent, /assumptionDeviations/);
+  assert.match(modeCard.textContent, /理论引路、实测为王/);
   assert.match(modeCard.textContent, /ultra-probe/);
   const salvageBox = dom.document.getElementById('ultra-salvage-box');
   assert.ok(salvageBox, 'Ultra mode must render #ultra-salvage-box');
@@ -788,11 +830,23 @@ test('T288: v2.9.0 Interactive Standard <-> Ultra Thinking Mode switcher, Salvag
   assert.match(dom.getLastCopiedText(), /--thinking-mode ultra/);
   assert.match(dom.getLastCopiedText(), /--user-seed/);
 
-  // 4. Test Phased 6-Bridge Radar: all 6 bridges rendered, inspect B6 (E3/R2), toggle Exploration phase (1/6 active)
+  // 4. Test Phased 6-Bridge Radar & Objective @res-reviewer Callout (incl. 8 reviewer-only subtracks)
   const bridgeTiles = dom.document.querySelectorAll('[data-bridge-id]');
   assert.equal(bridgeTiles.length, 6, 'Must render 6 interactive bridge tiles B1..B6');
   dom.dispatchClick(dom.document.querySelector('[data-bridge-id="B6"]'));
   assert.match(dom.document.getElementById('bridge-detail-well').textContent, /E3 \/ R2/);
+
+  const reviewerCallout = dom.document.getElementById('objective-reviewer-callout');
+  assert.ok(reviewerCallout, 'Must render #objective-reviewer-callout inside #six-bridge-card');
+  assert.match(reviewerCallout.textContent, /客观中立科学校准官/);
+  assert.match(reviewerCallout.textContent, /llm-agent/);
+  assert.match(reviewerCallout.textContent, /trust-privacy-unlearning/);
+
+  // Inspect @res-reviewer in #agents-bento inspector
+  dom.dispatchClick(dom.document.querySelector('[data-agent-group="all"]'));
+  dom.dispatchClick(dom.document.querySelector('[data-agent-id="res-reviewer"]'));
+  assert.match(dom.document.getElementById('agent-detail-panel').textContent, /客观校准审稿员/);
+  assert.match(dom.document.getElementById('agent-detail-panel').textContent, /DOWNGRADE_CLAIM/);
 
   dom.dispatchClick(dom.document.querySelector('[data-bridge-phase="exploration"]'));
   const deferredTiles = dom.document.querySelectorAll('.ei-bridge-tile.is-deferred');
@@ -800,9 +854,14 @@ test('T288: v2.9.0 Interactive Standard <-> Ultra Thinking Mode switcher, Salvag
   assert.equal(liveTiles.length, 1, 'In exploration phase before beatSota, only B1 (Q1/Q2) is live');
   assert.equal(deferredTiles.length, 5, 'In exploration phase before beatSota, B2..B6 are deferred');
 
-  // 5. Switch language to English and confirm Ultra mode, Salvage Box & 6-Bridge Radar translate cleanly
+  // 5. Switch language to English and confirm Lite/Standard/Ultra, Salvage Box, Objective Reviewer & 6-Bridge Radar translate cleanly
   dom.dispatchClick(dom.document.querySelector('[data-set-lang="en"]'));
-  assert.match(dom.document.getElementById('thinking-mode-card').textContent, /Ultra Mode: Math-first/i);
+  assert.match(dom.document.getElementById('thinking-mode-card').textContent, /Ultra Mode: Cross-science breakthroughs/i);
   assert.match(dom.document.getElementById('ultra-salvage-box').textContent, /Salvage Box/i);
-  assert.match(dom.document.getElementById('six-bridge-card').textContent, /Phased 6-Bridge Epistemic Completeness Radar/);
+  assert.match(dom.document.getElementById('six-bridge-card').textContent, /Phased 6-Bridge Completeness Radar & Objective Referee/);
+  assert.match(dom.document.getElementById('objective-reviewer-callout').textContent, /Impartial Scientific Referee/);
+  assert.match(dom.document.getElementById('agent-detail-panel').textContent, /Objective Referee/);
+
+  dom.dispatchClick(thinkTabsBar.querySelector('[data-thinking-mode="lite"]'));
+  assert.match(dom.document.getElementById('thinking-mode-card').textContent, /Lite Mode: Lightweight multi-route exploration/i);
 });
