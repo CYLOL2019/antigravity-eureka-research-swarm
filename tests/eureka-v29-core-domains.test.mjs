@@ -46,9 +46,10 @@ function removeTempWorkspace(dir) {
 describe('v2.9.0 Core Domain 1: lib-epistemic-design.mjs', () => {
   it('1. exports frozen thinking modes, advisory inspiration archetypes, topic lenses, and 4 transfer premises', () => {
     assert.equal(Object.isFrozen(VALID_THINKING_MODES), true);
+    assert.equal(VALID_THINKING_MODES.has('lite'), true);
     assert.equal(VALID_THINKING_MODES.has('standard'), true);
     assert.equal(VALID_THINKING_MODES.has('ultra'), true);
-    assert.equal(VALID_THINKING_MODES.size, 2);
+    assert.equal(VALID_THINKING_MODES.size, 3);
 
     assert.equal(Object.isFrozen(INSPIRATION_ARCHETYPES), true);
     assert.deepEqual(INSPIRATION_ARCHETYPES, [
@@ -97,6 +98,8 @@ describe('v2.9.0 Core Domain 1: lib-epistemic-design.mjs', () => {
     assert.equal(normalizeThinkingMode(), 'standard');
     assert.equal(normalizeThinkingMode(null), 'standard');
     assert.equal(normalizeThinkingMode('   ', 'ultra'), 'ultra');
+    assert.equal(normalizeThinkingMode('  LITE '), 'lite');
+    assert.equal(normalizeThinkingMode('', 'lite'), 'lite');
     assert.equal(normalizeThinkingMode('  ULTRA '), 'ultra');
     assert.equal(normalizeThinkingMode('Standard'), 'standard');
 
@@ -150,6 +153,31 @@ describe('v2.9.0 Core Domain 1: lib-epistemic-design.mjs', () => {
     });
     assert.equal(alreadyUltra.currentMode, 'ultra');
     assert.equal(alreadyUltra.recommendUltraUpgrade, false);
+    assert.match(alreadyUltra.reason, /理论引路，实测为王/);
+
+    const liteFree = computeThinkingGearShiftAdvisor({
+      thinkingMode: 'lite',
+      stagnationCount: 2,
+      beatSota: false,
+      roundCount: 2,
+    });
+    assert.equal(liteFree.currentMode, 'lite');
+    assert.equal(liteFree.explorationProfile, 'maximum_freedom');
+    assert.equal(liteFree.recommendUltraUpgrade, false);
+
+    const liteGentleShift = computeThinkingGearShiftAdvisor({
+      thinkingMode: 'lite',
+      stagnationCount: 3,
+      beatSota: false,
+      roundCount: 4,
+    });
+    assert.equal(liteGentleShift.currentMode, 'lite');
+    assert.equal(liteGentleShift.explorationProfile, 'maximum_freedom');
+    assert.equal(liteGentleShift.recommendUltraUpgrade, true);
+    assert.equal(liteGentleShift.suggestedNextMode, 'ultra');
+    assert.match(liteGentleShift.promptHint, /lite/);
+    assert.match(liteGentleShift.promptHint, /standard/);
+    assert.match(liteGentleShift.promptHint, /ultra/);
 
     const nilSafe = computeThinkingGearShiftAdvisor(null);
     assert.equal(nilSafe.currentMode, 'standard');
@@ -311,6 +339,28 @@ describe('v2.9.0 Core Domain 1: lib-epistemic-design.mjs', () => {
     assert.equal(
       detectSearchBranchHomogeneity([{ branch: 'b1', layer: 'L3', operator: 'local_mutation', site: 'x' }]).homogeneous,
       false
+    );
+
+    // Lite mode: allows rapid variant sweeps & different operators, rejecting ONLY exact 4-coordinate duplicates
+    assert.equal(
+      detectSearchBranchHomogeneity(
+        [
+          { branch: 'b1', layer: 'L3', operator: 'local_mutation', site: 'attention_kernel-v1' },
+          { branch: 'b2', layer: 'L3', operator: 'local_mutation', site: 'attention_kernel_lr2' },
+        ],
+        { roundMode: 'search', thinkingMode: 'lite' }
+      ).homogeneous,
+      false
+    );
+    assert.equal(
+      detectSearchBranchHomogeneity(
+        [
+          { branch: 'b1', layer: 'L3', operator: 'local_mutation', site: 'attention_kernel-v1', inspirationArchetype: 'analytic_residual' },
+          { branch: 'b2', layer: 'L3', operator: 'local_mutation', site: 'attention_kernel_v2', inspirationArchetype: 'analytic_residual' },
+        ],
+        { roundMode: 'search', thinkingMode: 'lite' }
+      ).homogeneous,
+      true
     );
   });
 

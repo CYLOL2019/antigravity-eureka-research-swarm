@@ -1,22 +1,16 @@
 /**
- * Eureka Research Swarm v2.9.0 — `ultra` Open-Universe Cross-Domain Hard-Mechanism Transfer & Micro-Probe Engine.
+ * Eureka Research Swarm v2.9.1 — `ultra` Reality-First Cross-Domain Hard-Mechanism Transfer & Micro-Probe Engine.
  * High-cohesion Layer-1 domain module (zero external npm dependencies, Node.js >= 20; imports ONLY node:* and ./lib-swarm-scope.mjs).
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  FORBIDDEN_OBJECT_KEYS,
-  atomicWriteJson,
-  hasWindowsAdsStream,
-  homeDir as resolveDefaultHomeDir,
-  isPlainObject,
-  isTrustedSystemSymlink,
-  pluginSlug,
-  resolveCanonicalProjectRoot,
-  safeOwnGet,
-  sanitizePlainManifest,
+  FORBIDDEN_OBJECT_KEYS, atomicWriteJson, hasWindowsAdsStream, homeDir as resolveDefaultHomeDir,
+  isPlainObject, isTrustedSystemSymlink, pluginSlug, resolveCanonicalProjectRoot, safeOwnGet, sanitizePlainManifest,
 } from './lib-swarm-scope.mjs';
+
+export const ULTRA_REALITY_FIRST_PRINCIPLE = 'THEORY_GUIDES_EMPIRICAL_DECIDES';
 
 export const ULTRA_SEARCH_CAP_DEFAULTS = Object.freeze({
   maxQueriesPerCandidate: 3,
@@ -27,9 +21,8 @@ export const ULTRA_SEARCH_CAP_DEFAULTS = Object.freeze({
 });
 
 export const VALID_ULTRA_ENTRY_MODES = Object.freeze(new Set(['auto', 'user_seed']));
-export const VALID_COLLISION_VERDICTS = Object.freeze(
-  new Set(['green_ocean', 'second_order_breakthrough', 'saturated_reject'])
-);
+export const VALID_COLLISION_VERDICTS = Object.freeze(new Set(['green_ocean', 'second_order_breakthrough', 'saturated_reject']));
+export const VALID_EMPIRICAL_VERDICTS = Object.freeze(new Set(['VALIDATED_BY_REALITY', 'FALSIFIED_BY_REALITY']));
 
 const PSEUDO_BIONIC_METAPHOR_RE =
   /\b(?:gr[ae]y\s*wolf|wolf\s*pack\s*hunting|whale\s*(?:optimization|hunting|foraging)|bubble[- ]net\s*(?:hunting|foraging|attacking)|bat\s*(?:foraging|hunting|echolocation\s+metaphor)|water[- ]drop\s*(?:foraging|hunting|optimization)|intelligent\s+water\s+drops?|firefly\s+courtship|cuckoo\s+(?:brood|nest\s+hunting)|harris\s+hawks?|dung\s+beetle|pelican\s+hunting|chameleon\s+hunting|slime\s+mould\s+foraging|aquila\s+hunting)\b|(?:灰狼|头狼围猎|狼群捕食|鲸鱼(?:优化|捕食|气泡网)|气泡网捕食|蝙蝠(?:觅食|捕食)|(?:智能)?水滴(?:觅食|寻路|算法)|萤火虫求偶|布谷鸟寻巢|哈里斯鹰|蜣螂滚球|鹈鹕捕食|粘菌觅食)|(?:模仿|模拟).{0,10}(?:捕食|觅食|围猎|求偶|寻巢)/i;
@@ -83,6 +76,13 @@ function sanitizeUltraText(rawText, maxLen = 360) {
   for (const re of SECRET_TOKEN_PATTERNS) out = out.replace(re, '[REDACTED]');
   out = out.replace(/```+/g, '').replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
   return out.length <= maxLen ? out : `${out.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function normalizeDeviationText(rawVal, maxLen = 360) {
+  if (Array.isArray(rawVal)) {
+    return sanitizeUltraText(rawVal.map((item) => sanitizeUltraText(item, 200)).filter(Boolean).join('；'), maxLen);
+  }
+  return sanitizeUltraText(rawVal, maxLen);
 }
 
 function resolveEffectiveCaps(caps) {
@@ -438,7 +438,20 @@ export function recordUltraTransferSessionCore({
 
     const hardSource = validateHardMechanismSource(c);
     const freeComb = validateFreeCombinationThreeQuestions(c);
-    const existingProbe = isPlainObject(safeOwnGet(c, 'microProbe')) ? sanitizePlainManifest(c.microProbe) : null;
+    const assumptionDeviations = normalizeDeviationText(safeOwnGet(c, 'assumptionDeviations') ?? safeOwnGet(c, 'theoryDeviationNote') ?? '', 360);
+    const empiricalTakeaway = sanitizeUltraText(safeOwnGet(c, 'empiricalTakeaway') || '', 360);
+    const rawProbe = isPlainObject(safeOwnGet(c, 'microProbe')) ? sanitizePlainManifest(c.microProbe) : null;
+    const existingProbe = rawProbe && typeof rawProbe.passed === 'boolean'
+      ? {
+          ...rawProbe,
+          empiricalVerdict: rawProbe.passed ? 'VALIDATED_BY_REALITY' : 'FALSIFIED_BY_REALITY',
+          theoryDeviationNote: normalizeDeviationText(rawProbe.theoryDeviationNote ?? assumptionDeviations, 360),
+          empiricalOverridesTheory:
+            rawProbe.empiricalOverridesTheory !== undefined
+              ? Boolean(rawProbe.empiricalOverridesTheory)
+              : Boolean(rawProbe.theoryDeviationNote || assumptionDeviations) || !rawProbe.passed,
+        }
+      : rawProbe;
 
     survivingCandidates.push({
       candidateId: candId,
@@ -452,6 +465,8 @@ export function recordUltraTransferSessionCore({
       mappingAndPremises: freeComb.mappingAndPremises,
       computabilityAndComplexity: freeComb.computabilityAndComplexity,
       bottleneckAttack: freeComb.bottleneckAttack,
+      assumptionDeviations,
+      empiricalTakeaway,
       priorArtAudit: {
         queries: validAudit.queries,
         closestPapers: validAudit.closestPapers,
@@ -475,7 +490,7 @@ export function recordUltraTransferSessionCore({
   const salvageBoxMarkdown = formatUltraSalvageBox(mergedDiscarded);
   const decisionCardMarkdown = [
     `## Ultra 跨学科源头创新决策卡${cleanTopicId ? `（课题 ${cleanTopicId}）` : '（开题寻宝）'}`,
-    `- **脱壳结构矛盾**：${cleanProblem}`,
+    `- **脱壳结构矛盾**：${cleanProblem} ｜ **裁决铁律**：理论引路，实测为王（\`${ULTRA_REALITY_FIRST_PRINCIPLE}\`）`,
     `- **启动入口**：${normEntryMode === 'user_seed' ? `顺着用户灵感深推（${cleanUserSeed}）` : '全自动跨学科寻宝'} ｜ **研讨打磨轮次**：${numPolish}/${effCaps.maxPolishRounds}`,
     ...survivingCandidates.map((sc) => {
       const verdictZh =
@@ -484,16 +499,18 @@ export function recordUltraTransferSessionCore({
           : `二阶破局（打破前人局限：${sc.priorArtAudit.priorLimitationBroken}）`;
       const probeZh = sc.microProbe
         ? sc.microProbe.passed
-          ? `微探针已通过（${sc.microProbe.signalSummary || '信号正向'}）`
-          : `微探针未通过（${sc.microProbe.signalSummary || '待修正'}）`
+          ? `实测通过（${sc.microProbe.signalSummary || '信号正向'}）`
+          : `实测证伪（${sc.microProbe.signalSummary || '待转向'}）`
         : '待跑 5 分钟百行微探针';
-      return `- **[${sc.candidateId}] ${sc.title}**（源领域：${sc.sourceDomain}；硬定理/方程：\`${sc.sourceTheoremOrEquation}\`）\n  - 自由结合与可计算性：${sc.computabilityAndComplexity} ｜ 直击病根：${sc.bottleneckAttack}\n  - 查重结论（${sc.priorArtAudit.queries.length} 次精搜 / ${sc.priorArtAudit.closestPapers.length} 篇深读）：${verdictZh} ｜ 验真状态：${probeZh}`;
+      const devLine = sc.assumptionDeviations ? ` ｜ 理论与现实偏差：${sc.assumptionDeviations}` : '';
+      return `- **[${sc.candidateId}] ${sc.title}**（源领域：${sc.sourceDomain}；硬定理/方程：\`${sc.sourceTheoremOrEquation}\`）\n  - 自由结合与可计算性：${sc.computabilityAndComplexity} ｜ 直击病根：${sc.bottleneckAttack}${devLine}\n  - 查重结论（${sc.priorArtAudit.queries.length} 次精搜 / ${sc.priorArtAudit.closestPapers.length} 篇深读）：${verdictZh} ｜ 验真状态：${probeZh}`;
     }),
     salvageBoxMarkdown,
   ].join('\n');
 
   atomicWriteJson(recordPath, {
     schemaVersion: '2.9.0',
+    realityFirstPrinciple: ULTRA_REALITY_FIRST_PRINCIPLE,
     topicId: cleanTopicId,
     entryMode: normEntryMode,
     userSeed: cleanUserSeed,
@@ -508,19 +525,13 @@ export function recordUltraTransferSessionCore({
     recordedAt: new Date().toISOString(),
   });
 
-  return { ok: true, recordPath, recordRelPath, survivingCandidates, decisionCardMarkdown, salvageBoxMarkdown };
+  return { ok: true, realityFirstPrinciple: ULTRA_REALITY_FIRST_PRINCIPLE, recordPath, recordRelPath, survivingCandidates, decisionCardMarkdown, salvageBoxMarkdown };
 }
 
 export function recordUltraMicroProbeCore({
-  cwd = process.cwd(),
-  topicId = null,
-  candidateId,
-  scriptRelPath = '',
-  durationSec = 0,
-  lineCount = 0,
-  passed = false,
-  signalSummary = '',
-  caps = ULTRA_SEARCH_CAP_DEFAULTS,
+  cwd = process.cwd(), topicId = null, candidateId, scriptRelPath = '', durationSec = 0, lineCount = 0,
+  passed = false, signalSummary = '', theoryDeviationNote = '', assumptionDeviations = '', empiricalTakeaway = '',
+  empiricalOverridesTheory, caps = ULTRA_SEARCH_CAP_DEFAULTS,
 } = {}) {
   const effCaps = resolveEffectiveCaps(caps);
   const cleanTopicId = normalizeOptionalTopicId(topicId);
@@ -604,19 +615,33 @@ export function recordUltraMicroProbeCore({
 
   const nowIso = new Date().toISOString();
   const boolPassed = Boolean(passed);
-  session.survivingCandidates[targetIdx].microProbe = {
-    verified: boolPassed,
-    passed: boolPassed,
-    scriptRelPath: cleanScriptRel,
-    durationSec: numDuration,
-    lineCount: Math.floor(numLines),
-    signalSummary: cleanSignal,
-    recordedAt: nowIso,
+  const targetCand = session.survivingCandidates[targetIdx];
+  const cleanDeviation = normalizeDeviationText(
+    theoryDeviationNote || assumptionDeviations || safeOwnGet(targetCand, 'assumptionDeviations') || '',
+    360
+  );
+  const cleanTakeaway = sanitizeUltraText(empiricalTakeaway || safeOwnGet(targetCand, 'empiricalTakeaway') || '', 360);
+  const empiricalVerdict = boolPassed ? 'VALIDATED_BY_REALITY' : 'FALSIFIED_BY_REALITY';
+  const resolvedOverrides =
+    empiricalOverridesTheory !== undefined ? Boolean(empiricalOverridesTheory) : Boolean(cleanDeviation) || !boolPassed;
+
+  if (cleanDeviation && !targetCand.assumptionDeviations) targetCand.assumptionDeviations = cleanDeviation;
+  if (cleanTakeaway) targetCand.empiricalTakeaway = cleanTakeaway;
+  targetCand.microProbe = {
+    verified: boolPassed, passed: boolPassed, empiricalVerdict, theoryDeviationNote: cleanDeviation,
+    empiricalTakeaway: cleanTakeaway, empiricalOverridesTheory: resolvedOverrides,
+    realityFirstPrinciple: ULTRA_REALITY_FIRST_PRINCIPLE, scriptRelPath: cleanScriptRel,
+    durationSec: numDuration, lineCount: Math.floor(numLines), signalSummary: cleanSignal, recordedAt: nowIso,
   };
   session.updatedAt = nowIso;
   atomicWriteJson(recordPath, session);
 
-  return { ok: true, candidateId: cleanCandidateId, microProbeVerified: boolPassed, recordPath, recordRelPath };
+  return {
+    ok: true, candidateId: cleanCandidateId, microProbeVerified: boolPassed, empiricalVerdict,
+    theoryDeviationNote: cleanDeviation, empiricalTakeaway: cleanTakeaway,
+    empiricalOverridesTheory: resolvedOverrides, realityFirstPrinciple: ULTRA_REALITY_FIRST_PRINCIPLE,
+    recordPath, recordRelPath,
+  };
 }
 
 export function distillUltraWisdomCards(ultraSession = {}, { topicId = '', nowIso = new Date().toISOString() } = {}) {
@@ -628,9 +653,7 @@ export function distillUltraWisdomCards(ultraSession = {}, { topicId = '', nowIs
   const cards = [];
   const rawSurvivors = Array.isArray(safeOwnGet(ultraSession, 'survivingCandidates'))
     ? ultraSession.survivingCandidates
-    : Array.isArray(safeOwnGet(ultraSession, 'candidates'))
-      ? ultraSession.candidates
-      : [];
+    : Array.isArray(safeOwnGet(ultraSession, 'candidates')) ? ultraSession.candidates : [];
 
   for (const rawCand of rawSurvivors) {
     if (!isPlainObject(rawCand)) continue;
@@ -646,56 +669,50 @@ export function distillUltraWisdomCards(ultraSession = {}, { topicId = '', nowIs
     const computability = sanitizeUltraText(safeOwnGet(rawCand, 'computabilityAndComplexity') || '复杂度可控', 160);
     const bottleneck = sanitizeUltraText(safeOwnGet(rawCand, 'bottleneckAttack') || '消除基线关键瓶颈', 160);
     const signal = sanitizeUltraText(probe?.signalSummary || safeOwnGet(rawCand, 'falsificationReason') || '', 160);
+    const deviation = normalizeDeviationText(
+      probe?.theoryDeviationNote || safeOwnGet(rawCand, 'assumptionDeviations') || safeOwnGet(rawCand, 'theoryDeviationNote') || '',
+      180
+    );
+    const takeaway = sanitizeUltraText(probe?.empiricalTakeaway || safeOwnGet(rawCand, 'empiricalTakeaway') || '', 140);
+    const empiricalVerdict = explicitlyVerified ? 'VALIDATED_BY_REALITY' : 'FALSIFIED_BY_REALITY';
     const domain = sanitizeUltraText(safeOwnGet(rawCand, 'targetDomain') || 'ai-ml', 32) || 'ai-ml';
     const topicFamily = toSafeTopicFamilySlug(safeOwnGet(rawCand, 'topicFamily') || resolvedTopicId);
+    const baseCard = {
+      op: 'ADD', layer: 'knowledge-base', domain, topicFamily, topicId: resolvedTopicId || null,
+      candidateId: candId, sourceDomain, sourceTheoremOrEquation: theorem, empiricalVerdict,
+      assumptionDeviations: deviation, theoryDeviationNote: deviation, empiricalTakeaway: takeaway,
+      realityFirstPrinciple: ULTRA_REALITY_FIRST_PRINCIPLE, createdAt: cleanNow, updatedAt: cleanNow,
+    };
 
     cards.push(
       explicitlyVerified
         ? {
-            op: 'ADD',
-            layer: 'knowledge-base',
+            ...baseCard,
             kind: 'verified_mechanism',
-            domain,
-            topicFamily,
-            topicId: resolvedTopicId || null,
-            candidateId: candId,
             category: 'verified-insights',
             failureCategory: null,
-            sourceDomain,
-            sourceTheoremOrEquation: theorem,
             title: sanitizeUltraText(`[跨界同构·${sourceDomain}] ${safeOwnGet(rawCand, 'title') || theorem}`, 110),
             summary: sanitizeUltraText(
-              `借「${sourceDomain}」硬机制（${theorem}）破解「${structuralProblem}」：${bottleneck}（可计算性：${computability}${signal ? `；实测：${signal}` : ''}）。`,
+              `借「${sourceDomain}」硬机制（${theorem}）破解「${structuralProblem}」：${bottleneck}（可计算性：${computability}${signal ? `；实测：${signal}` : ''}${deviation ? `；理论与现实偏差仍奏效：${deviation}` : ''}${takeaway ? `；经验：${takeaway}` : ''}）。`,
               280
             ),
             relationalSignature: sanitizeUltraText(`结构矛盾(${structuralProblem}) -> 跨界同构(${sourceDomain}: ${theorem}) -> 破局(${bottleneck})`, 180),
-            validWhen: mapping,
+            validWhen: sanitizeUltraText(deviation ? `${mapping}（实测容忍偏差：${deviation}）` : mapping, 180),
             invalidWhen: sanitizeUltraText(safeOwnGet(rawCand, 'invalidWhen') || `违反「${mapping}」或开销超出「${computability}」边界时失效`, 180),
-            createdAt: cleanNow,
-            updatedAt: cleanNow,
           }
         : {
-            op: 'ADD',
-            layer: 'knowledge-base',
+            ...baseCard,
             kind: 'falsified_pitfall',
-            domain,
-            topicFamily,
-            topicId: resolvedTopicId || null,
-            candidateId: candId,
             category: 'pitfalls-and-dead-ends',
             failureCategory: 'THEORETICAL_DEAD_END',
-            sourceDomain,
-            sourceTheoremOrEquation: theorem,
             title: sanitizeUltraText(`[跨界避坑·${sourceDomain}] ${safeOwnGet(rawCand, 'title') || theorem}`, 110),
             summary: sanitizeUltraText(
-              `尝试从「${sourceDomain}」迁移「${theorem}」求解「${structuralProblem}」被微探针/实测证伪：${signal || '数值发散或前提假设在目标分布下失配'}。`,
+              `尝试从「${sourceDomain}」迁移「${theorem}」求解「${structuralProblem}」被微探针/实测证伪：${signal || '数值发散或前提假设在目标分布下失配'}${deviation ? `（理论与现实偏差根因：${deviation}）` : ''}${takeaway ? `；启示：${takeaway}` : ''}。`,
               280
             ),
             relationalSignature: sanitizeUltraText(`结构矛盾(${structuralProblem}) -x-> 失配机制(${sourceDomain}: ${theorem})`, 180),
             validWhen: sanitizeUltraText(`仅在严格满足原领域理想假设（${mapping}）的玩具退化情形下成立`, 180),
-            invalidWhen: sanitizeUltraText(signal || `目标场景不满足「${mapping}」导致发散或负迁移`, 180),
-            createdAt: cleanNow,
-            updatedAt: cleanNow,
+            invalidWhen: sanitizeUltraText(deviation ? `${signal || '实测负迁移'}（偏差：${deviation}）` : signal || `目标场景不满足「${mapping}」导致发散或负迁移`, 180),
           }
     );
   }

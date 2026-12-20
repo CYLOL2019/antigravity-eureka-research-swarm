@@ -1,34 +1,20 @@
 /**
- * Eureka Research Swarm v2.9.0 — Epistemic Design, Thinking Gear-Shift & 6-Bridge Completeness Engine.
+ * Eureka Research Swarm v2.9.1 — Epistemic Design, 3-Tier Thinking Gear-Shift & 6-Bridge Completeness Engine.
  * High-cohesion Layer-1 domain module (zero external npm dependencies, Node.js >= 20; imports ONLY node:* and ./lib-swarm-scope.mjs).
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-  FORBIDDEN_OBJECT_KEYS,
-  atomicWriteJson,
-  hasWindowsAdsStream,
-  isPlainObject,
-  isTrustedSystemSymlink,
-  pluginSlug,
-  resolveCanonicalProjectRoot,
-  safeOwnGet,
-  sanitizePlainManifest,
+  FORBIDDEN_OBJECT_KEYS, atomicWriteJson, hasWindowsAdsStream, isPlainObject,
+  isTrustedSystemSymlink, pluginSlug, resolveCanonicalProjectRoot, safeOwnGet, sanitizePlainManifest,
 } from './lib-swarm-scope.mjs';
 
-export const VALID_THINKING_MODES = Object.freeze(new Set(['standard', 'ultra']));
-export const VALID_CONTRIBUTION_TYPES = Object.freeze(
-  new Set(['theory', 'benchmark', 'data', 'systems', 'learning-method'])
-);
+export const VALID_THINKING_MODES = Object.freeze(new Set(['lite', 'standard', 'ultra']));
+export const VALID_CONTRIBUTION_TYPES = Object.freeze(new Set(['theory', 'benchmark', 'data', 'systems', 'learning-method']));
 
 export const INSPIRATION_ARCHETYPES = Object.freeze([
-  'analytic_residual',
-  'removable_supervision',
-  'interface_bridge',
-  'critical_path_reorder',
-  'data_4d_surgery',
-  'feedback_4stage',
-  'objective_reframe',
+  'analytic_residual', 'removable_supervision', 'interface_bridge',
+  'critical_path_reorder', 'data_4d_surgery', 'feedback_4stage', 'objective_reframe',
 ]);
 
 export const INSPIRATION_ARCHETYPE_LABELS = Object.freeze({
@@ -185,16 +171,16 @@ export function buildTransferPremiseChecklist(queryContext = {}) {
 export function normalizeThinkingMode(mode, fallback = 'standard') {
   const cleanFallback = typeof fallback === 'string' && fallback.trim() ? fallback.trim().toLowerCase() : '';
   if (!VALID_THINKING_MODES.has(cleanFallback)) {
-    throw makeError('INVALID_THINKING_MODE', `Invalid fallback thinking mode "${fallback}" (expected "standard" or "ultra").`);
+    throw makeError('INVALID_THINKING_MODE', `Invalid fallback thinking mode "${fallback}" (expected "lite", "standard", or "ultra").`);
   }
   if (mode === undefined || mode === null) return cleanFallback;
   if (typeof mode !== 'string') {
-    throw makeError('INVALID_THINKING_MODE', `--thinking-mode must be "standard" or "ultra" (got non-string ${typeof mode}).`);
+    throw makeError('INVALID_THINKING_MODE', `--thinking-mode must be "lite", "standard", or "ultra" (got non-string ${typeof mode}).`);
   }
   const trimmed = mode.trim().toLowerCase();
   if (!trimmed) return cleanFallback;
   if (!VALID_THINKING_MODES.has(trimmed)) {
-    throw makeError('INVALID_THINKING_MODE', `Unknown thinking mode "${mode}" (expected "standard" or "ultra").`);
+    throw makeError('INVALID_THINKING_MODE', `Unknown thinking mode "${mode}" (expected "lite", "standard", or "ultra").`);
   }
   return trimmed;
 }
@@ -208,10 +194,31 @@ export function computeThinkingGearShiftAdvisor(rawOpts = {}) {
   const roundCount = Number.isFinite(rawRounds) && rawRounds > 0 ? Math.floor(rawRounds) : 0;
   const beatSota = Boolean(safeOwnGet(opts, 'beatSota'));
 
+  if (currentMode === 'lite') {
+    const suggestShift = !beatSota && stagnationCount >= 3;
+    return {
+      currentMode,
+      explorationProfile: 'maximum_freedom',
+      recommendUltraUpgrade: suggestShift,
+      suggestedNextMode: suggestShift ? 'ultra' : null,
+      reason: beatSota
+        ? '当前 lite 模式已跑出破基线正向信号，可继续保持轻装快跑，也可按需切入 standard 补齐完备对照。'
+        : suggestShift
+          ? `当前 lite 轻装多探索模式已连续 ${stagnationCount} 轮未破基线${roundCount > 0 ? `（累计 ${roundCount} 轮）` : ''}，可继续留在 lite 自由试错，或按需切至 standard / ultra 换角度破局。`
+          : `当前处于 lite 高自由度多探索模式（连续停滞 ${stagnationCount} 轮 < 3 轮），鼓励多路大胆试错，负结果亦是正常科研信号。`,
+      promptHint: beatSota
+        ? '已跑出突破信号：你可以留在 lite 继续自由拓展，或切至 standard（--thinking-mode standard）补齐对照实验。'
+        : suggestShift
+          ? '温和建议（完全自愿）：你可以继续留在 lite 自由探索新点子，也可以切到 standard 稳步排查，或尝试 ultra 借跨学科灵感破局。'
+          : '保持 lite 轻装自由探索：多试不同路线、不怕失败，零前置繁文缛节。',
+    };
+  }
   if (currentMode === 'standard' && !beatSota && stagnationCount >= 2) {
     return {
       currentMode,
+      explorationProfile: 'balanced_phased',
       recommendUltraUpgrade: true,
+      suggestedNextMode: 'ultra',
       reason: `当前 standard 模式已连续停滞 ${stagnationCount} 轮${roundCount > 0 ? `（累计探索 ${roundCount} 轮）` : ''}且尚未突破基线，常规同层改良已逼近局部上限，建议升档至 ultra 模式启动数学与跨学科硬理论破局。`,
       promptHint: '常规方法迭代已接近局部上限，是否切入 ultra 模式（--thinking-mode ultra）启动跨学科源头理论破局？',
     };
@@ -219,28 +226,29 @@ export function computeThinkingGearShiftAdvisor(rawOpts = {}) {
   if (currentMode === 'ultra') {
     return {
       currentMode,
+      explorationProfile: 'reality_first_cross_domain',
       recommendUltraUpgrade: false,
+      suggestedNextMode: null,
+      realityFirstPrinciple: 'THEORY_GUIDES_EMPIRICAL_DECIDES',
       reason: beatSota
-        ? '当前处于 ultra 模式且已突破基线，建议进入六座证据桥收敛验证并沉淀跨界同构经验。'
-        : '当前已处于 ultra 跨学科源头创新模式，请继续执行脱壳抽象、限额语义查重与 5 分钟百行微探针验真。',
+        ? '当前处于 ultra 模式（理论引路，实测为王）且真实实验已突破基线：以实测结果为准，请如实记录实际与理想定理假设的偏差并进入六座证据桥收敛。'
+        : '当前处于 ultra 模式（理论引路，实测为王）：跨学科理论假设仅负责引导破局灵感，最终去留以 microProbe 微探针与真实跑分实测结果为准。',
       promptHint: beatSota
-        ? '已突破基线：按六座证据桥补齐同条件增强基线（E1）、因果隔离消融（A2）与收益反转边界（R2）。'
-        : 'ultra 模式运行中：坚持硬方程/硬定理准入，先过 5 分钟百行微探针再上全量实验。',
-    };
-  }
-  if (beatSota) {
-    return {
-      currentMode,
-      recommendUltraUpgrade: false,
-      reason: '当前 standard 模式已成功突破基线，无需升档 ultra，优先激活六座证据桥补齐顶会审稿证据闭环。',
-      promptHint: '已破基线：激活六座证据桥雷达，依次补齐 E1 同条件增强基线、A2 等容量消融、E2 全周期成本与 R2 反转边界。',
+        ? '理论引路，实测为王：实测已破基线，哪怕离散实现与原定理理想假设存在偏差也大胆保留并如实记录，按六座证据桥补齐 E1/A2/R2。'
+        : 'ultra 模式（理论引路，实测为王）：先过 5 分钟 microProbe 微探针与真实跑分——实测有效绝不因纸面假设近似而否定，实测无效则果断转向。',
     };
   }
   return {
     currentMode,
+    explorationProfile: 'balanced_phased',
     recommendUltraUpgrade: false,
-    reason: `当前 standard 模式推进正常（连续停滞 ${stagnationCount} 轮 < 2 轮），继续坚持先做最小病根诊断再选正交改法。`,
-    promptHint: '保持 standard 模式轻装快跑；若后续连续 2~3 轮常规改良见顶可随时升档 ultra 模式。',
+    suggestedNextMode: null,
+    reason: beatSota
+      ? '当前 standard 模式已成功突破基线，无需升档 ultra，优先激活六座证据桥补齐顶会审稿证据闭环。'
+      : `当前 standard 模式推进正常（连续停滞 ${stagnationCount} 轮 < 2 轮），早期探索放开手脚，先做最小病根诊断再选正交改法。`,
+    promptHint: beatSota
+      ? '已破基线：激活六座证据桥雷达，依次补齐 E1 同条件增强基线、A2 等容量消融、E2 全周期成本与 R2 反转边界。'
+      : '保持 standard 模式前松后实；若后续连续 2~3 轮常规改良见顶可随时切至 ultra 或 lite 模式。',
   };
 }
 
@@ -316,8 +324,9 @@ export function normalizeInterventionSiteStem(rawSite) {
   return s.replace(/[-_\s]+/g, '_').replace(/^_+|_+$/g, '');
 }
 
-export function detectSearchBranchHomogeneity(proposals = [], { roundMode = 'search' } = {}) {
+export function detectSearchBranchHomogeneity(proposals = [], { roundMode = 'search', thinkingMode = 'standard' } = {}) {
   const normMode = String(roundMode || 'search').trim().toLowerCase();
+  const normThinking = normalizeThinkingMode(thinkingMode, 'standard');
   const list = Array.isArray(proposals) ? proposals.filter(isPlainObject) : [];
   if (normMode !== 'search' || list.length < 2) return { homogeneous: false, code: null, reason: null };
 
@@ -345,27 +354,38 @@ export function detectSearchBranchHomogeneity(proposals = [], { roundMode = 'sea
   const nonEmptyArchetypes = archetypes.filter(Boolean);
   const distinctArchetypes = new Set(nonEmptyArchetypes);
 
+  const rejectHomog = (reason) => ({
+    homogeneous: true,
+    code: 'HOMOGENEOUS_SEARCH_BRANCHES_REJECTED',
+    clusteredLayer: onlyLayer,
+    siteStem: onlySiteStem,
+    reason,
+  });
+
+  if (normThinking === 'lite') {
+    if (operators.size === 1 && nonEmptyArchetypes.length === list.length && distinctArchetypes.size === 1) {
+      const [onlyOp] = [...operators];
+      const [onlyArch] = [...distinctArchetypes];
+      return rejectHomog(
+        `lite 模式下并行分支出现完全重复（同一机制层 ${onlyLayer}、同一算子 "${onlyOp}"、同一位点主干 "${onlySiteStem}" 且同一原型 "${onlyArch}"）；请至少微调算子、位点或机制原型以区分并行实验。`
+      );
+    }
+    return { homogeneous: false, code: null, reason: null };
+  }
+
   if (nonEmptyArchetypes.length === list.length && distinctArchetypes.size === 1) {
     const [onlyArch] = [...distinctArchetypes];
-    return {
-      homogeneous: true,
-      code: 'HOMOGENEOUS_SEARCH_BRANCHES_REJECTED',
-      clusteredLayer: onlyLayer,
-      siteStem: onlySiteStem,
-      reason: `并行 search 分支全部扎堆在同一机制层 ${onlyLayer}、同一作用位点主干 "${onlySiteStem}" 且共享同一启发原型 "${onlyArch}"；请至少分出一条跨层、不同核心位点或不同机制原型的正交分支。`,
-    };
+    return rejectHomog(
+      `并行 search 分支全部扎堆在同一机制层 ${onlyLayer}、同一作用位点主干 "${onlySiteStem}" 且共享同一启发原型 "${onlyArch}"；请至少分出一条跨层、不同核心位点或不同机制原型的正交分支。`
+    );
   }
   if (distinctArchetypes.size >= 2) return { homogeneous: false, code: null, reason: null };
 
   if (operators.size === 1) {
     const [onlyOp] = [...operators];
-    return {
-      homogeneous: true,
-      code: 'HOMOGENEOUS_SEARCH_BRANCHES_REJECTED',
-      clusteredLayer: onlyLayer,
-      siteStem: onlySiteStem,
-      reason: `并行 search 分支全部扎堆在同一机制层 ${onlyLayer}、同一演化算子 "${onlyOp}" 与同一位点主干 "${onlySiteStem}"（仅做后缀换皮微调）；请拆分为跨层、不同位点或不同机制原型的正交实验分支。`,
-    };
+    return rejectHomog(
+      `并行 search 分支全部扎堆在同一机制层 ${onlyLayer}、同一演化算子 "${onlyOp}" 与同一位点主干 "${onlySiteStem}"（仅做后缀换皮微调）；请拆分为跨层、不同位点或不同机制原型的正交实验分支。`
+    );
   }
   return { homogeneous: false, code: null, reason: null };
 }
