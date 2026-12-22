@@ -1,4 +1,4 @@
-/* Eureka Research Swarm v2.9.1 — showcase interactions (classic <script defer>; works from file:// and GitHub Pages; DOM built with textContent only) */
+/* Eureka Research Swarm v3.1.0 — showcase interactions (classic <script defer>; works from file:// and GitHub Pages; DOM built with textContent only) */
 (function () {
   'use strict';
 
@@ -896,7 +896,7 @@
     }, PHASE_AUTOPLAY_MS);
   }
 
-  /* v2.9.1 3-Tier Thinking Modes (Lite / Standard / Ultra), 6-Bridge Radar & Objective Reviewer */
+  /* v3.1.0 3-Tier Thinking Modes (Lite / Standard / Ultra), 6-Bridge Radar & Objective Reviewer */
   function normalizeThinkingModeKey(raw) {
     if (raw === 'lite' || raw === 'ultra') return raw;
     return 'standard';
@@ -1509,7 +1509,7 @@
     }
   }
 
-  /* The team: 16 role tiles + an inspector */
+  /* The team: 19 role tiles + an inspector */
   function getFilteredAgents() {
     if (state.agentGroup === 'all') return DATA.agents.slice();
     var out = [];

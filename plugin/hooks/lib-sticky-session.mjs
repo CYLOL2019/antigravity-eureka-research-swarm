@@ -20,6 +20,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { buildCanonicalCoordinatesLockLines } from './lib-canonical-paths.mjs';
 import { DECISION_BRIEF_REL_PATH, isKickoffApprovalPending, isUserDecisionPending } from './lib-decision-gate.mjs';
 import { extractPromptHookContext, normalizeAgentTypeToRole, normalizeHostDialect } from './lib-hook-adapter.mjs';
 import { RETRO_REPORT_REL_PATH, isRetroApprovalPending } from './lib-retro-curator.mjs';
@@ -567,6 +568,12 @@ export function buildStickyAutoRecallMessage({
         `- For fuzzy research ideas run REFINE_THEN_SWARM (1-2 turns + retro query); for systematic CS research or follow-up experiments read "${skillMdPath}" (if not in context) and delegate to @res-controller via swarm({ action: "dispatch" | "talk" }).`
       );
       break;
+  }
+
+  if (wsState?.hasProject && wsState?.projectRoot) {
+    for (const coordLine of buildCanonicalCoordinatesLockLines(wsState.projectRoot, { slug })) {
+      lines.push(coordLine);
+    }
   }
 
   const unreadDiag = wsState?.projectRoot ? peekUnreadDiagnosticsSummary(wsState.projectRoot, { slug }) : null;

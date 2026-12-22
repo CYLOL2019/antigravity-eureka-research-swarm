@@ -840,12 +840,13 @@ test('T245. [v2.6.0 Control-Plane Predicate 1:1 Equivalence & Zero Circular Depe
     assert.deepEqual(Object.keys(ctrlScan.files).sort(), filteredFilesFromFull);
     assert.deepEqual(Object.keys(ctrlScan.dirs).sort(), filteredDirsFromFull);
 
-    // 2. Verify `CYCLES: []` across all 33 `plugin/hooks/*.mjs` modules
+    // 2. Verify `CYCLES: []` across all `plugin/hooks/*.mjs` modules
     const hookFiles = fs
       .readdirSync(HOOKS_DIR)
       .filter((f) => f.endsWith('.mjs'))
       .sort();
-    assert.equal(hookFiles.length, 33);
+    const expectedHookModules = fs.existsSync(path.join(HOOKS_DIR, 'lib-portal-hero-studio.mjs')) ? 38 : 37;
+    assert.equal(hookFiles.length, expectedHookModules);
     const adj = new Map();
     for (const file of hookFiles) {
       const src = fs.readFileSync(path.join(HOOKS_DIR, file), 'utf8');
@@ -1720,7 +1721,10 @@ test('T249. [v2.6.0 Zero-Token Portal Depth × Breadth Card & Single-Topic Sibli
         assert.ok(collectorImports.length >= 3);
         for (const imp of collectorImports) {
           assert.ok(
-            imp.startsWith('node:') || imp === './lib-swarm-scope.mjs' || imp === './lib-swarm-diagnostics.mjs',
+            imp.startsWith('node:') ||
+              imp === './lib-swarm-scope.mjs' ||
+              imp === './lib-swarm-diagnostics.mjs' ||
+              imp === './lib-portal-hero-studio.mjs',
             `Forbidden import "${imp}" inside Layer 2a lib-portal-collector.mjs`
           );
         }

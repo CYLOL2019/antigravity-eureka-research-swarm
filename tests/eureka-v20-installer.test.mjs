@@ -66,9 +66,12 @@ test('T123. [v2.0 Host Adapters] Pure thin-shell builders enforce exact 9-host M
   assert.equal(cfg.claude.hooksJson.hooks.PreToolUse[1].hooks[0].timeout, 10);
   assert.match(cfg.claude.hooksJson.hooks.PreToolUse[1].hooks[0].command, /pre-tool-bash\.mjs" --host claude$/);
   assert.ok(cfg.claude.hookCommands.some((c) => /pre-tool-bash\.mjs" --host claude$/.test(c)));
-  assert.equal(Object.keys(cfg.claude.agents).length, 15);
+  assert.equal(Object.keys(cfg.claude.agents).length, 18);
   assert.ok(cfg.claude.agents['res-curator.md']);
   assert.ok(cfg.claude.agents['res-controller.md']);
+  assert.ok(cfg.claude.agents['res-visualizer.md']);
+  assert.ok(cfg.claude.agents['res-art-critic.md']);
+  assert.ok(cfg.claude.agents['res-illustrator.md']);
   assert.match(cfg.claude.commandSwarmMd, /RETRO_REPORT\.md/);
   assert.match(cfg.claude.commandSwarmMd, /DIRECT_HANDLE/);
 
@@ -87,7 +90,7 @@ test('T123. [v2.0 Host Adapters] Pure thin-shell builders enforce exact 9-host M
   assert.ok(cfg.codex.hookCommands.some((c) => /pre-tool-bash\.mjs" --host codex$/.test(c)));
   assert.match(cfg.codex.openAiYamls[SLUG], /allow_implicit_invocation:\s*true/);
   const specialistSkills = cfg.meta.skills.filter((s) => !s.isOrchestrator);
-  assert.equal(specialistSkills.length, 15);
+  assert.equal(specialistSkills.length, 18);
   for (const sk of specialistSkills) {
     assert.match(cfg.codex.openAiYamls[sk.folderName], /allow_implicit_invocation:\s*false/);
   }
@@ -104,6 +107,9 @@ test('T123. [v2.0 Host Adapters] Pure thin-shell builders enforce exact 9-host M
   assert.equal(cfg.cursor.hooksJson.version, 1);
   assert.equal(cfg.cursor.hooksJson.hooks.preToolUse[0].failClosed, true);
   assert.match(cfg.cursor.agents['res-reviewer.md'], /readonly:\s*true/);
+  assert.match(cfg.cursor.agents['res-art-critic.md'], /readonly:\s*true/);
+  assert.match(cfg.cursor.agents['res-visualizer.md'], /readonly:\s*false/);
+  assert.match(cfg.cursor.agents['res-illustrator.md'], /readonly:\s*false/);
   assert.match(cfg.cursor.agents['res-specialist.md'], /readonly:\s*false/);
 
   // VS Code ("servers"), Windsurf (pre_write_code), OpenCode ("mcp" + local array + environment), Roo (.roomodes)
@@ -116,7 +122,7 @@ test('T123. [v2.0 Host Adapters] Pure thin-shell builders enforce exact 9-host M
   assert.equal(oc.command[0], 'node');
   assert.equal(oc.command[2], '--mcp');
   assert.equal(oc.environment.EUREKA_HOST, 'opencode');
-  assert.equal(cfg.roo.roomodesJson.customModes.length, 15);
+  assert.equal(cfg.roo.roomodesJson.customModes.length, 18);
 });
 
 test('T124. [v2.0 Auto-Scan Installer] Default install auto-detects sandbox hosts, keeps Antigravity pure, and never touches ~/.gemini/settings.json', () => {
@@ -555,7 +561,7 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
   assert.equal(val.warnings.length, 0, val.warnings.join('; '));
 
   const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'plugin.json'), 'utf8'));
-  assert.equal(manifest.version, '2.9.1');
+  assert.equal(manifest.version, '3.1.0');
 
   const agentsMd = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
   assert.equal(agentsMd.trimStart().startsWith('---'), false);
@@ -571,7 +577,7 @@ test('T132. [v2.0 Spec & Line Budgets] plugin.json v2.0.0, AGENTS.md <1024B, orc
   const roleDirs = fs
     .readdirSync(path.join(PLUGIN_DIR, 'skills'), { withFileTypes: true })
     .filter((d) => d.isDirectory() && d.name.startsWith(`${SLUG}-`));
-  assert.equal(roleDirs.length, 15);
+  assert.equal(roleDirs.length, 18);
   for (const d of roleDirs) {
     const raw = fs.readFileSync(path.join(PLUGIN_DIR, 'skills', d.name, 'SKILL.md'), 'utf8');
     const lc = raw.trimEnd().split(/\r?\n/).length;
@@ -742,7 +748,7 @@ test('T140c. [v2.5 Diagnostics Blackbox Survival & Doctor Version Alignment] ins
     assert.equal(driftedDoc.ok, false);
     const runtimeCheck = driftedDoc.checks.find((c) => c.check === 'central-runtime-hub');
     assert.equal(runtimeCheck.ok, false);
-    assert.match(runtimeCheck.detail, /Version drift detected: .*antigravity\(2\.4\.2\) != runtime\(2\.9\.1\)/);
+    assert.match(runtimeCheck.detail, /Version drift detected: .*antigravity\(2\.4\.2\) != runtime\(3\.1\.0\)/);
 
     fs.writeFileSync(agyManifestPath, origAgyManifest, 'utf8');
     assert.equal(runEurekaDoctor({ homeDir: tmpHome }).ok, true);
@@ -993,11 +999,11 @@ test('T140e. [v2.7 gitCommitSha Receipt Stamping & eureka CLI Auto-Restart Launc
         { encoding: 'utf8' }
       );
       assert.equal(psShim.status, 0, psShim.stderr || psShim.stdout);
-      assert.match(psShim.stdout, /eureka-launcher v2\.9\.1/);
+      assert.match(psShim.stdout, /eureka-launcher v3\.1\.0/);
     } else {
       const shShim = spawnSync(path.join(binDir, 'eureka'), ['--version'], { encoding: 'utf8' });
       assert.equal(shShim.status, 0, shShim.stderr || shShim.stdout);
-      assert.match(shShim.stdout, /eureka-launcher v2\.9\.1/);
+      assert.match(shShim.stdout, /eureka-launcher v3\.1\.0/);
     }
 
     // Verify conditional post-merge self-update doctor check (`lib-self-update.mjs` + `self-update-cli.mjs`)

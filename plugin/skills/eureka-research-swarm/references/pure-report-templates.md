@@ -1,8 +1,8 @@
-# 两段式极简科研交付：`<=20/35/40/50/55/80` 行精炼简报模板与唯一赢家精简 `paper-kit/` 手册（Pure Report & Lean Paper-Kit Templates · v2.6）
+# 两段式极简科研交付：`<=20/25/35/40/50/55/80` 行精炼简报模板、顶刊矢量配图清单与唯一赢家精简 `paper-kit/` 手册（Pure Report & Lean Paper-Kit Templates · v3.0）
 
-本手册定义 Eureka Research Swarm `v2.6.0` 的**两段式极简科研与省 Token 交付协议（砍掉 65%～75% 无效文档与打包开销，100% 保留考卷守恒、防泄漏与公平基线严谨度）**：
-1. **默认探索/迭代期极简两件套（`CONTROLLER_STATUS: MILESTONE_READY`，严禁调 `conclude-topic` 封死活跃课题！）**：除非用户显式要求*“正式结题 / 导出 `paper-kit` / 打包最终成果”*，否则跑完一个探索批次**必须保持当前课题 `<T>` 处于 `ACTIVE` 未封存状态（严禁在 `MILESTONE_READY` 调用 `memory conclude-topic` 只读锁死课题目录！）**，以便下一轮既可无缝在同课题续跑纵向方法自迭代（`r(X+1)`），也可按需横向切换正交备选课题 `T2`；本阶段**仅呈交**：① **`0-Token` 自动刷新的实时交互面板链接**（`.eureka-research-swarm/portal/index.html` 或在线 `portalUrl#topic=<T>`）；② 一页 **`<=50` 行 `work/topics/<T>/TOPIC.md` 进展卡**（核心指标、结论三要素、以及双维无偏「纵向方法自迭代 vs 横向课题拓展/收官」建议）。**探索期及早停淘汰课题严禁**：拉起 `@res-synthesizer` 拷贝 `paper-kit/code/`、写 `method_and_experiments_draft.md` 或手抄重复 `.md` 对照表、跑 `@fw-reproducer` 从零重训盲测或中途跑 `@res-curator` `RETRO_REPORT.md`！
-2. **显式正式结题期唯一赢家精简 `paper-kit/`（`CONTROLLER_STATUS: COMPLETED`，仅用户明确拍板结题时运行 `1` 次）**：对唯一胜出课题执行 1 次 `@fw-reproducer` 从零盲测 + 精简 `work/deliverables/paper-kit/`（展平 `code/` + 纯 `.csv/.json` 结果表 + `0-Token` `results/explore.html` & `work/deliverables/portal/index.html`［内置前端 JS 一键复制 LaTeX `tabular`/Markdown/CSV，**零重复手抄 `.md` 表**］+ 可选 `<=40` 行 `domain_insights.json` + `MANIFEST.md` & `refs.bib`；**`method_and_experiments_draft.md` 默认关闭 OFF**，仅用户点名 `--with-paper-draft` 时按需生成）+ `@res-reviewer` `<=30` 行终审签字 + 整场收官 1 次 `@res-curator` 经验蒸馏。
+本手册定义 Eureka Research Swarm `v3.0.0` 的**两段式极简科研与省 Token 交付协议（砍掉 65%～75% 无效文档与打包开销，100% 保留考卷守恒、防泄漏与公平基线严谨度）**：
+1. **默认探索/迭代期极简两件套（`CONTROLLER_STATUS: MILESTONE_READY`，严禁调 `conclude-topic` 封死活跃课题！）**：除非用户显式要求*“正式结题 / 导出 `paper-kit` / 打包最终成果”*，否则跑完一个探索批次**必须保持当前课题 `<T>` 处于 `ACTIVE` 未封存状态（严禁在 `MILESTONE_READY` 调用 `memory conclude-topic` 只读锁死课题目录！）**，以便下一轮既可无缝在同课题续跑纵向方法自迭代（`r(X+1)`），也可按需横向切换正交备选课题 `T2`；本阶段**仅呈交**：① **`0-Token` 自动刷新的实时交互面板链接**（`.eureka-research-swarm/portal/index.html` 或在线 `portalUrl#topic=<T>`）；② 一页 **`<=50` 行 `work/topics/<T>/TOPIC.md` 进展卡**（核心指标、结论三要素、以及双维无偏「纵向方法自迭代 vs 横向课题拓展/收官」建议）。**探索期及早停淘汰课题严禁**：拉起 `@res-visualizer`/`@res-art-critic`（用户点名出图除外）、拉起 `@res-synthesizer` 拷贝 `paper-kit/code/`、写 `method_and_experiments_draft.md` 或手抄重复 `.md` 对照表、跑 `@fw-reproducer` 从零重训盲测或中途跑 `@res-curator` `RETRO_REPORT.md`！
+2. **显式正式结题期唯一赢家精简 `paper-kit/`（`CONTROLLER_STATUS: COMPLETED`，仅用户明确拍板结题时运行 `1` 次）**：对唯一胜出课题并行执行 1 次 `@fw-reproducer` 从零盲测与 `@res-visualizer <-> @res-art-critic` 顶刊配图盲审闭环（过 `viz-check --strict` 达 `ART_VERDICT: PASS`）+ 精简 `work/deliverables/paper-kit/`（展平 `code/` + 纯 `.csv/.json` 结果表 + 盲审通过 `results/figures/` + `0-Token` `results/explore.html` & `work/deliverables/portal/index.html`［内置前端 JS 一键复制 LaTeX `tabular`/Markdown/CSV，**零重复手抄 `.md` 表**］+ 可选 `<=40` 行 `domain_insights.json` + `MANIFEST.md` & `refs.bib`；**`method_and_experiments_draft.md` 默认关闭 OFF**，仅用户点名 `--with-paper-draft` 时按需生成）+ `@res-reviewer` `<=30` 行终审签字（含图文表码 1:1 核验）+ 整场收官 1 次 `@res-curator` 经验蒸馏。
 3. **永久硬禁 `.zip` 压缩包与 `HANDOFF-*.md` 冗余交接文档**：除非用户显式要求打包下载，全流程严禁创建 `.zip / .tar.gz`（如 `T9-paper-kit.zip`）或临场加戏写 `HANDOFF-*.md / SUMMARY-*.md`（`layout-check --strict` 硬拦 `UNREQUESTED_ARCHIVE_FILE` 与 `REDUNDANT_HANDOFF_DOC`）。
 *（路径约定：`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
@@ -13,12 +13,14 @@
 所有 AI 内部思考草稿与机器控制字段严格留存于 `work/plan/**` 与 `.eureka-research-swarm/memory/`；人类阅读文档通过 `doc check` 与 `layout-check --strict` 自动执行分层校验：
 ```bash
 node "<plugin-root>/hooks/research-ledger-cli.mjs" doc check [--topic <T>] [--deliverables] [--paper-kit] [--with-paper-draft] [--json]
+node "<plugin-root>/hooks/research-ledger-cli.mjs" viz-check [--topic <T>] --strict [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" layout-check --strict
 ```
 
-1. **全面压实的过程简报、用户决策卡、核验条与经验蒸馏报告层**：
+1. **全面压实的过程简报、用户决策卡、核验条、视觉盲审单与经验蒸馏报告层**：
    - **目标篇幅与硬门禁上限**：
      - `work/reviews/round-<n>-review.md`：目标 **`<= 20` 行防作弊核验回执**（终局 `paper-kit/` 签字单 **`<= 30` 行**，严禁写长篇评审散文！）；
+     - `work/visual-reviews/<T>-strike-<1..3>.md`：严格 **`<= 25` 行独立视觉盲审单**（必含彩色 `.png` 与灰度 `*_gray.png` 双模态实看结论及 `Rule #1..#12` 定位）；
      - `work/plan/DECISION_BRIEF.md`：严格 **`<= 35` 行**（代码块 `<= 6` 行）；
      - `work/topics/<T>/rounds/round-01..10.md`：目标 **`<= 40` 行三点式子弹头卡片**（硬门禁 `<= 100` 行，单段代码块 `<= 8` 行）；
      - `work/topics/<T>/TOPIC.md`：目标 **`<= 50` 行一页进展卡**（硬门禁 `<= 100` 行，单段代码块 `<= 8` 行）；
@@ -166,10 +168,11 @@ work/deliverables/                           # [严禁生成任何 .zip/.tar.gz 
     ├── results/                             # (b) 纯 .csv/.json 结构化结果表（严禁手抄重复 .md 对照表！网页端 JS 0-Token 渲染排序表与一键转 LaTeX）
     │   ├── main_comparison.csv              #     含 E1 增强最近基线、E3 最弱切片与 >=3 种子均值±标准差
     │   ├── ablation_study.csv               #     含竞争解释分歧消融与 data_pipeline_variants.csv / boundary_and_overhead.csv / all_candidates_lineage.csv
-    │   ├── explore.html                     #     单课题零 CDN 离线交互式结果面板（memory export-lineage / portal build 自动生成，严禁手搓 HTML！）
-    │   ├── domain_insights.json             #     [可选 <=40 行] @res-synthesizer 产出的学科专属因果洞察与定制微图结构化数据
-    │   └── figures/                         #     evolution_overview.{svg,pdf,png} 按需断线演化图
-    ├── MANIFEST.md & refs.bib               # (c) 主张—证据审计映射单（含 E1 对齐与结论三要素）+ 真实核验 BibTeX 引文库
+    │   ├── explore.html                     #     单课题零 CDN 离线交互式结果面板（含 Layer 1.5 Hero Overview Studio；memory export-lineage / portal build 自动生成，严禁手搓 HTML！）
+    │   ├── domain_insights.json             #     [可选 <=40 行] @res-synthesizer 产出的学科专属因果洞察与定制微图结构化数据（支持 bar/grouped-bar/line/waterfall/pareto/lollipop）
+    │   ├── overview/                        #     work/overview/<T>/export/* 结题 Figure 1 方法技术路线全览图（fig1_method_overview.{svg,drawio,pdf,png} + overview-manifest.json）
+    │   └── figures/                         #     work/figures/<T>/export/* 盲审通过顶刊矢量图集（figN_<slug>.{pdf,svg,png,drawio} + figure-manifest.json）与 evolution_overview.{svg,pdf,png}
+    ├── MANIFEST.md & refs.bib               # (c) 主张—证据审计映射单（含 E1 对齐、三段式题注索引与结论三要素）+ 真实核验 BibTeX 引文库
     └── [可选 --with-paper-draft，默认不生成] method_and_experiments_draft.md  # (d) 仅用户显式要求写论文初稿时才生成（严禁写 Abstract/Intro/Related Work！）
 ```
 

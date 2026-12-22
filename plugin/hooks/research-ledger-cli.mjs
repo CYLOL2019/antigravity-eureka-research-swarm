@@ -65,39 +65,60 @@ import {
   memoryExportLineage, memoryLockBaselines, memoryQuery, memoryRecordRound, memoryReplay,
   recordTopicBrainstorm, recordUltraMicroProbe, recordUltraTransferSession, runWorkspaceRigorCheck, setThinkingMode,
 } from './lib-topic-memory.mjs';
+import {
+  DRAWIO_RESERVED_JS_PROTOTYPE_IDS, VIZ_LINT_RULES, lintWorkspaceFigures,
+  runVizCheck, verifyArtCriticTurnArtifacts, verifyVisualizerTurnArtifacts,
+} from './lib-figure-lint.mjs';
+import {
+  OVERVIEW_IMAGE_POLICIES, clearImageProviderConfig, evaluateIllustratorLaunchGate, maskApiKey,
+  normalizeRelayBaseUrl, probeImageProviderConnectivity, readTopicOverviewPolicy,
+  resolveEffectiveImageProvider, resolveImageProviderConfigPath, runImageConfigCliCommand,
+  saveImageProviderConfig, setTopicOverviewPolicy,
+} from './lib-image-provider.mjs';
+import {
+  DEFAULT_OVERVIEW_STYLE, HERO_VIZ_LINT_RULES, OVERVIEW_STYLE_PRESETS,
+  lintWorkspaceHeroOverviews, runHeroVizCheck, verifyIllustratorTurnArtifacts,
+} from './lib-hero-overview-lint.mjs';
 
 export {
-  BANNED_DOC_JARGON_PATTERNS, INSPIRATION_ARCHETYPES, INSPIRATION_ARCHETYPE_LABELS, REVIEWER_SUBTRACK_CARDS,
+  BANNED_DOC_JARGON_PATTERNS, DEFAULT_OVERVIEW_STYLE, DRAWIO_RESERVED_JS_PROTOTYPE_IDS, HERO_VIZ_LINT_RULES,
+  INSPIRATION_ARCHETYPES, INSPIRATION_ARCHETYPE_LABELS, OVERVIEW_IMAGE_POLICIES, OVERVIEW_STYLE_PRESETS,
+  REVIEWER_SUBTRACK_CARDS,
   REVIEWER_SUBTRACK_IDS, REVIEWER_SUBTRACK_MATERIALITY_RULE, THINKING_MODE_RIGOR_PROFILES, TOPIC_BRAINSTORM_LENSES,
   TOPIC_BRAINSTORM_LENS_LABELS, TRANSFER_FOUR_PREMISES, ULTRA_REALITY_FIRST_PRINCIPLE, ULTRA_SEARCH_CAP_DEFAULTS,
   VALID_CLAIM_TONES, VALID_COLLISION_VERDICTS, VALID_DESIGN_RATIONALE_TYPES, VALID_EARLY_REASONS, VALID_EVOLVE_DECISIONS,
   VALID_FAILURE_KINDS, VALID_MEMORY_QUERIES, VALID_METHOD_MODALITIES, VALID_NOVELTY_STAGES, VALID_NOVELTY_STATUSES,
   VALID_OUTCOME_KINDS, VALID_OUTCOME_TYPES, VALID_PROJECT_MODES, VALID_REVIEWER_CORRECTION_TIERS, VALID_REVIEW_VERDICTS,
-  VALID_ROUND_KINDS, VALID_THINKING_MODES, VALID_ULTRA_ENTRY_MODES,
+  VALID_ROUND_KINDS, VALID_THINKING_MODES, VALID_ULTRA_ENTRY_MODES, VIZ_LINT_RULES,
   appendLedgerEntry, applyRetro, approveDecision, approveSchedule, autoRefreshProjectPortalSafe,
   baselinesFilePath, blackboardFilePath, budgetConsume, budgetFilePath, buildProjectPortal,
   buildTransferPremiseChecklist, buildWorkerWisdomInjection, cacheFilePath, candidatesFilePath, canonicalizeSpec, challengesFilePath,
-  checkHumanDocs, checkNoveltyAudit, checkWorkspaceLayout, collectProjectPortalDataset,
+  checkHumanDocs, checkNoveltyAudit, checkWorkspaceLayout, clearImageProviderConfig, collectProjectPortalDataset,
   computeConfigFingerprint, computeExplorationBalanceAdvisor, computeThinkingGearShiftAdvisor, configurePortalHost, consumeBudget,
   decisionStatus, detectPercentagePointAmbiguity, detectSearchBranchHomogeneity, distillUltraWisdomCards, donorsRootDirPath,
-  ensureProjectPortalConfig, ensureWisdomInitialized, evaluateExperimentalSetupCompleteness, evaluateObjectiveReviewerTriage,
+  ensureProjectPortalConfig, ensureWisdomInitialized, evaluateExperimentalSetupCompleteness, evaluateIllustratorLaunchGate,
+  evaluateObjectiveReviewerTriage,
   evaluateSixBridgeCompletenessRadar, evaluateTheoryRealityAlignment, eventsFilePath, evolutionAuditChallenge, evolutionChallenge,
   evolutionFreezeMatrix, evolutionPropose, experienceBoardFilePath, exportWisdomBundle, formatSalvageBoxMarkdown,
   getBudgetStatus, getPortalStatus, getQueueStatus, getRetroStatus, harvestSessionSignals, importWisdomBundle, initHumanDocs,
   initProjectWorkspace, initResearchWorkspace, inspectWisdomHealth, kickoffApprove, kickoffStatus,
-  ledgerAppend, ledgerFilePath, lookupCache, markRetroTurnYielded, memoryAddTopic,
-  memoryConcludeTopic, memoryDirPath, memoryExportLineage, memoryLockBaselines, memoryQuery,
-  memoryRecordRound, memoryReplay, normalizeInterventionSiteStem, normalizeThinkingMode, portfolioFilePath, projectFilePath, promoteMethodologyToPlugin,
+  ledgerAppend, ledgerFilePath, lintWorkspaceFigures, lintWorkspaceHeroOverviews, lookupCache, markRetroTurnYielded, maskApiKey,
+  memoryAddTopic, memoryConcludeTopic, memoryDirPath, memoryExportLineage, memoryLockBaselines, memoryQuery,
+  memoryRecordRound, memoryReplay, normalizeInterventionSiteStem, normalizeRelayBaseUrl, normalizeThinkingMode, portfolioFilePath,
+  probeImageProviderConnectivity, projectFilePath, promoteMethodologyToPlugin,
   proposeRetro, queryReviewerSubtrackChecklist, queryWisdom, readDecisionHistory, readLedgerEntries, readOpenChallenges,
-  readPortalHostConfig, readTopicChallenges, recordCacheFailure, recordCacheSuccess, recordSmokeGate,
+  readPortalHostConfig, readTopicChallenges, readTopicOverviewPolicy, recordCacheFailure, recordCacheSuccess, recordSmokeGate,
   recordTopicBrainstorm, recordTopicBrainstormCore, recordUltraMicroProbe, recordUltraMicroProbeCore,
   recordUltraTransferSession, recordUltraTransferSessionCore,
-  releaseSlot, renderPortalHtml, renderWisdomTree, requestOrRecordDecision, resolveInsideWorkspace,
+  releaseSlot, renderPortalHtml, renderWisdomTree, requestOrRecordDecision, resolveEffectiveImageProvider,
+  resolveImageProviderConfigPath, resolveInsideWorkspace,
   resolvePortalHostConfigPath, resolveWisdomDir, rollbackWisdom, roundsFilePath, runExperimentalRigorCheck,
-  runWorkspaceRigorCheck, sanitizeWisdomText, setDecisionPolicy, setRetroPolicy, setThinkingMode, smokeGate,
+  runHeroVizCheck, runImageConfigCliCommand, runVizCheck, runWorkspaceRigorCheck, sanitizeWisdomText, saveImageProviderConfig,
+  setDecisionPolicy, setRetroPolicy, setThinkingMode, setTopicOverviewPolicy, smokeGate,
   startPortalHttpServer, summarizeLedger, topicMemoryDirPath, translateJargon, validateCappedPriorArtAudit,
   validateConcreteEvidenceRequest, validateFreeCombinationThreeQuestions, validateHardMechanismSource,
-  validateRetroProposal, validateThreeWayCounterfactual, voteWisdom,
+  validateRetroProposal, validateThreeWayCounterfactual, verifyArtCriticTurnArtifacts, verifyIllustratorTurnArtifacts,
+  verifyVisualizerTurnArtifacts, voteWisdom,
 };
 
 const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
@@ -113,12 +134,13 @@ const KNOWN_CLI_BOOLEAN_FLAGS = new Set([
   'uses-oracle-prior', 'uses-unobservable-oracle-prior', 'empirical-passed', 'probe-passed', 'assumptions-violated',
   'claims-strict-proof', 'variance-verified', 'modified-proof-verified', 'exam-integrity-ok', 'leakage-detected',
   'core-claim-invalidated', 'missing-table-units', 'missing-table-units-or-directions', 'mixed-config-row',
-  'mixed-config-in-single-row', 'claim-overreach', 'empirical-overrides-theory',
+  'mixed-config-in-single-row', 'claim-overreach', 'empirical-overrides-theory', 'probe-quick', 'quick',
 ]);
 
 const KNOWN_POSITIONAL_CMDS = new Set([
   'init', 'project-init', 'init-project', 'thinking-mode', 'brainstorm', 'ultra-transfer', 'ultra-probe', 'rigor-check',
-  'kickoff', 'decision', 'retro', 'portal', 'layout-check', 'evolution', 'memory', 'novelty-check', 'doc', 'budget',
+  'kickoff', 'decision', 'retro', 'portal', 'layout-check', 'viz-check', 'hero-viz-check', 'image-config',
+  'evolution', 'memory', 'novelty-check', 'doc', 'budget',
   'smoke-gate', 'schedule-approve', 'slot-release', 'queue-status', 'ledger', 'cache',
 ]);
 
@@ -128,7 +150,7 @@ const KNOWN_POSITIONAL_SUBS = new Set([
   'conclude-topic', 'query', 'replay', 'export-lineage', 'check-novelty', 'check', 'consume', 'append', 'summary',
   'fingerprint', 'lookup', 'record-success', 'record-failure', 'tree', 'harvest', 'validate', 'apply', 'vote',
   'rollback', 'export', 'import', 'promote', 'host-config', 'config', 'build', 'serve', 'setup', 'theory-reality',
-  'reviewer-triage', 'subtrack',
+  'reviewer-triage', 'subtrack', 'test', 'set-policy', 'clear',
 ]);
 
 function parseCliPositionalsAndFlags(argv) {
@@ -1219,9 +1241,27 @@ if (isMain) {
           `Unknown portal subcommand "${sub}" (expected host-config, config, build, status, or serve).`
         );
       }
+    } else if (cmd === 'viz-check') {
+      const res = runVizCheck({ cwd, topic: flags.topic ? String(flags.topic) : '', dir: flags.dir ? String(flags.dir) : sub && !sub.startsWith('--') ? String(sub) : '', style: flags.style ? String(flags.style) : 'nature', strict: parseStrictBoolean(flags.strict, 'strict', false) });
+      if (asJson) console.log(JSON.stringify(res, null, 2));
+      else if (res.ok) console.log(res.summary);
+      else console.error(`${res.summary}\n${[...res.errors, ...(res.strict ? res.warnings : [])].map((e) => `  - [${e.rule}] ${e.file}:${e.line} ${e.detail}`).join('\n')}`);
+      process.exit(res.ok ? 0 : 1);
+    } else if (cmd === 'hero-viz-check') {
+      const res = runHeroVizCheck({ cwd, topic: flags.topic ? String(flags.topic) : '', dir: flags.dir ? String(flags.dir) : sub && !sub.startsWith('--') ? String(sub) : '', strict: parseStrictBoolean(flags.strict, 'strict', false) });
+      if (asJson) console.log(JSON.stringify(res, null, 2));
+      else if (res.ok) console.log(res.summary);
+      else console.error(`${res.summary}\n${res.errors.map((e) => `  - [${e.rule}] ${e.file}:${e.line} ${e.detail}`).join('\n')}`);
+      process.exit(res.ok ? 0 : 1);
+    } else if (cmd === 'image-config') {
+      runImageConfigCliCommand({ sub: sub || 'status', flags, cwd, asJson }).then(({ exitCode }) => process.exit(exitCode)).catch((icErr) => {
+        recordUnexpectedCliException(cwd, 'research-ledger-cli.mjs', icErr);
+        console.log(asJson ? JSON.stringify({ ok: false, code: icErr?.code || 'IMAGE_CONFIG_ERROR', error: icErr.message }, null, 2) : icErr.message);
+        process.exit(2);
+      });
     } else {
       console.log(
-        'Commands: project-init | thinking-mode [<lite|standard|ultra|status>] | brainstorm [topic|method] | ultra-transfer | ultra-probe | rigor-check [setup|theory-reality|reviewer-triage|subtrack] | kickoff <status|approve> | decision <status|request|approve|policy> | retro <init|status|tree|query|harvest|validate|propose|apply|vote|rollback|policy|export|import|promote> | portal <host-config|config|build|status|serve> | layout-check | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|thinking-mode|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
+        'Commands: project-init | thinking-mode [<lite|standard|ultra|status>] | brainstorm [topic|method] | ultra-transfer | ultra-probe | rigor-check [setup|theory-reality|reviewer-triage|subtrack] | kickoff <status|approve> | decision <status|request|approve|policy> | retro <init|status|tree|query|harvest|validate|propose|apply|vote|rollback|policy|export|import|promote> | portal <host-config|config|build|status|serve> | layout-check | viz-check | hero-viz-check | image-config <set|status|test|set-policy|clear> | evolution <propose|freeze-matrix|challenge|audit-challenge> | memory <init|add-topic|thinking-mode|lock-baselines|record-round|conclude-topic|query|replay|export-lineage|check-novelty> | novelty-check | doc <init|check> | init | budget <status|consume> | smoke-gate | schedule-approve | slot-release | queue-status | ledger <append|summary> | cache <fingerprint|lookup|record-success|record-failure>'
       );
       process.exit(cmd ? 2 : 0);
     }

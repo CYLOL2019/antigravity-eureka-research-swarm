@@ -48,10 +48,14 @@ export const TOP_LEVEL_HOOK_ENTRYPOINTS = Object.freeze(
 
 export const FOUNDATION_HOOK_MODULES = Object.freeze(
   new Set([
+    'lib-canonical-paths.mjs',
     'lib-evidence-policy.mjs',
     'lib-epistemic-design.mjs',
     'lib-experimental-rigor.mjs',
     'lib-ultra-transfer.mjs',
+    'lib-figure-lint.mjs',
+    'lib-image-provider.mjs',
+    'lib-hero-overview-lint.mjs',
     'lib-swarm-scope.mjs',
     'lib-workspace-policy.mjs',
     'lib-swarm-diagnostics.mjs',
@@ -76,10 +80,15 @@ export const HOOK_MODULE_LINE_CEILINGS = Object.freeze({
   'research-ledger-cli.mjs': 1300,
   'swarm-mcp-server.mjs': 1950,
   'stop-gate.mjs': 2100,
+  'lib-canonical-paths.mjs': 650,
   'lib-evidence-policy.mjs': 300,
   'lib-epistemic-design.mjs': 800,
   'lib-experimental-rigor.mjs': 650,
   'lib-ultra-transfer.mjs': 800,
+  'lib-figure-lint.mjs': 900,
+  'lib-image-provider.mjs': 400,
+  'lib-hero-overview-lint.mjs': 550,
+  'lib-portal-hero-studio.mjs': 950,
   'lib-worktree-guard.mjs': 1750,
   'lib-workspace-policy.mjs': 650,
   'lib-board-store.mjs': 1200,
@@ -378,7 +387,7 @@ export function validateHooksArchitectureContract(pluginDir, errors = [], _warni
       const extraRoles = [...actualSet].filter((r) => !expectedSet.has(r)).sort();
       if (missingRoles.length > 0 || extraRoles.length > 0 || actualSet.size !== expectedSet.size) {
         errors.push(
-          `hooks architecture error: SSOT 15-role registry parity mismatch between scripts/host-adapters.mjs ROLE_SUFFIX_META and hooks/lib-workspace-policy.mjs CANONICAL_ROLE_PARTITIONS (missing: [${missingRoles.join(', ')}]; extra: [${extraRoles.join(', ')}]).`
+          `hooks architecture error: SSOT 18-role registry parity mismatch between scripts/host-adapters.mjs ROLE_SUFFIX_META and hooks/lib-workspace-policy.mjs CANONICAL_ROLE_PARTITIONS (missing: [${missingRoles.join(', ')}]; extra: [${extraRoles.join(', ')}]).`
         );
       }
     }
@@ -465,6 +474,9 @@ export function validateHostAdaptersContract(pluginDir, errors = [], _warnings =
   }
   if (cfg.cursor.agents['res-reviewer.md'] && !cfg.cursor.agents['res-reviewer.md'].includes('readonly: true')) {
     errors.push('host-adapters contract error: Cursor res-reviewer.md must set readonly: true.');
+  }
+  if (cfg.cursor.agents['res-art-critic.md'] && !cfg.cursor.agents['res-art-critic.md'].includes('readonly: true')) {
+    errors.push('host-adapters contract error: Cursor res-art-critic.md must set readonly: true.');
   }
 
   // VS Code Copilot ("servers") & OpenCode ("mcp" + array command + "environment")
@@ -709,7 +721,8 @@ export function validatePlugin(pluginDir) {
   );
 
   // 6. Check zero hardcoded personal paths inside plugin/
-  const personalPathRe = /(?:C:\\\\Users\\\\[a-zA-Z0-9._-]+|C:\\Users\\[a-zA-Z0-9._-]+|\/Users\/[a-zA-Z0-9._-]+\/|\/home\/[a-zA-Z0-9._-]+\/)/;
+  const personalPathRe =
+    /(?:[A-Za-z]:\\\\Users\\\\[a-zA-Z0-9._-]+|[A-Za-z]:\\Users\\[a-zA-Z0-9._-]+|\/Users\/[a-zA-Z0-9._-]+\/|\/home\/[a-zA-Z0-9._-]+\/)/;
   for (const file of walkFiles(root)) {
     if (!/\.(mjs|js|ts|json|md|sh|ps1|svg)$/i.test(file)) continue;
     const content = fs.readFileSync(file, 'utf8');

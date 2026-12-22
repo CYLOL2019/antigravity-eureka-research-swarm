@@ -15,7 +15,7 @@ description: >-
 ## 1. 读写边界与零信任铁律
 
 - **只读输入**：`work/PORTFOLIO.md`、`work/plan/{problem-sheet,method-protocol,evolution/**}`、`work/literature/**`、`.eureka-research-swarm/memory/topics/*/donors/**`、原位 `mountedReadOnlyPaths[]` 及封存 `sealedPaths[]`。
-- **独占写权限（Allow）**：**须在 `kickoff approve` 解锁且无未决用户决策锁（`USER_DECISION_REQUIRED`）时**写入未封存 `work/topics/*/methods/rXX/**`（含 `b1..bk/`）、`work/topics/*/rounds/**`、`work/experiments/**`、及 `R0` 锁基线前的 `work/{data,framework,baselines}/**`（`Lite` 含 `work/{drafts,deliverables}/**`）。
+- **独占写权限（Allow）与 `Ti × rXX × b1..bk` 坐标语法硬锁**：**须在 `kickoff approve` 解锁且无未决用户决策锁（`USER_DECISION_REQUIRED`）时**，严格按已注册课题 `<Ti>`、标准小写轮次 `r01..rNN` 与标准子代分支 `b1..b9`（由 `evolution propose` 自动建槽）写入 `work/topics/<Ti>/methods/rXX/b1..bk/**`、`work/topics/<Ti>/rounds/round-XX.md`、`work/experiments/<Ti>/{R0,rXX}/{raw,artifacts,figures}/**` 及 `R0` 锁基线前的 `work/{data,framework,baselines}/**`（`Lite` 含 `work/{drafts,deliverables}/**`；**一切 AI 自命名课题/轮次/分支文件夹或根目录散落脚本均被内核硬拒**）。
 - **四条硬护栏与「大胆探索、诚实记账」铁律**：
   1. **开题门禁与 `P1` 禁抢跑编数**：未获开题确认前严禁抢写代码（触发 `KICKOFF_APPROVAL_REQUIRED`）；提交 `proposal.json` 必须保持 `predictedMetrics: null`；工程经验选择**鼓励坦诚标为 `heuristic`（启发式设计）**，绝不事后硬凑伪数学包装；
   2. **考卷永久守恒、全分母透明与零泄漏**：`R0` 锁定后严禁改 `work/data/**`、裁判与基线；`data-pipeline` 仅在 `splits/train` 拟合 $\theta_{\text{train}}$，**严禁删减或静默跳过超时/解析失败的 `splits/test` 样本（`n_test === canonicalTestCount`，如实披露弃答/失败率）**，严禁跨分支逐样本挑高分拼盘！

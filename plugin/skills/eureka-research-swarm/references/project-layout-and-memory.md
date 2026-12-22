@@ -1,6 +1,6 @@
-# 四象限清爽目录、双模决策门、双层科学家认知库与轮末净室裁剪手册（Project Layout, Memory & Two-Layer Wisdom · v2.3）
+# 四象限清爽目录、结题全览图与顶刊配图三沙箱、双模决策门、双层科学家认知库与轮末净室裁剪手册（Project Layout, Memory & Two-Layer Wisdom · v3.1）
 
-本手册定义 Eureka Research Swarm `v2.3.0` 的**四象限零膨胀目录契约**、**跨会话双层科学家认知库（`~/.eureka-research-swarm/wisdom/`）**、**Phase 0 开题确认硬门禁（`kickoff`）**、**双模交互档位与 7 类计划外变更硬件决策门（`lib-decision-gate.mjs`）**、**`@res-curator` 双模经验蒸馏与 180 天鲜活度复验机制**、**轮末 `prune-round` 净室物理裁剪**及零依赖控制面 `research-ledger-cli.mjs`。
+本手册定义 Eureka Research Swarm `v3.1.0` 的**四象限零膨胀目录契约（含 `work/overview/**`、`work/figures/**` 与 `work/visual-reviews/**` 三向零信任隔离区，以及 `~/.eureka-research-swarm/image-provider.json` `0600` 无密钥污染存储）**、**跨会话双层科学家认知库（`~/.eureka-research-swarm/wisdom/`）**、**Phase 0 开题确认硬门禁（`kickoff`）**、**双模交互档位与 7 类计划外变更硬件决策门（`lib-decision-gate.mjs`）**、**`@res-curator` 双模经验蒸馏与 180 天鲜活度复验机制**、**轮末 `prune-round` 净室物理裁剪**及零依赖控制面 `research-ledger-cli.mjs`（含 `viz-check`、`hero-viz-check` 与 `image-config`）。
 *（路径约定：`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录，切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量。）*
 
 ---
@@ -30,8 +30,10 @@
     │   ├── problem-sheet.md & method-protocol.md & claim-matrix.md & evolution/ & schedule/cleanup-report.md
     ├── topics/<T>/{TOPIC.md, rounds/round-01..10.md, methods/r01..r10/}  # 仅留胜出源码；淘汰 b*/ 已删净
     ├── experiments/<T>/r01..r10/{raw/{metrics,branches-summary}.json, figures/} # artifacts/** 每轮结束即物理清空
-    ├── reviews/ & repro-reports/ & extensions/         # 双向零信任硬隔离区
-    └── deliverables/paper-kit/                         # [终局四大件] code/ + results/ + method_and_experiments_draft.md + MANIFEST & refs.bib
+    ├── overview/<T>/{blueprint,assets,preview,export}/ # @res-illustrator 结题专属写沙箱（overview-blueprint.json, style-dna.json, 6层 .svg/.drawio/.pdf/.png/*_gray.png, overview-manifest.json）
+    ├── figures/<T>/{contracts,src,preview,export}/     # @res-visualizer 独占写沙箱（figure-contract.json, Draw.io/Python 源, PDF/SVG/PNG/*_gray.png, figure-manifest.json）
+    ├── reviews/ & visual-reviews/ & repro-reports/ & extensions/ # 四大互不相交双向零信任硬隔离区（visual-reviews/ <=25L 归 @res-art-critic 唯读盲审独占）
+    └── deliverables/paper-kit/                         # [终局四大件] code/ + results/ + [可选] method_and_experiments_draft.md + MANIFEST & refs.bib
 ```
 
 ### 跨会话双层科学家认知中枢（`~/.eureka-research-swarm/wisdom/`）与双时间戳鲜活契约
@@ -75,16 +77,19 @@
 
 ---
 
-## 三、`research-ledger-cli.mjs` 全量命令速查表（v2.3）
+## 三、`research-ledger-cli.mjs` 全量命令速查表（v3.0）
 
 ```bash
-# 1) 开局建项（默认 interactive -> retro-mode manual）、开题放行、双模计划外变更决策门、净室巡检与文档纯净度门禁
+# 1) 开局建项（默认 interactive -> retro-mode manual）、开题放行、双模计划外变更决策门、净室巡检、顶刊图表门禁与文档纯净度门禁
 node "<plugin-root>/hooks/research-ledger-cli.mjs" project-init \
   --mode <auto|greenfield|mount|fast-track> --domain <cs-domain> --preset <lite|standard|full> \
   --rounds-per-topic 10 --topic "T1" --title "<标题>" --require-kickoff --interaction-mode <interactive|autonomous> [--retro-mode <manual|auto|off>] [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" kickoff <status|approve> --cwd <dir> [--note "<user tweaks>"] [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" decision <status|request|approve|policy> --cwd <dir> [...] [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" layout-check [--cwd <dir>] [--strict] [--json]
+node "<plugin-root>/hooks/research-ledger-cli.mjs" viz-check [--cwd <dir>] [--topic "T1"] [--strict] [--json]
+node "<plugin-root>/hooks/research-ledger-cli.mjs" hero-viz-check [--cwd <dir>] [--topic "T1"] [--strict] [--json]
+node "<plugin-root>/hooks/research-ledger-cli.mjs" image-config <set|status|test|set-policy|clear> [--cwd <dir>] [--topic "T1"] [--json]
 node "<plugin-root>/hooks/research-ledger-cli.mjs" doc check [--cwd <dir>] [--topic "T1"] [--deliverables] [--paper-kit] [--json]
 
 # 2) P1 多分支提案（predictedMetrics: null）、1 波去重冻结矩阵、一线实证吹哨与主控独立四问裁决

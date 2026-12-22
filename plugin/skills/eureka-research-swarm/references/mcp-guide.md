@@ -24,7 +24,7 @@
 
 ---
 
-## 二、`15 + 1` 角色 × MCP 与 v2.7 零依赖控制面 CLI 精确绑定矩阵
+## 二、`18 + 1` 角色 × MCP 与 v3.1 零依赖控制面 CLI 精确绑定矩阵
 
 > **上下文精简与 `<plugin-root>` 路径原则**：按岗位职责精确选用工具；调用本插件脚本时，`<plugin-root>` 取自当前所加载 `SKILL.md` 绝对路径向上两级目录（切勿在终端命令中使用未注入的 `PLUGIN_ROOT` 环境变量）。
 
@@ -44,6 +44,9 @@
 | `res-scheduler` | 无需外部网络 MCP | `resource-steward-cli.mjs probe / recommend-branches / allocate / release / prune-round / gc / cleanup-sweep`、`research-ledger-cli.mjs schedule-approve / slot-release / queue-status` | 严禁手敲裸 `rm -rf`；每轮清零淘汰分支与大结果文件 |
 | `fw-architect` / `dev` / `integrator` | `github`、`semgrep` | `layout-check --strict`、原生单测工具（`node --test`、`pytest`、`cargo test`）、15 分钟 `--smoke` | `base_pipeline` 禁命 `*_v0`；`diagnostics/` 禁读 `splits/test` |
 | `fw-reproducer` | `lean-lsp`、`smt-solver` | `research-ledger-cli.mjs memory query best`、Clean-Room 从封存源码独立盲跑脚本 | 失败如实报 `NON_REPRODUCIBLE`，严禁代修源码 |
+| `res-illustrator` | 无需外部 MCP（可选本机 `0600` `/v1` 生图中转站） | `eureka_overview_composer.py init-blueprint / compile / matte-icon / probe`、`research-ledger-cli.mjs hero-viz-check --strict` | 仅 Phase 3 结题激活；独占 `work/overview/**`；零 `<foreignObject>`、零整图 `vtracer`、零明文 `apiKey` |
+| `res-visualizer` | 无需外部 MCP | `eureka_viz.py export-diagram`、`research-ledger-cli.mjs viz-check --strict` | 独占 `work/figures/**`；禁 Type-3 字体、禁保留字 `mxCell id`、禁个人路径 |
+| `res-art-critic` | 无需外部 MCP（多模态 `read_file`） | `research-ledger-cli.mjs viz-check / hero-viz-check --strict` | `readonly: true` 双向锁死仅写 `work/visual-reviews/**`（`<=25L` 双检 `*_gray.png`） |
 | `role-foundry` | 无需外部 MCP | `forge-agent-cli.mjs check-reuse / forge / validate` | `--mcps` 必须全带 `eureka-research-swarm-` 前缀 |
 
 ---

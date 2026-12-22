@@ -143,6 +143,27 @@ export const ROLE_SUFFIX_META = Object.freeze({
     readonly: false,
     rooFileRegex: '^(work/plan/.*|\\.[a-z0-9-]+/memory/retro-[a-z0-9_-]+\\.json)$',
   },
+  visualizer: {
+    rosterName: 'res-visualizer',
+    displayTitle: 'Scientific Visualizer (Nature Dual-Engine Figures)',
+    shortDesc: 'Signs figure-contract.json, renders Eureka-Nature-Baseline Draw.io/SVG diagrams & eureka_viz.py plots under work/figures/**.',
+    readonly: false,
+    rooFileRegex: '^work/figures/.*$',
+  },
+  'art-critic': {
+    rosterName: 'res-art-critic',
+    displayTitle: 'Blind Visual & Aesthetic Critic (Read-Only Multimodal Auditor)',
+    shortDesc: 'Read-only multimodal blind visual auditor inspecting color + *_gray.png figures into work/visual-reviews/**.',
+    readonly: true,
+    rooFileRegex: '^work/visual-reviews/.*$',
+  },
+  illustrator: {
+    rosterName: 'res-illustrator',
+    displayTitle: 'Hero Method Overview Illustrator (Dual-Anchor Editable SVG & 6-Style Studio)',
+    shortDesc: 'Compiles Phase 3 finalization Figure 1 Hero Method Overview (Substance x Style blueprint, 6-layer editable .svg, .drawio, .pdf, *_gray.png) under work/overview/**.',
+    readonly: false,
+    rooFileRegex: '^work/overview/.*$',
+  },
 });
 
 export function toPosixPath(filePath) {
@@ -205,13 +226,17 @@ export function resolveRoleMetaForSuffix(suffix) {
     .filter(Boolean)
     .map((w) => w[0].toUpperCase() + w.slice(1))
     .join(' ');
-  const isReadonlyVerifier = /^(reviewer|verifier|auditor)$/i.test(cleanSuffix);
+  const isReadonlyVerifier = /^(reviewer|verifier|auditor|art-critic)$/i.test(cleanSuffix);
   return {
     rosterName: `res-${cleanSuffix}`,
     displayTitle: titleWords || 'Specialist',
     shortDesc: `Internal ${titleWords || cleanSuffix} role specialist for swarm worker execution.`,
     readonly: isReadonlyVerifier,
-    rooFileRegex: isReadonlyVerifier ? '^work/reviews/.*$' : '^work/.*$',
+    rooFileRegex: /^art-critic$/i.test(cleanSuffix)
+      ? '^work/visual-reviews/.*$'
+      : isReadonlyVerifier
+        ? '^work/reviews/.*$'
+        : '^work/.*$',
   };
 }
 

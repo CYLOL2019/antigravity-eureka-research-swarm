@@ -1154,7 +1154,7 @@ export function installEurekaSwarm({
       .readdirSync(path.join(repoRoot, 'tests'))
       .filter((f) => f.endsWith('.test.mjs'))
       .map((f) => path.join('tests', f));
-    const testRun = spawnSync(process.execPath, ['--test', ...testFiles], {
+    const testRun = spawnSync(process.execPath, ['--test', '--test-concurrency=2', ...testFiles], {
       cwd: repoRoot,
       encoding: 'utf8',
     });

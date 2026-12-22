@@ -129,7 +129,8 @@ test('T320. [v2.9.1 Facade & 33-Module Architecture Gate] lib-experimental-rigor
   const archRes = validateHooksArchitectureContract(PLUGIN_DIR, archErrors);
   assert.deepEqual(archErrors, []);
   assert.deepEqual(archRes.cycles, []);
-  assert.equal(archRes.checkedModules, 33);
+  const expectedHookModules = fs.existsSync(path.join(PLUGIN_DIR, 'hooks', 'lib-portal-hero-studio.mjs')) ? 38 : 37;
+  assert.equal(archRes.checkedModules, expectedHookModules);
 
   const val = validatePlugin(PLUGIN_DIR);
   assert.equal(val.ok, true, val.errors.join('; '));

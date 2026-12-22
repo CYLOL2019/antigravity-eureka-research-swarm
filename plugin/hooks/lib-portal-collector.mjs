@@ -20,6 +20,13 @@ import {
   resolveCanonicalProjectRoot,
 } from './lib-swarm-scope.mjs';
 import { redactDiagnosticText } from './lib-swarm-diagnostics.mjs';
+import {
+  MAX_HERO_STUDIO_BYTES,
+  harvestTopicHeroOverview,
+  sanitizeHeroOverviewSvg,
+} from './lib-portal-hero-studio.mjs';
+
+export { MAX_HERO_STUDIO_BYTES, sanitizeHeroOverviewSvg };
 
 export const MAX_INLINE_IMAGE_BYTES = 512 * 1024;
 export const MAX_TOTAL_FIGURES_BYTES = 2 * 1024 * 1024;
@@ -879,10 +886,339 @@ function resolvePaperKitDirForTopic(canonicalRoot, topicId, allTopicIds, topicSt
   return null;
 }
 
-function harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter) {
-  if (!paperKitLoc) return null;
-  const { absDir, relDir } = paperKitLoc;
-  const resultsDir = path.join(absDir, 'results');
+function normalizeInsightChartType(rawType, { validSeriesCount = 0, items = [], chartId = '', chartTitle = '' } = {}) {
+  const t = String(rawType || '').trim().toLowerCase();
+  if (t === 'line') return 'line';
+  if (t === 'grouped-bar' || t === 'grouped_bar') return 'grouped-bar';
+  if (t === 'waterfall' || t === 'ablation_waterfall' || t === 'ablation-waterfall' || t === 'ablation') {
+    return 'waterfall';
+  }
+  if (t === 'pareto' || t === 'pareto_scatter' || t === 'pareto-scatter' || t === 'scatter') {
+    return 'pareto';
+  }
+  if (t === 'lollipop' || t === 'ranked_lollipop' || t === 'ranked-lollipop') {
+    return 'lollipop';
+  }
+  if (validSeriesCount >= 2) return 'grouped-bar';
+  const distinctSeries = new Set(items.map((it) => it.seriesName).filter(Boolean));
+  if (distinctSeries.size >= 2) return 'grouped-bar';
+  if (items.length > 0 && items.every((it) => typeof it.x === 'number' && typeof it.y === 'number')) {
+    return 'pareto';
+  }
+  if (
+    items.some((it) => typeof it.delta === 'number' || it.isBaseline || it.isTotal) &&
+    /(?:ablation|waterfall|消融)/i.test(`${chartId} ${chartTitle}`)
+  ) {
+    return 'waterfall';
+  }
+  return 'lollipop';
+}
+
+function escapeLatexBasicForCaption(raw) {
+  return String(raw ?? '')
+    .replace(/\\/g, '\\textbackslash{}')
+    .replace(/([&%$#_{}])/g, '\\$1');
+}
+
+function detectLatestArtVerdictForTopic(canonicalRoot, topicId) {
+  if (!topicId) return '';
+  const visDir = path.join(canonicalRoot, 'work', 'visual-reviews');
+  const prefixRe = new RegExp(`^${escapeRegExpForPortal(topicId)}(?:[-_.]|$)`, 'i');
+  const candidates = [];
+  for (const entry of listDirEntriesSafe(canonicalRoot, visDir)) {
+    if (!entry.isFile() || !/\.(?:md|txt)$/i.test(entry.name)) continue;
+    if (!prefixRe.test(entry.name)) continue;
+    const raw = readTextFileSafe(canonicalRoot, path.join(visDir, entry.name), 64 * 1024);
+    if (!raw) continue;
+    const m = /\bART_VERDICT\s*:\s*(PASS|REVISE_LAYOUT|REVISE_PALETTE|REVISE_TYPOGRAPHY)\b/i.exec(raw);
+    if (!m) continue;
+    const strikeMatch = /(?:strike|round)[-_]?0*(\d+)/i.exec(entry.name);
+    const seqNum = strikeMatch ? Number(strikeMatch[1]) : 0;
+    candidates.push({ name: entry.name, seqNum, verdict: m[1].toUpperCase() });
+  }
+  if (candidates.length === 0) return '';
+  candidates.sort((a, b) => (a.seqNum !== b.seqNum ? a.seqNum - b.seqNum : naturalCompare(a.name, b.name)));
+  return candidates[candidates.length - 1].verdict;
+}
+
+function readFigureManifestMap(canonicalRoot, dirsToProbe) {
+  const byStem = new Map();
+  for (const dirAbs of dirsToProbe) {
+    if (!dirAbs) continue;
+    const manifestObj = readJsonFileSafe(canonicalRoot, path.join(dirAbs, 'figure-manifest.json'));
+    if (!isPlainObject(manifestObj) || !Array.isArray(manifestObj.figures)) continue;
+    for (const fig of manifestObj.figures) {
+      if (!isPlainObject(fig)) continue;
+      const rawId = String(fig.figureId || fig.id || '').trim();
+      const stem = rawId.replace(/\.[a-z0-9]+$/i, '');
+      if (!stem || FORBIDDEN_OBJECT_KEYS.has(stem) || byStem.has(stem)) continue;
+      byStem.set(stem, fig);
+    }
+  }
+  return byStem;
+}
+
+function harvestTopicFigureBundles(canonicalRoot, { topicId = '', paperKitResultsDir = '' } = {}) {
+  const workFigRoot = topicId ? path.join(canonicalRoot, 'work', 'figures', topicId) : '';
+  const workExportDir = workFigRoot ? path.join(workFigRoot, 'export') : '';
+  const workPreviewDir = workFigRoot ? path.join(workFigRoot, 'preview') : '';
+  const pkFiguresDir = paperKitResultsDir ? path.join(paperKitResultsDir, 'figures') : '';
+
+  const manifestByStem = readFigureManifestMap(canonicalRoot, [workExportDir, pkFiguresDir]);
+  const topicArtVerdict = detectLatestArtVerdictForTopic(canonicalRoot, topicId);
+
+  const supportedExts = new Set(['.svg', '.png', '.jpg', '.jpeg', '.webp', '.pdf', '.drawio']);
+  const displayMimeByExt = {
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.pdf': 'application/pdf',
+    '.drawio': 'application/xml',
+  };
+
+  // Map<stem, { stem, filesByExt: Map<extKey, { absPath, relPath, sizeBytes }>, grayAbsPath }>
+  const bundlesByStem = new Map();
+  const ensureBundle = (stem) => {
+    if (!bundlesByStem.has(stem)) {
+      bundlesByStem.set(stem, { stem, filesByExt: new Map(), grayAbsPath: '' });
+    }
+    return bundlesByStem.get(stem);
+  };
+
+  const scanFigureDir = (dirAbs) => {
+    if (!dirAbs) return;
+    const entries = listDirEntriesSafe(canonicalRoot, dirAbs)
+      .filter((e) => e.isFile())
+      .sort((a, b) => naturalCompare(a.name, b.name));
+    for (const fe of entries) {
+      const ext = path.extname(fe.name).toLowerCase();
+      if (!supportedExts.has(ext)) continue;
+      const absFig = path.join(dirAbs, fe.name);
+      if (hasSymlinkAlongRelativeChain(canonicalRoot, absFig)) continue;
+      const st = safeLstat(absFig);
+      if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0) continue;
+
+      const rawStem = path.basename(fe.name, ext);
+      if (!rawStem || FORBIDDEN_OBJECT_KEYS.has(rawStem)) continue;
+      if (ext === '.png' && /_gray$/i.test(rawStem)) {
+        const baseStem = rawStem.replace(/_gray$/i, '');
+        if (baseStem && !FORBIDDEN_OBJECT_KEYS.has(baseStem)) {
+          const b = ensureBundle(baseStem);
+          if (!b.grayAbsPath) b.grayAbsPath = absFig;
+        }
+        continue;
+      }
+
+      const extKey = ext === '.jpeg' ? 'jpg' : ext.slice(1);
+      const b = ensureBundle(rawStem);
+      if (!b.filesByExt.has(extKey)) {
+        const relPath = path.relative(canonicalRoot, absFig).replace(/\\/g, '/');
+        b.filesByExt.set(extKey, { absPath: absFig, relPath: scrubPortalText(relPath, 200), sizeBytes: st.size, ext });
+      }
+    }
+  };
+
+  // Scan `work/figures/<topicId>/export` and `<paper-kit>/results/figures`, plus `preview/*_gray.png`
+  scanFigureDir(workExportDir);
+  scanFigureDir(pkFiguresDir);
+  if (workPreviewDir) {
+    for (const pe of listDirEntriesSafe(canonicalRoot, workPreviewDir)) {
+      if (!pe.isFile() || !/_gray\.png$/i.test(pe.name)) continue;
+      const absGray = path.join(workPreviewDir, pe.name);
+      if (hasSymlinkAlongRelativeChain(canonicalRoot, absGray)) continue;
+      const st = safeLstat(absGray);
+      if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0) continue;
+      const baseStem = pe.name.replace(/_gray\.png$/i, '');
+      if (bundlesByStem.has(baseStem) && !bundlesByStem.get(baseStem).grayAbsPath) {
+        bundlesByStem.get(baseStem).grayAbsPath = absGray;
+      }
+    }
+  }
+
+  const orderedBundles = [...bundlesByStem.values()].filter((b) => b.filesByExt.size > 0);
+  orderedBundles.sort((a, b) => {
+    const ma = manifestByStem.get(a.stem);
+    const mb = manifestByStem.get(b.stem);
+    const oa = typeof ma?.order === 'number' && Number.isFinite(ma.order) ? ma.order : 9999;
+    const ob = typeof mb?.order === 'number' && Number.isFinite(mb.order) ? mb.order : 9999;
+    if (oa !== ob) return oa - ob;
+    return naturalCompare(a.stem, b.stem);
+  });
+
+  let totalFiguresBytes = 0;
+  const encodeAssetIfWithinBudget = (absFile, ext) => {
+    const st = safeLstat(absFile);
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > MAX_INLINE_IMAGE_BYTES) {
+      return { dataUri: '', encodedBytes: 0 };
+    }
+    try {
+      if (ext === '.svg') {
+        const rawSvg = fs.readFileSync(absFile, 'utf8');
+        const cleanSvg = sanitizeSvgContent(rawSvg);
+        const svgBuf = Buffer.from(cleanSvg, 'utf8');
+        if (svgBuf.length === 0 || svgBuf.length > MAX_INLINE_IMAGE_BYTES) return { dataUri: '', encodedBytes: 0 };
+        if (totalFiguresBytes + svgBuf.length > MAX_TOTAL_FIGURES_BYTES) return { dataUri: '', encodedBytes: 0 };
+        totalFiguresBytes += svgBuf.length;
+        return { dataUri: `data:image/svg+xml;base64,${svgBuf.toString('base64')}`, encodedBytes: svgBuf.length };
+      }
+      if (ext === '.drawio') {
+        const rawXml = fs.readFileSync(absFile, 'utf8');
+        const cleanXml = scrubPortalText(rawXml, MAX_INLINE_IMAGE_BYTES);
+        const xmlBuf = Buffer.from(cleanXml, 'utf8');
+        if (xmlBuf.length === 0 || xmlBuf.length > MAX_INLINE_IMAGE_BYTES) return { dataUri: '', encodedBytes: 0 };
+        if (totalFiguresBytes + xmlBuf.length > MAX_TOTAL_FIGURES_BYTES) return { dataUri: '', encodedBytes: 0 };
+        totalFiguresBytes += xmlBuf.length;
+        return { dataUri: `data:application/xml;base64,${xmlBuf.toString('base64')}`, encodedBytes: xmlBuf.length };
+      }
+      if (totalFiguresBytes + st.size > MAX_TOTAL_FIGURES_BYTES) return { dataUri: '', encodedBytes: 0 };
+      const buf = fs.readFileSync(absFile);
+      const mime = displayMimeByExt[ext] || 'application/octet-stream';
+      totalFiguresBytes += buf.length;
+      return { dataUri: `data:${mime};base64,${buf.toString('base64')}`, encodedBytes: buf.length };
+    } catch {
+      return { dataUri: '', encodedBytes: 0 };
+    }
+  };
+
+  const figures = [];
+  const displayPriority = ['svg', 'png', 'webp', 'jpg'];
+
+  for (let idx = 0; idx < orderedBundles.length; idx++) {
+    const bundle = orderedBundles[idx];
+    const mEntry = manifestByStem.get(bundle.stem) || null;
+    const formats = {};
+
+    // 1. Encode primary display format first so SVG/PNG preview always gets inline budget priority
+    let primaryKey = '';
+    let primaryDataUri = '';
+    let primaryBytes = 0;
+    for (const candKey of displayPriority) {
+      if (!bundle.filesByExt.has(candKey)) continue;
+      const rec = bundle.filesByExt.get(candKey);
+      const enc = encodeAssetIfWithinBudget(rec.absPath, rec.ext);
+      formats[candKey] = {
+        relPath: rec.relPath,
+        sizeBytes: enc.encodedBytes || rec.sizeBytes,
+        dataUri: enc.dataUri,
+      };
+      if (enc.dataUri && !primaryDataUri) {
+        primaryKey = candKey;
+        primaryDataUri = enc.dataUri;
+        primaryBytes = enc.encodedBytes;
+      }
+    }
+
+    // 2. Encode companion `*_gray.png` for B&W Print Check Lightbox
+    let grayDataUri = '';
+    if (bundle.grayAbsPath) {
+      const grayEnc = encodeAssetIfWithinBudget(bundle.grayAbsPath, '.png');
+      grayDataUri = grayEnc.dataUri;
+    }
+
+    // 3. Encode remaining archival/editable formats (`pdf`, `drawio`, etc.) within remaining budget
+    for (const [extKey, rec] of bundle.filesByExt.entries()) {
+      if (Object.hasOwn(formats, extKey)) continue;
+      const enc = encodeAssetIfWithinBudget(rec.absPath, rec.ext);
+      formats[extKey] = {
+        relPath: rec.relPath,
+        sizeBytes: enc.encodedBytes || rec.sizeBytes,
+        dataUri: enc.dataUri,
+      };
+    }
+
+    // Skip legacy oversized-only raster files if no display URI and no manifest/multi-format bundle exists
+    if (!primaryDataUri && !mEntry && !formats.pdf && !formats.drawio) {
+      continue;
+    }
+
+    const fallbackExtKey = primaryKey || [...bundle.filesByExt.keys()][0] || 'svg';
+    const primaryRec = bundle.filesByExt.get(fallbackExtKey);
+    const primaryFileName = primaryRec ? path.basename(primaryRec.absPath) : `${bundle.stem}.${fallbackExtKey}`;
+    const primaryMime = displayMimeByExt[primaryRec?.ext || `.${fallbackExtKey}`] || 'image/svg+xml';
+
+    const rawCap = isPlainObject(mEntry?.caption) ? mEntry.caption : {};
+    const humanizedStem = scrubPortalText(bundle.stem.replace(/[_-]+/g, ' '), 120);
+    const boldLeadTitle = scrubPortalText(rawCap.boldLeadTitle || mEntry?.title || humanizedStem, 260);
+    const panelDescriptions = Array.isArray(rawCap.panelDescriptions)
+      ? rawCap.panelDescriptions
+          .filter(isPlainObject)
+          .slice(0, 12)
+          .map((p) => ({
+            label: scrubPortalText(p.label || '', 12),
+            text: scrubPortalText(p.text || '', 360),
+          }))
+      : [];
+    const statisticsDisclosure = scrubPortalText(rawCap.statisticsDisclosure || '', 420);
+    const plainText = rawCap.plainText
+      ? scrubPortalText(rawCap.plainText, 900)
+      : `Figure ${idx + 1} | ${boldLeadTitle.replace(/\.$/, '')}.${
+          panelDescriptions.length > 0
+            ? ' ' + panelDescriptions.map((p) => `${p.label}, ${p.text}`).join(' ')
+            : ''
+        }${statisticsDisclosure ? ' ' + statisticsDisclosure : ''}`;
+    const safeFigLabel = bundle.stem.replace(/[^A-Za-z0-9_:-]/g, '_');
+    const latex = rawCap.latex
+      ? scrubPortalText(rawCap.latex, 1100)
+      : `\\caption{\\textbf{${escapeLatexBasicForCaption(boldLeadTitle.replace(/\.$/, ''))}.}${
+          panelDescriptions.length > 0
+            ? ' ' +
+              panelDescriptions
+                .map((p) => `\\textbf{${escapeLatexBasicForCaption(p.label)},} ${escapeLatexBasicForCaption(p.text)}`)
+                .join(' ')
+            : ''
+        }${statisticsDisclosure ? ' ' + escapeLatexBasicForCaption(statisticsDisclosure) : ''}\\label{fig:${safeFigLabel}}}`;
+
+    const widthPreset = scrubPortalText(mEntry?.widthPreset || '', 24);
+    const widthMm =
+      typeof mEntry?.widthMm === 'number' && Number.isFinite(mEntry.widthMm)
+        ? mEntry.widthMm
+        : widthPreset === 'double'
+          ? 183
+          : widthPreset === '1.5col'
+            ? 120
+            : widthPreset === 'single'
+              ? 89
+              : null;
+
+    figures.push({
+      figureId: scrubPortalText(bundle.stem, 120),
+      fileName: scrubPortalText(primaryFileName, 120),
+      title: boldLeadTitle || humanizedStem,
+      mime: primaryMime,
+      ext: fallbackExtKey,
+      sizeBytes: primaryBytes || primaryRec?.sizeBytes || 0,
+      dataUri: primaryDataUri,
+      grayDataUri,
+      widthPreset,
+      widthMm,
+      artVerdict: topicArtVerdict,
+      caption: {
+        boldLeadTitle,
+        panelDescriptions,
+        statisticsDisclosure,
+        plainText,
+        latex,
+      },
+      formats,
+    });
+  }
+
+  return figures;
+}
+
+function harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter, { topicId = '' } = {}) {
+  const workExportDir = topicId ? path.join(canonicalRoot, 'work', 'figures', topicId, 'export') : '';
+  const hasWorkFigures =
+    Boolean(workExportDir) &&
+    listDirEntriesSafe(canonicalRoot, workExportDir).some(
+      (e) => e.isFile() && /\.(?:svg|png|jpg|jpeg|webp|pdf|drawio)$/i.test(e.name)
+    );
+  if (!paperKitLoc && !hasWorkFigures) return null;
+  const absDir = paperKitLoc ? paperKitLoc.absDir : '';
+  const relDir = paperKitLoc ? paperKitLoc.relDir : `work/figures/${topicId}/export`;
+  const resultsDir = absDir ? path.join(absDir, 'results') : '';
 
   // 1. Harvest structured tables (.csv -> .md -> .json)
   const tables = [];
@@ -951,23 +1287,25 @@ function harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter) {
     }
   };
 
-  for (const spec of STANDARD_RESULT_TABLES) {
-    tryReadNamedTable(spec.id, spec.titleZh, spec.titleEn);
-  }
+  if (resultsDir) {
+    for (const spec of STANDARD_RESULT_TABLES) {
+      tryReadNamedTable(spec.id, spec.titleZh, spec.titleEn);
+    }
 
-  for (const entry of listDirEntriesSafe(canonicalRoot, resultsDir)) {
-    if (!entry.isFile()) continue;
-    const m = /^([a-zA-Z0-9_-]+)\.csv$/i.exec(entry.name);
-    if (!m) continue;
-    const baseId = m[1];
-    if (seenTableIds.has(baseId)) continue;
-    const humanTitle = scrubPortalText(baseId.replace(/[_-]+/g, ' '), 80);
-    tryReadNamedTable(baseId, `补充实验表：${humanTitle}`, `Supplementary Table: ${humanTitle}`);
+    for (const entry of listDirEntriesSafe(canonicalRoot, resultsDir)) {
+      if (!entry.isFile()) continue;
+      const m = /^([a-zA-Z0-9_-]+)\.csv$/i.exec(entry.name);
+      if (!m) continue;
+      const baseId = m[1];
+      if (seenTableIds.has(baseId)) continue;
+      const humanTitle = scrubPortalText(baseId.replace(/[_-]+/g, ' '), 80);
+      tryReadNamedTable(baseId, `补充实验表：${humanTitle}`, `Supplementary Table: ${humanTitle}`);
+    }
   }
 
   // 2. Optional `results/domain_insights.json` written by `@res-synthesizer`
   let domainInsights = null;
-  const rawInsights = readJsonFileSafe(canonicalRoot, path.join(resultsDir, 'domain_insights.json'));
+  const rawInsights = resultsDir ? readJsonFileSafe(canonicalRoot, path.join(resultsDir, 'domain_insights.json')) : null;
   if (isPlainObject(rawInsights)) {
     const highlights = Array.isArray(rawInsights.highlights)
       ? rawInsights.highlights
@@ -993,7 +1331,11 @@ function harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter) {
           .slice(0, 6)
           .map((ch, idx) => {
             if (!isPlainObject(ch)) return null;
+            const chartId = scrubPortalText(ch.id || `insight-chart-${idx + 1}`, 48);
+            const chartTitle = scrubPortalText(ch.title || `学科指标分解 #${idx + 1}`, 140);
             let items = [];
+            let normalizedLabels = [];
+            let normalizedSeries = [];
             const hasGroupedSeriesSchema =
               Array.isArray(ch.series) &&
               ch.series.some((s) => isPlainObject(s) && Array.isArray(s.values));
@@ -1004,25 +1346,56 @@ function harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter) {
                 16,
                 Math.max(rawLabels.length, ...validSeries.map((s) => s.values.length))
               );
-              for (let i = 0; i < maxLen && items.length < 24; i++) {
-                const baseLabel = scrubPortalText(rawLabels[i] ?? `#${i + 1}`, 48);
-                for (let sIdx = 0; sIdx < validSeries.length && items.length < 24; sIdx++) {
-                  const s = validSeries[sIdx];
-                  const numVal = Number(s.values[i]);
-                  if (!Number.isFinite(numVal)) continue;
-                  const sName = scrubPortalText(s.name || s.label || `S${sIdx + 1}`, 48);
-                  const stdArr = Array.isArray(s.stds) ? s.stds : Array.isArray(s.std) ? s.std : null;
-                  const stdVal = stdArr ? Number(stdArr[i]) : NaN;
-                  const isOurs =
-                    validSeries.length === 1 ||
-                    sIdx === validSeries.length - 1 ||
-                    /(?:ours|winner|proposed|champion|本文|本课题|胜出|我们)/i.test(sName);
+              for (let i = 0; i < maxLen; i++) {
+                normalizedLabels.push(scrubPortalText(rawLabels[i] ?? `#${i + 1}`, 48));
+              }
+              normalizedSeries = validSeries.map((s, sIdx) => {
+                const sName = scrubPortalText(s.name || s.label || `S${sIdx + 1}`, 48);
+                const isOurs =
+                  typeof s.isHighlight === 'boolean'
+                    ? s.isHighlight
+                    : validSeries.length === 1 ||
+                      sIdx === validSeries.length - 1 ||
+                      /(?:ours|winner|proposed|champion|本文|本课题|胜出|我们)/i.test(sName);
+                const stdArr = Array.isArray(s.stds) ? s.stds : Array.isArray(s.std) ? s.std : null;
+                const runsMatrix = Array.isArray(s.runs) ? s.runs : null;
+                const values = [];
+                const stds = [];
+                const runs = [];
+                for (let i = 0; i < maxLen; i++) {
+                  const v = Number(s.values[i]);
+                  values.push(Number.isFinite(v) ? v : null);
+                  const sd = stdArr ? Number(stdArr[i]) : NaN;
+                  stds.push(Number.isFinite(sd) && sd >= 0 ? sd : null);
+                  const rCell = runsMatrix && Array.isArray(runsMatrix[i])
+                    ? runsMatrix[i].map(Number).filter(Number.isFinite).slice(0, 24)
+                    : null;
+                  runs.push(rCell && rCell.length > 0 ? rCell : null);
+                }
+                return { name: sName, isHighlight: isOurs, values, stds, runs };
+              });
+              for (let i = 0; i < maxLen && items.length < 32; i++) {
+                const baseLabel = normalizedLabels[i];
+                for (let sIdx = 0; sIdx < normalizedSeries.length && items.length < 32; sIdx++) {
+                  const ns = normalizedSeries[sIdx];
+                  const numVal = ns.values[i];
+                  if (numVal === null || !Number.isFinite(numVal)) continue;
                   items.push({
-                    label: validSeries.length === 1 ? baseLabel : scrubPortalText(`${baseLabel} · ${sName}`, 80),
+                    label: normalizedSeries.length === 1 ? baseLabel : scrubPortalText(`${baseLabel} · ${ns.name}`, 80),
+                    groupLabel: baseLabel,
+                    seriesName: ns.name,
                     value: numVal,
-                    std: Number.isFinite(stdVal) && stdVal >= 0 ? stdVal : null,
-                    note: sName,
-                    isHighlight: isOurs,
+                    std: ns.stds[i],
+                    runs: ns.runs[i],
+                    x: null,
+                    y: numVal,
+                    xStd: null,
+                    yStd: ns.stds[i],
+                    delta: null,
+                    isBaseline: false,
+                    isTotal: false,
+                    note: ns.name,
+                    isHighlight: ns.isHighlight,
                   });
                 }
               }
@@ -1034,23 +1407,60 @@ function harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter) {
                   : Array.isArray(ch.data)
                     ? ch.data
                     : [];
+              let runningVal = 0;
               items = rawItems
                 .slice(0, 24)
                 .map((it, itIdx, arr) => {
                   if (!isPlainObject(it)) return null;
-                  const numVal = Number(it.value ?? it.score ?? it.metric ?? it.y);
+                  const rawDelta = it.delta ?? it.diff ?? it.change;
+                  const deltaVal = rawDelta !== undefined && rawDelta !== null && Number.isFinite(Number(rawDelta))
+                    ? Number(rawDelta)
+                    : null;
+                  const rawVal = it.value ?? it.score ?? it.metric ?? it.y;
+                  let numVal = rawVal !== undefined && rawVal !== null ? Number(rawVal) : NaN;
+                  if (!Number.isFinite(numVal) && deltaVal !== null) {
+                    numVal = Number((runningVal + deltaVal).toFixed(6));
+                  }
                   if (!Number.isFinite(numVal)) return null;
-                  const stdVal = Number(it.std ?? it.sd);
-                  const lbl = scrubPortalText(it.label ?? it.name ?? it.x ?? '', 80);
+                  runningVal = numVal;
+
+                  const xCand = it.x ?? it.cost ?? it.latency ?? it.overhead;
+                  const xVal = typeof xCand === 'number' && Number.isFinite(xCand) ? xCand : null;
+                  const yVal = typeof it.y === 'number' && Number.isFinite(it.y) ? it.y : numVal;
+                  const stdCand = Number(it.std ?? it.sd ?? it.yStd ?? it.y_std);
+                  const stdVal = Number.isFinite(stdCand) && stdCand >= 0 ? stdCand : null;
+                  const xStdCand = Number(it.xStd ?? it.x_std);
+                  const xStdVal = Number.isFinite(xStdCand) && xStdCand >= 0 ? xStdCand : null;
+                  const runsVal = Array.isArray(it.runs)
+                    ? it.runs.map(Number).filter(Number.isFinite).slice(0, 24)
+                    : null;
+                  const seriesName = it.seriesName || it.series ? scrubPortalText(it.seriesName || it.series, 48) : '';
+                  const lbl = scrubPortalText(
+                    it.label ?? it.name ?? (typeof it.x === 'string' ? it.x : '') ?? `#${itIdx + 1}`,
+                    80
+                  );
+                  const isBaseline = Boolean(it.isBaseline || it.baseline);
+                  const isTotal = Boolean(it.isTotal || it.total || it.isFinal);
                   const isOurs =
                     typeof it.isHighlight === 'boolean'
                       ? it.isHighlight
-                      : itIdx === arr.length - 1 ||
-                        /(?:ours|winner|proposed|champion|本文|本课题|胜出|我们)/i.test(lbl);
+                      : (!isBaseline &&
+                          (itIdx === arr.length - 1 ||
+                            /(?:ours|winner|proposed|champion|本文|本课题|胜出|我们)/i.test(`${lbl} ${seriesName}`)));
                   return {
                     label: lbl,
+                    groupLabel: it.groupLabel ? scrubPortalText(it.groupLabel, 48) : lbl,
+                    seriesName,
                     value: numVal,
-                    std: Number.isFinite(stdVal) && stdVal >= 0 ? stdVal : null,
+                    std: stdVal,
+                    runs: runsVal && runsVal.length > 0 ? runsVal : null,
+                    x: xVal,
+                    y: yVal,
+                    xStd: xStdVal,
+                    yStd: stdVal,
+                    delta: deltaVal,
+                    isBaseline,
+                    isTotal,
                     note: scrubPortalText(it.note || '', 120),
                     isHighlight: isOurs,
                   };
@@ -1058,12 +1468,22 @@ function harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter) {
                 .filter(Boolean);
             }
             if (items.length === 0) return null;
+            const canonicalType = normalizeInsightChartType(ch.type, {
+              validSeriesCount: normalizedSeries.length,
+              items,
+              chartId,
+              chartTitle,
+            });
             return {
-              id: scrubPortalText(ch.id || `insight-chart-${idx + 1}`, 48),
-              title: scrubPortalText(ch.title || `学科指标分解 #${idx + 1}`, 140),
-              type: String(ch.type || 'bar').toLowerCase() === 'line' ? 'line' : 'bar',
-              metricLabel: scrubPortalText(ch.metricLabel || ch.unit || '', 60),
+              id: chartId,
+              title: chartTitle,
+              type: canonicalType,
+              metricLabel: scrubPortalText(ch.metricLabel || ch.yLabel || ch.unit || '', 60),
+              xLabel: scrubPortalText(ch.xLabel || ch.xUnit || '', 60),
+              xLowerIsBetter: typeof ch.xLowerIsBetter === 'boolean' ? ch.xLowerIsBetter : true,
               higherIsBetter: typeof ch.higherIsBetter === 'boolean' ? ch.higherIsBetter : higherIsBetter,
+              labels: normalizedLabels,
+              series: normalizedSeries,
               items,
             };
           })
@@ -1076,78 +1496,27 @@ function harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter) {
     }
   }
 
-  // 3. Figures gallery (`results/figures/*.{svg,png,jpg,jpeg,webp}`) with <=512KB/image & <=2MB total cap
-  const figuresDir = path.join(resultsDir, 'figures');
-  const figures = [];
-  let totalFiguresBytes = 0;
-  const mimeByExt = {
-    '.svg': 'image/svg+xml',
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.webp': 'image/webp',
-  };
-  const figEntries = listDirEntriesSafe(canonicalRoot, figuresDir)
-    .filter((e) => e.isFile() && Object.hasOwn(mimeByExt, path.extname(e.name).toLowerCase()))
-    .sort((a, b) => naturalCompare(a.name, b.name));
-
-  for (const fe of figEntries) {
-    const absFig = path.join(figuresDir, fe.name);
-    if (hasSymlinkAlongRelativeChain(canonicalRoot, absFig)) continue;
-    const st = safeLstat(absFig);
-    if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > MAX_INLINE_IMAGE_BYTES) {
-      continue;
-    }
-    if (totalFiguresBytes + st.size > MAX_TOTAL_FIGURES_BYTES) break;
-    const ext = path.extname(fe.name).toLowerCase();
-    const mime = mimeByExt[ext];
-    try {
-      if (ext === '.svg') {
-        const rawSvg = fs.readFileSync(absFig, 'utf8');
-        const cleanSvg = sanitizeSvgContent(rawSvg);
-        const svgBuf = Buffer.from(cleanSvg, 'utf8');
-        if (svgBuf.length === 0 || svgBuf.length > MAX_INLINE_IMAGE_BYTES) continue;
-        totalFiguresBytes += svgBuf.length;
-        figures.push({
-          fileName: scrubPortalText(fe.name, 120),
-          title: scrubPortalText(path.basename(fe.name, ext).replace(/[_-]+/g, ' '), 120),
-          mime,
-          ext: 'svg',
-          sizeBytes: svgBuf.length,
-          dataUri: `data:image/svg+xml;base64,${svgBuf.toString('base64')}`,
-        });
-      } else {
-        const buf = fs.readFileSync(absFig);
-        totalFiguresBytes += buf.length;
-        figures.push({
-          fileName: scrubPortalText(fe.name, 120),
-          title: scrubPortalText(path.basename(fe.name, ext).replace(/[_-]+/g, ' '), 120),
-          mime,
-          ext: ext.slice(1),
-          sizeBytes: buf.length,
-          dataUri: `data:${mime};base64,${buf.toString('base64')}`,
-        });
-      }
-    } catch {
-      /* skip unreadable figure */
-    }
-  }
+  // 3. Multi-format figure bundles (`results/figures/*` + `work/figures/<topicId>/export/*` + `preview/*_gray.png` + `figure-manifest.json` + `ART_VERDICT`)
+  const figures = harvestTopicFigureBundles(canonicalRoot, {
+    topicId,
+    paperKitResultsDir: resultsDir,
+  });
 
   // 4. Draft, MANIFEST, refs.bib, and reproduce.{sh,ps1}
-  const rawDraft = readTextFileSafe(canonicalRoot, path.join(absDir, 'method_and_experiments_draft.md'), 256 * 1024);
+  const rawDraft = absDir ? readTextFileSafe(canonicalRoot, path.join(absDir, 'method_and_experiments_draft.md'), 256 * 1024) : null;
   const draftPreview = rawDraft ? scrubPortalText(rawDraft, 24000) : '';
   const draftNarrative = rawDraft ? parseTopicMarkdownNarrative(rawDraft) : null;
 
-  const rawManifest = readTextFileSafe(canonicalRoot, path.join(absDir, 'MANIFEST.md'), 128 * 1024);
+  const rawManifest = absDir ? readTextFileSafe(canonicalRoot, path.join(absDir, 'MANIFEST.md'), 128 * 1024) : null;
   const manifestPreview = rawManifest ? scrubPortalText(rawManifest, 10000) : '';
   const manifestTables = rawManifest ? parseMarkdownPipeTables(rawManifest) : [];
 
-  const rawRefsBib = readTextFileSafe(canonicalRoot, path.join(absDir, 'refs.bib'), 128 * 1024);
+  const rawRefsBib = absDir ? readTextFileSafe(canonicalRoot, path.join(absDir, 'refs.bib'), 128 * 1024) : null;
   const refsBibText = rawRefsBib ? scrubPortalText(rawRefsBib, 18000) : '';
   const bibEntries = rawRefsBib ? parseBibtexEntries(rawRefsBib) : [];
 
-  const rawReproSh = readTextFileSafe(canonicalRoot, path.join(absDir, 'code', 'reproduce.sh'), 32 * 1024);
-  const rawReproPs1 = readTextFileSafe(canonicalRoot, path.join(absDir, 'code', 'reproduce.ps1'), 32 * 1024);
+  const rawReproSh = absDir ? readTextFileSafe(canonicalRoot, path.join(absDir, 'code', 'reproduce.sh'), 32 * 1024) : null;
+  const rawReproPs1 = absDir ? readTextFileSafe(canonicalRoot, path.join(absDir, 'code', 'reproduce.ps1'), 32 * 1024) : null;
   const reproduceCommands = {
     sh: rawReproSh ? scrubPortalText(rawReproSh, 4000) : '',
     ps1: rawReproPs1 ? scrubPortalText(rawReproPs1, 4000) : '',
@@ -1759,6 +2128,7 @@ function extractSingleTopicDataset({
   dataManifestObj,
   ledgerEntries,
   isolatedMode = false,
+  redactSiblingFn = null,
 }) {
   const normTopicLower = String(topicId || '').trim().toLowerCase();
   const topicMemDir = path.join(canonicalRoot, `.${slug}`, 'memory', 'topics', topicId);
@@ -2260,7 +2630,7 @@ function extractSingleTopicDataset({
     topicStatusMap,
     projectObj?.activeTopic || ''
   );
-  const paperKit = harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter);
+  const paperKit = harvestTopicPaperKit(canonicalRoot, paperKitLoc, higherIsBetter, { topicId });
 
   // Fill 3-pillar conclusions & core finding with clean fallbacks (Topic MD -> PaperKit Draft -> Blackboard/Audit)
   const rawStatus = String(bb.verdict || bb.status || portfolioTopicEntry?.status || 'ACTIVE').toUpperCase();
@@ -2477,6 +2847,16 @@ function extractSingleTopicDataset({
     isolatedMode,
   });
 
+  const heroOverview = harvestTopicHeroOverview({
+    canonicalRoot,
+    topicId,
+    topicStatus: rawStatus,
+    slug,
+    paperKit,
+    isolatedMode,
+    redactSiblingFn,
+  });
+
   return {
     topicId,
     title,
@@ -2528,6 +2908,7 @@ function extractSingleTopicDataset({
         }))
       : [],
     paperKit,
+    heroOverview,
     updatedAt: typeof bb.updatedAt === 'string' ? bb.updatedAt : null,
   };
 }
@@ -2582,7 +2963,134 @@ export function collectProjectPortalDataset({
     topicStatusMap.set(tId, String(bb?.verdict || bb?.status || pt?.status || 'ACTIVE').toUpperCase());
   }
 
-  const topics = targetTopicIds.map((tId) =>
+  // Build airtight sibling-topic redactor when `isolatedMode === true` (`includeAllTopics: false`)
+  const isolatedSiblingIdSet = new Set();
+  const isolatedSiblingTitleSet = new Set();
+  const focusTitleRaw = String(
+    portfolioTopicsById.get(requestedFocus)?.title ||
+      readJsonFileSafe(canonicalRoot, path.join(ctrlDir, 'memory', 'topics', requestedFocus || 'T1', 'blackboard.json'))?.title ||
+      ''
+  ).trim();
+  if (isolatedMode) {
+    for (const sId of allDiscoveredTopicIds) {
+      const cleanId = String(sId || '').trim();
+      if (!cleanId || cleanId.toLowerCase() === requestedFocus.toLowerCase()) continue;
+      isolatedSiblingIdSet.add(cleanId);
+      const sibBb = readJsonFileSafe(canonicalRoot, path.join(ctrlDir, 'memory', 'topics', cleanId, 'blackboard.json'));
+      const sibTitle = String(sibBb?.title || portfolioTopicsById.get(cleanId)?.title || '').trim();
+      if (sibTitle && sibTitle.length >= 3 && sibTitle.toLowerCase() !== focusTitleRaw.toLowerCase()) {
+        isolatedSiblingTitleSet.add(sibTitle);
+      }
+    }
+    if (Array.isArray(portfolioObj.topics)) {
+      for (const pt of portfolioObj.topics) {
+        if (!isPlainObject(pt)) continue;
+        const pid = String(pt.topicId || '').trim();
+        if (pid && pid.toLowerCase() !== requestedFocus.toLowerCase()) {
+          isolatedSiblingIdSet.add(pid);
+          const pTitle = String(pt.title || '').trim();
+          if (pTitle && pTitle.length >= 3 && pTitle.toLowerCase() !== focusTitleRaw.toLowerCase()) {
+            isolatedSiblingTitleSet.add(pTitle);
+          }
+        }
+      }
+    }
+    for (const d of rawDecisions) {
+      if (!isPlainObject(d)) continue;
+      const did = String(d.topicId || '').trim();
+      if (isValidTopicToken(did) && did.toLowerCase() !== requestedFocus.toLowerCase()) {
+        isolatedSiblingIdSet.add(did);
+      }
+    }
+  }
+  const sortedIsoSiblingIds = [...isolatedSiblingIdSet].sort((a, b) => b.length - a.length);
+  const sortedIsoSiblingTitles = [...isolatedSiblingTitleSet].sort((a, b) => b.length - a.length);
+
+  const scrubIsolatedSiblingText = (rawStr, maxLen = 600) => {
+    let out = scrubPortalText(rawStr, maxLen);
+    if (!isolatedMode || !out) return out;
+    for (const st of sortedIsoSiblingTitles) {
+      out = out.replace(new RegExp(escapeRegExpForPortal(st), 'gi'), '正交备选课题');
+    }
+    for (const sid of sortedIsoSiblingIds) {
+      const escId = escapeRegExpForPortal(sid);
+      out = out.replace(
+        new RegExp(
+          `(?:queued\\s+candidate\\s+topic|orthogonal\\s+candidate\\s+topic|candidate\\s+topic|queued\\s+topic|backup\\s+topic|topic)\\s+${escId}(?![A-Za-z0-9])`,
+          'gi'
+        ),
+        'an orthogonal candidate topic'
+      );
+      out = out.replace(
+        new RegExp(`(?:正交备选课题|备选对比课题|备选课题|备选题|候选课题|候选题|正交课题|对比课题|课题)\\s*${escId}(?![A-Za-z0-9])`, 'gi'),
+        '正交备选课题'
+      );
+      out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escId}(?![A-Za-z0-9])`, 'gi'), '正交备选课题');
+    }
+    return out;
+  };
+
+  const ISOLATED_SKIP_SCRUB_KEYS = new Set([
+    'topicId',
+    'dataUri',
+    'grayDataUri',
+    'stage1DraftDataUri',
+    'svgMarkup',
+    't',
+    'id',
+    'class',
+    'd',
+    'points',
+    'viewBox',
+    'transform',
+    'gradientTransform',
+    'patternTransform',
+    'preserveAspectRatio',
+    'stylePreset',
+    'layoutArchetype',
+    'tierMode',
+    'state',
+    'schemaVersion',
+    'generatedAt',
+    'ext',
+    'type',
+    'status',
+    'kind',
+    'code',
+    'widthPreset',
+    'artVerdict',
+    'thinkingMode',
+    'interactionMode',
+    'mode',
+    'preset',
+    'roundId',
+    'branchId',
+    'attemptId',
+    'groupId',
+    'parent',
+    'dataParent',
+  ]);
+  const deepRedactIsolatedSiblings = (val) => {
+    if (!isolatedMode || val === null || val === undefined) return val;
+    if (typeof val === 'string') {
+      if (/^data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,/i.test(val)) return val;
+      return scrubIsolatedSiblingText(val, Math.max(val.length + 64, 600));
+    }
+    if (Array.isArray(val)) {
+      return val.map((item) => deepRedactIsolatedSiblings(item));
+    }
+    if (isPlainObject(val)) {
+      const next = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (FORBIDDEN_OBJECT_KEYS.has(k)) continue;
+        next[k] = ISOLATED_SKIP_SCRUB_KEYS.has(k) ? v : deepRedactIsolatedSiblings(v);
+      }
+      return next;
+    }
+    return val;
+  };
+
+  const rawTopics = targetTopicIds.map((tId) =>
     extractSingleTopicDataset({
       canonicalRoot,
       slug,
@@ -2597,8 +3105,10 @@ export function collectProjectPortalDataset({
         ? rawLedger.filter((e) => !e.topic || String(e.topic) === tId)
         : rawLedger,
       isolatedMode,
+      redactSiblingFn: isolatedMode ? scrubIsolatedSiblingText : null,
     })
   );
+  const topics = isolatedMode ? deepRedactIsolatedSiblings(rawTopics) : rawTopics;
 
   // Determine default active/focused topic
   const succeededTopic = topics.find((t) => t.status === 'SUCCEEDED');
@@ -2609,7 +3119,7 @@ export function collectProjectPortalDataset({
     (topics.some((t) => t.topicId === activePortfolioTopicId) ? activePortfolioTopicId : '') ||
     (topics[0]?.topicId || 'T1');
 
-  // Decisions timeline (deduplicated by `decisionId` & strictly scoped to focusTopic when isolatedMode === true)
+  // Decisions timeline (deduplicated by `decisionId` & strictly scoped + sibling-scrubbed when isolatedMode === true)
   const dedupedDecisionsMap = new Map();
   for (const d of rawDecisions) {
     if (!isPlainObject(d)) continue;
@@ -2629,11 +3139,11 @@ export function collectProjectPortalDataset({
       status: scrubPortalText(d.status || 'APPROVED', 32),
       topicId: d.topicId ? scrubPortalText(d.topicId, 32) : '',
       roundId: d.roundId ? scrubPortalText(d.roundId, 16) : '',
-      title: scrubPortalText(d.title || '', 200),
-      originalPlan: scrubPortalText(d.originalPlan || '', 400),
-      empiricalFinding: scrubPortalText(d.empiricalFinding || d.finding || '', 500),
-      choice: d.choice ? scrubPortalText(d.choice, 32) : '',
-      note: d.note ? scrubPortalText(d.note, 300) : '',
+      title: scrubIsolatedSiblingText(d.title || '', 200),
+      originalPlan: scrubIsolatedSiblingText(d.originalPlan || '', 400),
+      empiricalFinding: scrubIsolatedSiblingText(d.empiricalFinding || d.finding || '', 500),
+      choice: d.choice ? scrubIsolatedSiblingText(d.choice, 32) : '',
+      note: d.note ? scrubIsolatedSiblingText(d.note, 300) : '',
       timestamp: typeof d.updatedAt === 'string' ? d.updatedAt : typeof d.createdAt === 'string' ? d.createdAt : null,
     }));
 
@@ -2654,8 +3164,8 @@ export function collectProjectPortalDataset({
         kindLabel: translateJargon('decisionKind', pd.kind || 'CUSTOM_DEVIATION'),
         topicId: pd.topicId ? scrubPortalText(pd.topicId, 32) : '',
         roundId: pd.roundId ? scrubPortalText(pd.roundId, 16) : '',
-        title: scrubPortalText(pd.title || '存在待导师/负责人拍板的路线决策', 200),
-        briefExcerpt: briefText ? scrubPortalText(briefText, 2200) : '',
+        title: scrubIsolatedSiblingText(pd.title || '存在待导师/负责人拍板的路线决策', 200),
+        briefExcerpt: briefText ? scrubIsolatedSiblingText(briefText, 2200) : '',
       };
     }
   }
@@ -2725,8 +3235,8 @@ export function collectProjectPortalDataset({
           .map((d) => ({
             topicId: scrubPortalText(d.topicId || '', 24),
             roundId: scrubPortalText(d.roundId || '', 16),
-            site: scrubPortalText(d.site || '', 80),
-            reason: scrubPortalText(d.reason || '', 360),
+            site: scrubIsolatedSiblingText(d.site || '', 80),
+            reason: scrubIsolatedSiblingText(d.reason || '', 360),
           }))
       : [],
   };

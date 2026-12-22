@@ -1,21 +1,31 @@
-# Eureka Research Swarm (`antigravity-eureka-research-swarm` v2.9.1)
+# Eureka Research Swarm (`antigravity-eureka-research-swarm` v3.1.0)
 
-> **Eureka Research · 通吃 9 大 CLI 与 AI 编辑器的「`lite / standard / ultra` 三档思考模式（轻装大胆多探索 × 前松后实完备收敛 × 理论引路、实测为王跨学科源头创新 + 废案打捞箱）× 客观无偏审稿校准官（中性结果直通 `PASS` + 审稿人专属 8 赛道防漏微卡）× 分阶段六座证据桥系统完备性雷达」、标准化高内聚单向无环架构、「实证执行门禁与 `raw/` 防占位死锁 × 单一声明式工作区权属策略 × 并发活跃同伴归属零误报 × 三态存活心跳裁决」、「启用前极速查更 → 一键自升级 → 多端自动重启/多模块常驻 MCP 热转发」科研集群、「横向课题广度 × 纵向方法深挖」动态平衡引擎、统一零 CDN 离线交互式实验面板（`explore.html`）、服务器多课题实时 Web 门户、静默架构自诊断黑匣子与双层科学家认知进化军团**  
-> *Universal Cross-CLI & Cross-IDE Autonomous Zero-Trust Computer Science Research Swarm with 3-Tier Thinking Modes (`--thinking-mode <lite|standard|ultra>`: High-Freedom Multi-Route Exploration in `lite`; Loose-Early / Rigorous-Late `splitUnit`, Full-Denominator & Full-Chain Cost Completeness with Honest `heuristic` Tagging in `standard`; Theory-Guided, Empirically-Decided Open-Universe Hard-Theorem Transfer, `5-Min` Micro-Sanity Probe, Theory-vs-Reality Deviation Logging & Salvage Box in `ultra`), Impartial Objective `@res-reviewer` Calibration (`0` Fault-Finding Bias, Direct `PASS` for Clean Neutral/Trade-Off/Negative Results, Non-Blocking `[ADVISORY]`, `0`-Compute Fix Triage & Reviewer-Only 8-Subtrack Rigor Cards), Phased 6-Bridge Epistemic Completeness Radar (`B1..B6` post-`beatSota`), Standardized Acyclic Architecture (`CYCLES: []`), Empirical Execution Gate, Single-Source Declarative Workspace Policy, 3-State Swarm Liveness & Multi-Module stdio MCP Hot-Forwarding, Startup Fast Update Check (`Commit SHA + Version`), Recommended 1-Click Self-Upgrade & Multi-Host Auto-Restart / Zero-Retype Handoff, Unbiased 2D Research Exploration Balance, Unified Zero-CDN Offline Interactive Experiment Explorer (`explore.html`), Live Multi-Topic Server Web Portal, Silent 8-Dimension Swarm Self-Diagnostics, Session-Sticky Auto-Recall, Dual-Loop `@user-liaison <-> @res-controller` Architecture, Two-Layer Scientist Wisdom Evolution & Dual-Mode Decision Gates (v2.9.1)*
+> **Eureka Research · 通吃 9 大 CLI 与 AI 编辑器的「`v3.1` 结题专属论文总览图与技术路线全览工作室（`@res-illustrator` 双锚点 `Substance × Style` 6 层可编辑 SVG/Draw.io/PDF 编译器 + 默认 `nature-gigapath` 等 6 套顶刊风格预设 + 第三方 `/v1` 生图中转站 `0600` 管理与四角 Flood-Fill 抠图 + `hero-viz-check --strict` 8 条硬门禁 + 门户 `Layer 1.5 Hero Overview Studio`）× `v3.0` 顶刊双引擎定量配图与多模态盲审（`@res-visualizer <-> @res-art-critic` + `viz-check --strict`）× `18+1` 零信任角色与 `38` 模块单向无环架构 × `lite / standard / ultra` 三档思考模式 × 客观无偏审稿校准官 × 分阶段六座证据桥雷达」、实证执行门禁、「启用前极速查更 → 一键自升级 → 多端自动重启」、「横向课题广度 × 纵向方法深挖」动态平衡、零 CDN 离线交互式科研天文台、静默架构自诊断黑匣子与双层科学家认知进化军团**  
+> *Universal Cross-CLI & Cross-IDE Autonomous Zero-Trust Computer Science Research Swarm with `v3.1` Finalization-Only Hero Method Overview Studio (`@res-illustrator` AST `codeAnchor` Blueprint, 6 Pluggable Style Presets defaulting to `nature-gigapath`, 6-Layer Editable `.svg/.drawio/.pdf/*_gray.png`, Custom OpenAI-Compatible `/v1` Image Relay `0600` Manager & 4-Corner Flood-Fill Alpha Matting, `hero-viz-check --strict` 8-Rule Gate & Portal `Layer 1.5` Interactive Studio), `v3.0` Nature-Grade Dual-Engine Publication Visual System (`@res-visualizer <-> readonly @res-art-critic`, `viz-check --strict`), `18+1` SSOT Roles & `38`-Module Acyclic Architecture (`CYCLES: []`), 3-Tier Thinking Modes (`--thinking-mode <lite|standard|ultra>`), Impartial Objective `@res-reviewer` Calibration, Phased 6-Bridge Radar (`B1..B6`), Startup Fast Update Check & 1-Click Self-Upgrade, Zero-CDN Offline Interactive Research Observatory, Dual-Loop `@user-liaison <-> @res-controller` & Two-Layer Scientist Wisdom Evolution (v3.1.0)*
 
 [![CI](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/cxbrucewayen/antigravity-eureka-research-swarm/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v2.9.1-2563EB.svg)](./plugin/plugin.json)
+[![Version](https://img.shields.io/badge/Version-v3.1.0-2563EB.svg)](./plugin/plugin.json)
 [![Hosts](https://img.shields.io/badge/Hosts-Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20Gemini%20%7C%20Cursor%20%7C%20VSCode%20%7C%20Windsurf%20%7C%20OpenCode%20%7C%20Roo-7C3AED.svg)](#2-quick-start--九大平台一键安装升级三档切换与跨机器认知同步)
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-339933.svg)](https://nodejs.org/)
 
-**🌐 Showcase UI / 交互式全景导览：** [✨ Interactive Showcase UI (Apple iOS 26 Liquid Glass)](./docs/index.html) ｜ [📦 Single-File Offline Showcase](./docs/eureka-showcase-standalone.html)
+**🌐 Showcase UI / 交互式全景导览：** [✨ Interactive Showcase UI (Eureka Editorial Observatory)](./docs/index.html) ｜ [📦 Single-File Offline Showcase](./docs/eureka-showcase-standalone.html)
 
 ---
 
-## 1. Overview / 项目定位与 `v2.9.1` 全平台进化亮点
+## 1. Overview / 项目定位与 `v3.1.0` 全平台进化亮点
 
-**Eureka Research Swarm (`eureka-research-swarm` v2.9.1)** 是面向计算机科学（CS）全领域的全自动零信任科研多智能体系统。仓库仅维护**唯一一套 `15+1` 角色技能与纯 Node.js（`>=20`）零外部依赖高内聚模块化内核（单向无环架构 `CYCLES: []`，零复制文件膨胀）**，支持**`lite / standard / ultra` 三档思考模式自由切换、去找茬偏见的客观无偏审稿校准与分阶段六座证据桥完备性闭环**、**启用前 `<=1.2s` 极速查更与一键无损升级自动重启续跑**，让科研军团每轮零 Token 实时同步导师/学生/论文执笔三层交互式实验门户，越做课题越聪明，并在遇到框架自身 Bug 时自动留存脱敏黑匣子工单：
+**Eureka Research Swarm (`eureka-research-swarm` v3.1.0)** 是面向计算机科学（CS）全领域的全自动零信任科研多智能体系统。仓库仅维护**唯一一套 `18+1` 角色技能与纯 Node.js（`>=20`）零外部依赖高内聚模块化内核（`38` 模块单向无环架构 `CYCLES: []`，零复制文件膨胀）**，集齐**结题专属 Figure 1 方法技术路线全览工作室（`@res-illustrator`）+ 顶刊双引擎定量配图与多模态视觉盲审闭环（`@res-visualizer <-> @res-art-critic`）**、**`lite / standard / ultra` 三档思考模式自由切换、客观无偏审稿校准与分阶段六座证据桥完备性闭环**、**启用前 `<=1.2s` 极速查更与一键无损升级自动重启续跑**，让科研军团每轮零 Token 实时同步导师/学生/论文执笔三层交互式科研天文台，越做课题越聪明：
+
+00. **`v3.1.0` 结题专属论文总览图工作室（`@res-illustrator` × 6 套顶刊预设默认 `nature-gigapath` × 第三方 `/v1` 中转站 `0600` 管理 × `hero-viz-check --strict` × 门户 `Layer 1.5`）**：
+   - **探索期 `0-Token` 物理休眠、结题前强制中转站提醒与三路无锁并行**：日常探索期（`Phase 0 ~ Phase 2 MILESTONE_READY`）与 `PIVOTED_*` 淘汰课题由内核硬锁 `HERO_OVERVIEW_RESERVED_FOR_FINALIZATION`；唯一赢家进入 Phase 3 结题前自动执行 `image-config status --probe-quick`（未配中转站时绝不静默降级，主动呈交 `A` 自定义 `/v1` 中转站 `0600` 持久化｜`B` `tier3-approved` 纯参数化矢量｜`C` `local-import` 三选一卡片），就绪后启动 `@fw-reproducer` $\parallel$ `@res-illustrator` $\parallel$ `@res-visualizer` 三路无锁并行。
+   - **路线 C 双锚点 `Substance × Style` 编译管线（`eureka_overview_composer.py`）**：`overview-blueprint.json` 正向绑定胜出 `methods/` 真实 AST 行号 `codeAnchor`（零虚构模块、零硬编码 `#RRGGBB`），全保留 6 套顶刊风格预设（全局默认 **`nature-gigapath`**：*Nature* Prov-GigaPath 莫兰迪分区 × HSL 三面等轴测 3D 张量 × `16×16` `<rect>` 稀疏注意力矩阵 × 阶段标尺 × 半透明放大视锥；另含 `clean-swimlane-3d`、`systems-layered-stack`、`agentic-code-loop`、`contrast-teaser-route`、`algebraic-matrix-duality`），内置第三方中转站 8-邻域四角 Flood-Fill Alpha 抠图，一键产出 **6 层语义可编辑 `.svg`**（零 `<foreignObject>`，`<path> <= 1200`）、未压缩 `.drawio`、零 Type-3 `.pdf`、`600 DPI .png` 与 `*_gray.png`。
+   - **8 条二值硬门禁（`hero-viz-check --strict`）与门户 `Layer 1.5 Hero Overview Studio`**：硬拦无代码锚点虚构模块（`HERO_CODE_ANCHOR_BROKEN`）、整图 `vtracer` 碎路径假文字（`HERO_SHREDDED_PATH_PSEUDO_TEXT`）、非几何原语容器、兄弟框碰撞、Type-3 字体、Draw.io 保留字 ID 及个人路径/`sk-` 密钥泄露；门户 `Layer 1.5` 挂载 `#FCFBF9` 印张展台、4 防伪徽章、点击模块展开真实源码片段与公式抽屉、6 层透视开关、`B&W` 灰度预览及一键复制 LaTeX `figure*`。
+
+0. **`v3.0.0` 顶刊级双引擎科学配图与独立多模态视觉盲审系统（`@res-visualizer <-> @res-art-critic` × `Eureka-Nature-Baseline` 12 条硬基准 × `lib-figure-lint.mjs`）**：
+   - **探索期 `0-Token` 静默、显式结题并行激活与按需点名出图**：日常探索期（`R0..R09` `MILESTONE_READY`）绝不拉起配图角色干扰试错；仅在用户确认正式结题（`COMPLETED`）时**与 `@fw-reproducer` 从零盲测并行启动**，或在用户点名要求绘制架构图/论文配图时按需激活。
+   - **双引擎专业制图管线（`@res-visualizer`，独占写沙箱 `work/figures/**`）**：① 概念/系统架构/算法框图/2D 模块神经网络图采用**未压缩原生 Draw.io XML**（`compressed="false"`、`shadow="0"`、浅底+同色系深色描边+`#333333` 字、禁用 `concat/length/name/constructor` 等 JS 原型保留名 `mxCell id`）配 `eureka_viz.py export-diagram` 跨平台无头导出（0 个人路径）；② 定量实验数据图基于 `eureka-nature.mplstyle` 与 `eureka_viz.py` 七类 `def plot_*(ax, ...)` 配方（`89/120/183 mm` 1:1 物理栏宽、零图内总标题、`8pt Bold` 正体小写 `a,b,c`、Open L-spines、Okabe-Ito 三重冗余编码、`0` 基线柱图、`3<=n<=15` 原始抖动散点、`Type 42` PDF + 可编辑 `<text>` SVG），同步产出 BT.709 灰度图 `*_gray.png`、同尺度 `figure-contract.json` 与零吹嘘三段式 `figure-manifest.json`。
+   - **双向只读隔离视觉盲审官（`@res-art-critic`，`readonly: true` 独占 `work/visual-reviews/**`，与 `work/reviews/**` 100% 物理互不相交）+ 确定性静态门禁（`viz-check --strict`）**：`lib-figure-lint.mjs` 机械硬拦 PDF Type 3 字体、SVG 文字转曲/危险 `<script>`、图内顶置标题、违规面板标号 `(a)`/`A`、Draw.io 保留字 `id` 与阴影压缩、`jet/rainbow` 与个人路径、同 `comparison_group` 量纲错位及缺失灰度图；`@res-art-critic` 强制用 `read_file` **多模态同时实看彩色 `.png` 与灰度 `*_gray.png`** 出具 `<=25` 行盲审单，点对点 `<=3`-Strike 防死锁收敛后交 `@res-synthesizer` 入包，并由 `@res-reviewer` 执行终局「图—文—表—代码」符号与样本量 `n` 1:1 对账。
 
 1. **`v2.9.0..v2.9.1` 可自由升降三档思考模式（`--thinking-mode <lite|standard|ultra>`，默认 `standard`）×「理论引路、实测为王」无界跨学科创新 × 客观无偏 `@res-reviewer` 校准与分阶段六桥雷达**：
    - **`lite / standard / ultra` 三档梯次分明，科研先保探索活力、随时一句话无缝切档**：
@@ -111,7 +121,14 @@ node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs ultra-probe 
 node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs rigor-check --topic T1 --thinking-mode standard --subtrack llm-agent --json
 node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs memory query --type checklist --topic T1 --contribution-type systems
 
-# 6) Swarm 架构自诊断黑匣子查询与游标确认（平时静默，捕获框架异常时查看脱敏 SWARM_BUG_REPORT.md）
+# 6) v3.0.0~v3.1.0 顶刊图表与结题总览图门禁、自定义 OpenAI-compatible (/v1) 生图中转站管理
+node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs viz-check --topic T1 --strict --json
+node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs hero-viz-check --topic T1 --strict --json
+node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs image-config set --base-url "https://relay.example.com" --api-key "<KEY>" --model "gpt-image-1.5"
+node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs image-config test --json
+node ~/.eureka-research-swarm/runtime/hooks/research-ledger-cli.mjs image-config set-policy --topic T1 --policy tier3-approved --overview-style nature-gigapath
+
+# 7) Swarm 架构自诊断黑匣子查询与游标确认（平时静默，捕获框架异常时查看脱敏 SWARM_BUG_REPORT.md）
 node ~/.eureka-research-swarm/runtime/hooks/swarm-mcp-server.mjs diagnose status
 node ~/.eureka-research-swarm/runtime/hooks/swarm-mcp-server.mjs diagnose latest --global
 node ~/.eureka-research-swarm/runtime/hooks/swarm-mcp-server.mjs diagnose ack
@@ -142,7 +159,7 @@ flowchart LR
     T -->|"REFINE_THEN_SWARM"| R["retro query + 1~2 轮澄清"] --> L
     T -->|"DELEGATE_TO_SWARM"| L["@user-liaison 科研参谋"]
     L <-->|"外环: dispatch / talk 多轮 (--resume)"| C["@res-controller 持久主控"]
-    C <-->|"内环: ask / discuss / clarify / revise"| S["14 位专家 res-* / fw-* / role-foundry"]
+    C <-->|"内环: ask / discuss / clarify / revise"| S["16 位专家 res-* / fw-* / role-foundry"]
     L -.->|"milestone_only 唤醒 + 利弊分析 + A/B/C"| U
 ```
 
@@ -173,18 +190,20 @@ flowchart LR
 
 ---
 
-## 4. The `15 + 1` Role System & Repository Layout / 16 技能体系与仓库结构
+## 4. The `17 + 1` Role System & Repository Layout / 18 技能体系与仓库结构
 
 | Group | Roster Name | Skill Folder (`plugin/skills/`) | Exclusive Write Sandbox (`allow`) | Stop Contract |
 | :--- | :--- | :--- | :--- | :--- |
 | **Orchestrator / Liaison** | `coordinator` / `@user-liaison` | `eureka-research-swarm` | Control plane (`plan.json`, `.eureka-research-swarm/**`); Step 0 triage + Outer-Loop `dispatch/talk/handover` | Native `[done]` |
-| **Swarm Controller** | `res-controller` | `eureka-research-swarm-controller` | `work/PORTFOLIO.md`, `work/plan/**`, `topics/*/TOPIC.md`, `.eureka-research-swarm/**` (no code/experiment/deliverable/review writes) | `CONTROLLER_STATUS:` |
+| **Swarm Controller** | `res-controller` | `eureka-research-swarm-controller` | `work/PORTFOLIO.md`, `work/plan/**`, `topics/*/TOPIC.md`, `.eureka-research-swarm/**` (no code/experiment/figure/deliverable/review writes) | `CONTROLLER_STATUS:` |
 | **Research Core** | `res-lead` | `eureka-research-swarm-lead` | `PORTFOLIO.md`, `topics/*/TOPIC.md`, `work/plan/**` (`DECISION_BRIEF.md`), `.eureka-research-swarm/**` | `LEAD_STATUS:` |
 | **Research Core** | `res-librarian` | `eureka-research-swarm-librarian` | `work/literature/**` (`eval-conventions`, `open-sota-catalog`, `novelty-<T>`, `refs.bib`) | `LIT_STATUS:` |
 | **Research Core** | `res-methodologist` | `eureka-research-swarm-methodologist` | `work/plan/**` (`method-protocol.md`, `evolution/rXX-matrix.json`) | `METHOD_STATUS:` |
 | **Research Core** | `res-specialist` (`-1..k`) | `eureka-research-swarm-specialist` | `topics/*/{methods,rounds}/**`, `work/{experiments,data,framework,baselines}/**` | `EXPERIMENT_STATUS:` |
+| **Nature Visualizer** | `res-visualizer` | `eureka-research-swarm-visualizer` | **3-Ring locked to `work/figures/**` ONLY** (Draw.io Raw XML + `eureka_viz.py` + `*_gray.png` + `figure-manifest.json`, `viz-check --strict`) | `VISUAL_STATUS:` |
+| **Visual Blind Critic** | `res-art-critic` | `eureka-research-swarm-art-critic` | **3-Ring `readonly: true` locked to `work/visual-reviews/**` ONLY** (dual color+grayscale multimodal audit, `<=25L`, `<=3`-strike) | `ART_VERDICT:` |
 | **Paper-Kit Synth** | `res-synthesizer` | `eureka-research-swarm-synthesizer` | `work/deliverables/**` (`paper-kit/`), `work/drafts/**` | `SYNTHESIS_STATUS:` |
-| **Objective Referee** | `res-reviewer` | `eureka-research-swarm-reviewer` | **3-Ring locked to `work/reviews/**` ONLY** (impartial scientific calibration + reviewer-only 8-subtrack cards) | `VERDICT:` |
+| **Objective Referee** | `res-reviewer` | `eureka-research-swarm-reviewer` | **3-Ring locked to `work/reviews/**` ONLY** (impartial scientific calibration + 8-subtrack cards + 1:1 figure-table-code check) | `VERDICT:` |
 | **Dual-Pool Evolver** | `res-evolver` | `eureka-research-swarm-evolver` | `PORTFOLIO.md`, `topics/*/{TOPIC.md,rounds/**}`, `plan/evolution/**`, `memory/**`, `ledger.jsonl` | `EVOLVE_DECISION:` |
 | **Wisdom Curator** | `res-curator` | `eureka-research-swarm-curator` | `work/plan/**` (`RETRO_REPORT.md`), `.eureka-research-swarm/**` (`retro` CLI -> `~/.eureka-research-swarm/wisdom/`) | `CURATOR_STATUS:` |
 | **Resource Steward** | `res-scheduler` | `eureka-research-swarm-scheduler` | `work/plan/schedule/**`, `budget.json`, `cache-index.json`, `resource-state.json` | `SCHEDULE_STATUS:` |
@@ -197,18 +216,18 @@ antigravity-eureka-research-swarm/                      # 单一事实源仓库�
 ├── install.mjs & uninstall.mjs                         # 九大平台自动安装器（烙印 gitCommitSha + 安装 ~/.eureka-research-swarm/bin/eureka 启动器）、--doctor 体检器与默认保护 wisdom/、diagnostics/ & www/ 的无痕卸载器
 ├── install.{ps1,sh} & uninstall.{ps1,sh}               # 100% 向后兼容薄包装脚本
 ├── plugin/                                             # 唯一权威源（Antigravity 2.0 原生直装 + 其它宿主薄壳底座）
-│   ├── plugin.json (v2.9.1) / hooks.json / rules/AGENTS.md (<1024B) / mcp_config.example.json
-│   ├── hooks/                                          # 单向无环模块架构 (CYCLES: []): lib-experimental-rigor, lib-epistemic-design, lib-ultra-transfer, lib-evidence-policy,
-│   │                                                   # lib-workspace-policy, lib-{board-store,worktree-sandbox,swarm-reactor}, lib-{ledger-budget,workspace-layout,topic-memory},
-│   │                                                   # swarm-mcp-server (多模块热转发), research-ledger-cli, lib-self-update, self-update-cli, lib-portal-{collector,renderer},
+│   ├── plugin.json (v3.0.0) / hooks.json / rules/AGENTS.md (<1024B) / mcp_config.example.json
+│   ├── hooks/                                          # 34 模块单向无环架构 (CYCLES: []): lib-figure-lint, lib-experimental-rigor, lib-epistemic-design, lib-ultra-transfer,
+│   │                                                   # lib-evidence-policy, lib-workspace-policy, lib-{board-store,worktree-sandbox,swarm-reactor}, lib-{ledger-budget,workspace-layout,topic-memory},
+│   │                                                   # swarm-mcp-server (多模块热转发), research-ledger-cli (含 viz-check), lib-self-update, self-update-cli, lib-portal-{collector,renderer},
 │   │                                                   # lib-swarm-diagnostics, lib-write-attribution, lib-sticky-session, pre-prompt-sticky, lib-retro-curator, lib-decision-gate,
 │   │                                                   # lib-hook-adapter, lib-worktree-guard, lib-swarm-scope, pre-tool-{write,bash}, stop-gate, lib-evolution-core, resource-steward-cli, forge-agent-cli
 │   └── skills/
-│       ├── eureka-research-swarm/                      # 总控 SKILL.md (96~116L) + references/ + research-design/ (含审稿人专属 07-reviewer-subtrack-checks.md) + plot_evolution.py
-│       └── eureka-research-swarm-{lead..curator}/      # 15 份宿主中立岗位 SKILL.md (64~84L，含客观校准 @res-reviewer、@res-controller 与 @res-curator)
+│       ├── eureka-research-swarm/                      # 总控 SKILL.md (96~116L) + references/{research-design/,visual-design/} + scripts/{eureka_viz.py,plot_evolution.py,styles/}
+│       └── eureka-research-swarm-{lead..art-critic}/   # 17 份宿主中立岗位 SKILL.md (64~84L，含 @res-visualizer、@res-art-critic、@res-reviewer、@res-controller 与 @res-curator)
 └── scripts/{eureka-launcher,host-adapters,validate-plugin,scaffold,build-showcase}.mjs & docs/ & tests/
 ```
 
 ## 5. Ecosystem & License
 
-Part of the Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v2.9.1`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).
+Part of the Swarm ecosystem ([antigravity-swarm-template](https://github.com/cxbrucewayen/antigravity-swarm-template), [antigravity-gstack-swarm](https://github.com/cxbrucewayen/antigravity-gstack-swarm), **antigravity-eureka-research-swarm** `v3.0.0`, [antigravity-accept-paper-swarm](https://github.com/cxbrucewayen/antigravity-accept-paper-swarm), [antigravity-atlas-figure-swarm](https://github.com/cxbrucewayen/antigravity-atlas-figure-swarm)). Released under the [MIT License](./LICENSE).

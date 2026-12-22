@@ -78,9 +78,9 @@ export const CONVERGENCE_REQUIRED_TEXT =
   '@user-liaison [CONVERGENCE_REQUIRED] Inner-loop discussion exceeded 8 pure-dialogue waves without new empirical progress; pausing for liaison/user guidance.';
 export const SWARM_CLUSTER_ACTIVE_DIRECTIVE =
   'SWARM_CLUSTER_ACTIVE_DO_NOT_DO_WORK_YOURSELF: Background Swarm cluster is actively executing. Do NOT edit work/**, do NOT run experiments yourself, and do NOT emit intermediate status narration to the user — immediately chain next_call (swarm_wait) in silence until woke=true on a real milestone.';
-export const TERMINAL_STATUS_RE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_STATUS\s*:|\b(?:REPRO_)?VERDICT\s*:|\bEVOLVE_DECISION\s*:/;
+export const TERMINAL_STATUS_RE = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_STATUS\s*:|\b(?:REPRO_|ART_)?VERDICT\s*:|\bEVOLVE_DECISION\s*:/;
 export const SUBAGENT_TERMINAL_OR_MILESTONE_POST_RE =
-  /\b(?:KICKOFF_READY|AWAITING_USER|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED|MILESTONE_READY|COMPLETED|ESCALATED|READY_FOR_REVIEW|READY_FOR_AUDIT|VERDICT|REPRO_VERDICT|EVOLVE_DECISION|CURATOR_STATUS)\b/i;
+  /\b(?:KICKOFF_READY|AWAITING_USER|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED|MILESTONE_READY|COMPLETED|ESCALATED|READY_FOR_REVIEW|READY_FOR_AUDIT|READY_FOR_CRITIQUE|VERDICT|REPRO_VERDICT|ART_VERDICT|VISUAL_STATUS|HERO_VISUAL_STATUS|EVOLVE_DECISION|CURATOR_STATUS)\b/i;
 
 export const DEFAULT_MODEL_SUGGESTIONS = {
   claude: ['claude:claude-sonnet-4-6', 'claude:claude-opus-4-6'],
@@ -126,7 +126,7 @@ export function readPluginManifestVersion() {
     /* fallback below */
   }
   cachedPluginManifestRoot = root;
-  cachedPluginManifestVersion = '2.9.1';
+  cachedPluginManifestVersion = '3.1.0';
   return cachedPluginManifestVersion;
 }
 
@@ -287,6 +287,7 @@ export function clearReactorPauseUnlocked(meta) {
 export function activateClusterLeaseUnlocked(meta, title = '') {
   meta.clusterLeaseActive = true;
   delete meta.manualLeaseOverride;
+  delete meta.manualHandover;
   delete meta.leaseReleasedReason;
   meta.clusterController = CLUSTER_CONTROLLER_NAME;
   meta.leaseUpdatedAt = new Date().toISOString();
@@ -731,8 +732,13 @@ export function setBoardClusterHandover({ boardDir, active, note }) {
   return withBoardLock(boardDir, () => {
     const meta = readBoardMeta(boardDir);
     meta.clusterLeaseActive = reactivate;
-    if (reactivate) meta.manualLeaseOverride = true;
-    else delete meta.manualLeaseOverride;
+    if (reactivate) {
+      meta.manualLeaseOverride = true;
+      delete meta.manualHandover;
+    } else {
+      delete meta.manualLeaseOverride;
+      meta.manualHandover = true;
+    }
     delete meta.leaseReleasedReason;
     meta.clusterController = CLUSTER_CONTROLLER_NAME;
     meta.leaseUpdatedAt = new Date().toISOString();

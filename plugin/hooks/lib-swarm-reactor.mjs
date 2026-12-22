@@ -21,9 +21,11 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { buildCanonicalCoordinatesLockLines } from './lib-canonical-paths.mjs';
 import {
   atomicWriteJson,
   baseShardRole,
+  isIllustratorRole,
   isPidAlive,
   isPlainObject,
   pluginRoot,
@@ -32,6 +34,7 @@ import {
   resolveCanonicalProjectRoot,
   stateRoot,
 } from './lib-swarm-scope.mjs';
+import { evaluateIllustratorLaunchGate } from './lib-image-provider.mjs';
 import {
   DECISION_BRIEF_REL_PATH,
   isKickoffApprovalPending,
@@ -424,6 +427,12 @@ export function roleToSkillFolderName(workerName, slug) {
     'role-foundry': 'foundry',
     'res-curator': 'curator',
     curator: 'curator',
+    'res-visualizer': 'visualizer',
+    visualizer: 'visualizer',
+    'res-art-critic': 'art-critic',
+    'art-critic': 'art-critic',
+    'res-illustrator': 'illustrator',
+    illustrator: 'illustrator',
     'lead-planner': 'planner',
     planner: 'planner',
     producer: 'producer',
@@ -439,7 +448,7 @@ function buildControllerBootstrapBrief(slug) {
   return [
     `[swarm:${slug}] You are ${CLUSTER_CONTROLLER_NAME}, the persistent internal Swarm cluster controller (multi-turn --resume session).`,
     `Load "${skillPath}" first and follow it.`,
-    'Coordinate the 14 specialists (res-lead, res-librarian, res-methodologist, res-specialist-1..k, res-reviewer, res-evolver, res-scheduler, res-synthesizer, res-curator, fw-architect, fw-developer, fw-integrator, fw-reproducer, role-foundry) via multi-turn board dialogue ([ask]/[discuss]/[clarify]/[revise]/[challenge]); spawn them with the swarm "add" action as needed.',
+    'Coordinate the 17 specialists (res-lead, res-librarian, res-methodologist, res-specialist-1..k, res-reviewer, res-evolver, res-scheduler, res-synthesizer, res-curator, res-visualizer, res-art-critic, res-illustrator, fw-architect, fw-developer, fw-integrator, fw-reproducer, role-foundry) via multi-turn board dialogue ([ask]/[discuss]/[clarify]/[revise]/[challenge]); spawn them with the swarm "add" action as needed (note: res-illustrator is reserved strictly for Phase 3 finalization after image-config check).',
     `Report only milestones, clarification questions, KICKOFF_READY, AWAITING_USER_DECISION, escalations and final completion back to ${USER_LIAISON_NAME} (prefixing with the at-sign when addressing them).`,
     'You may write only work/PORTFOLIO.md, work/plan/**, work/topics/*/TOPIC.md and control-plane state, and you can NEVER approve kickoff, decisions or retro proposals yourself (FORBIDDEN_WORKER_GOVERNANCE_APPROVAL).',
   ].join('\n');
@@ -574,11 +583,24 @@ function buildWorkerTurnPromptBody({
 
   const boardLines = unreadMessages.map((m) => `[#${m.seq}] ${m.agent}: ${m.text}`).join('\n\n');
   const mcpCliPath = path.join(pluginRoot(), 'hooks', 'swarm-mcp-server.mjs');
+  const baseName = baseShardRole(member.name);
+  const needsCoordStamp =
+    member.name === CLUSTER_CONTROLLER_NAME ||
+    baseName === 'res-lead' ||
+    baseName === 'res-methodologist' ||
+    baseName === 'res-specialist' ||
+    baseName === 'res-evolver';
+  const coordBlock = needsCoordStamp
+    ? buildCanonicalCoordinatesLockLines(mainRoot, { slug })
+        .filter((ln) => !/\[LAYOUT DRIFT DETECTED\]: Non-canonical path\(s\) found \(work\/overview\)/.test(ln))
+        .join('\n')
+    : '';
 
   if (retryFeedback) {
     return [
       `[Eureka Swarm Guard Retry for @${member.name}]`,
       retryFeedback,
+      ...(coordBlock ? ['', coordBlock] : []),
       '',
       'Fix the issue above in your assigned workspace, verify required artifacts exist on disk, and post your updated status via `post_message` (or `node "' +
         mcpCliPath +
@@ -591,6 +613,7 @@ function buildWorkerTurnPromptBody({
   if (isResume) {
     return [
       `New Swarm Board wakeup for @${member.name} (workspace: ${member.cwd}):`,
+      ...(coordBlock ? [coordBlock] : []),
       '',
       boardLines,
       '',
@@ -604,6 +627,7 @@ function buildWorkerTurnPromptBody({
     `Assigned workspace: ${member.cwd}`,
     ...(skillHint ? [`Required role skill: ${skillHint}`] : []),
     `Board CLI fallback (if MCP tools are not bound): node "${mcpCliPath}" <read|post> --cwd "${member.cwd}"`,
+    ...(coordBlock ? [coordBlock] : []),
     ...(wisdomDigest ? ['', wisdomDigest] : []),
     '',
     '=== Unread Swarm Board Messages ===',
@@ -1063,7 +1087,9 @@ function isFrozenReactorExecutionWorker(workerName) {
     base === 'fw-integrator' ||
     base === 'res-scheduler' ||
     base === 'res-evolver' ||
-    base === 'res-synthesizer'
+    base === 'res-synthesizer' ||
+    base === 'res-visualizer' ||
+    base === 'res-illustrator'
   );
 }
 
@@ -1076,7 +1102,9 @@ export function isAddBlockedOnDecisionWorker(workerName) {
     base === 'producer' ||
     base.endsWith('-producer') ||
     base === 'fw-developer' ||
-    base === 'fw-integrator'
+    base === 'fw-integrator' ||
+    base === 'res-visualizer' ||
+    base === 'res-illustrator'
   );
 }
 
@@ -1092,7 +1120,9 @@ export function isAddBlockedOnRetroWorker(workerName) {
     base === 'fw-integrator' ||
     base === 'res-evolver' ||
     base === 'res-synthesizer' ||
-    base === 'res-scheduler'
+    base === 'res-scheduler' ||
+    base === 'res-visualizer' ||
+    base === 'res-illustrator'
   );
 }
 
@@ -1186,6 +1216,20 @@ export function parseWorkerAddSpecsAndCheckGovernance({ mainRoot, slug, baseName
       error: `RETRO_APPROVAL_REQUIRED: ${msg}`,
     };
     throw err;
+  }
+
+  if (projState.exists && specsToSpawn.some((s) => isIllustratorRole(s.workerName))) {
+    const combinedBriefs = specsToSpawn.map((s) => s.workerBrief).join('\n');
+    const hintedTopic =
+      /work\/overview\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:\/|\b)/.exec(combinedBriefs)?.[1] ||
+      /(?:--topic|\btopic)\s*[:=]?\s*["']?(T\d+)["']?\b/i.exec(combinedBriefs)?.[1] ||
+      '';
+    const gate = evaluateIllustratorLaunchGate(mainRoot, { topic: hintedTopic, slug });
+    if (!gate.ok) {
+      const err = makeError(gate.code, gate.reason);
+      err.details = { ok: false, ...gate, error: `${gate.code}: ${gate.reason}` };
+      throw err;
+    }
   }
 
   return specsToSpawn;

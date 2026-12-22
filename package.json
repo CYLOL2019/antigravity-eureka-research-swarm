@@ -1,7 +1,7 @@
 {
   "name": "antigravity-eureka-research-swarm",
-  "version": "2.9.1",
-  "description": "Cross-host multi-agent /swarm plugin (v2.9.1 for Antigravity, Claude Code, OpenAI Codex CLI, Gemini CLI & IDEs) for automated zero-trust computer science research with 3-Tier Thinking Modes (--thinking-mode lite|standard|ultra: lightweight multi-route exploration in lite, loose-early/rigorous-late completeness in standard, and Theory-Guided/Empirically-Decided Open-Universe Hard-Theorem Transfer, 5-Min Micro-Probe & Salvage Box in ultra), Impartial Objective @res-reviewer Calibration & Reviewer-Only 8-Subtrack Rigor Checks, Phased 6-Bridge Epistemic Completeness Radar, Standardized Acyclic Architecture, Empirical Execution Gate & Raw Anti-Deadlock Policy, Single-Source Workspace Policy & Active-Peer Concurrent Attribution, 3-State Swarm Liveness & Multi-Module MCP Hot-Forwarding, Startup Fast Update Check & 1-Click Self-Upgrade Handoff, unbiased 2D Topic Breadth × Method Depth Balance, Unified Zero-CDN Offline Interactive Results Explorer (explore.html) & Live Multi-Topic Server Web Portal, silent Swarm Self-Diagnostics, Session-Sticky Auto-Recall, Dual-Loop @user-liaison <-> @res-controller orchestration, dual-mode decision gates, and Two-Layer Scientist Wisdom Evolution.",
+  "version": "3.1.0",
+  "description": "Cross-host multi-agent /swarm plugin (v3.1.0 for Antigravity, Claude Code, OpenAI Codex CLI, Gemini CLI & IDEs) for automated zero-trust computer science research with Finalization Hero Method Overview Studio (@res-illustrator 6-style nature-gigapath editable SVG/Draw.io/PDF compiler, OpenAI-compatible /v1 image relay manager, hero-viz-check 8-rule gate & Portal Layer 1.5 Studio), Eureka-Nature-Baseline Publication Visualization (@res-visualizer <-> @res-art-critic & viz-check), 18+1 Zero-Trust SSOT Roles, 3-Tier Thinking Modes (lite|standard|ultra), Impartial Objective @res-reviewer Calibration, Phased 6-Bridge Radar, Standardized Acyclic 38-Module Architecture (CYCLES: []), Dual-Loop @user-liaison <-> @res-controller <-> 17-specialist orchestration, and Two-Layer Scientist Wisdom Evolution.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/cxbrucewayen/antigravity-eureka-research-swarm#readme",
@@ -14,7 +14,7 @@
   },
   "scripts": {
     "validate": "node scripts/validate-plugin.mjs",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test --test-concurrency=2 tests/*.test.mjs",
     "scaffold": "node scripts/scaffold.mjs",
     "build:showcase": "node scripts/build-showcase.mjs",
     "check:showcase": "node scripts/build-showcase.mjs --check"

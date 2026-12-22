@@ -8,6 +8,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { inspectCanonicalProjectCoordinates, scanCanonicalWorkspaceViolations } from './lib-canonical-paths.mjs';
 import {
   atomicWriteJson,
   isPlainObject,
@@ -50,6 +51,8 @@ import {
   writeRetroGovernanceSeal,
 } from './lib-retro-curator.mjs';
 import { buildProjectPortal as buildProjectPortalCore } from './lib-portal-renderer.mjs';
+import { lintWorkspaceFigures } from './lib-figure-lint.mjs';
+import { lintWorkspaceHeroOverviews } from './lib-hero-overview-lint.mjs';
 import { normalizeThinkingMode } from './lib-epistemic-design.mjs';
 import { commitAcceptedWorkspaceState } from './lib-worktree-guard.mjs';
 import {
@@ -329,8 +332,22 @@ function buildDefaultOwnershipMatrix(preset, slug) {
         'work/baselines/**',
         'work/framework/**',
         'work/reviews/**',
+        'work/visual-reviews/**',
+        'work/figures/**',
         'work/repro-reports/**',
       ],
+    },
+    'res-visualizer': {
+      allow: ['work/figures/**'],
+      deny: ['work/overview/**', 'work/data/**', 'work/topics/**', 'work/experiments/**', 'work/baselines/**', 'work/framework/**', 'work/deliverables/**', 'work/reviews/**', 'work/visual-reviews/**', 'work/repro-reports/**', ctrlGlob],
+    },
+    'res-art-critic': {
+      allow: ['work/visual-reviews/**'],
+      deny: ['work/figures/**', 'work/overview/**', 'work/data/**', 'work/topics/**', 'work/experiments/**', 'work/baselines/**', 'work/framework/**', 'work/deliverables/**', 'work/reviews/**', 'work/repro-reports/**', ctrlGlob],
+    },
+    'res-illustrator': {
+      allow: ['work/overview/**'],
+      deny: ['work/figures/**', 'work/visual-reviews/**', 'work/data/**', 'work/topics/**', 'work/experiments/**', 'work/baselines/**', 'work/framework/**', 'work/deliverables/**', 'work/reviews/**', 'work/repro-reports/**', ctrlGlob],
     },
   };
   return matrix;
@@ -722,6 +739,8 @@ export function initProjectWorkspace({
       'baselines',
       'experiments/baselines',
       'repro-reports',
+      'figures',
+      'visual-reviews',
     ]) {
       fs.mkdirSync(path.join(resolvedCwd, 'work', expDir), { recursive: true });
     }
@@ -793,6 +812,7 @@ export function initProjectWorkspace({
   const projPath = projectFilePath(resolvedCwd);
   const projectObj = {
     schemaVersion: '2.1',
+    canonicalLayoutVersion: 1,
     plugin: slug,
     mode: effectiveMode,
     csDomain: normDomain,
@@ -980,6 +1000,8 @@ export function initProjectWorkspace({
           'work/baselines',
           'work/experiments/baselines',
           'work/repro-reports',
+          'work/figures',
+          'work/visual-reviews',
         ]
       : []),
   ];
@@ -1219,32 +1241,17 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
   }
 
   const handoffGuardedSubtrees = new Set([
-    'work/topics',
-    'work/plan',
-    'work/deliverables',
-    'work/drafts',
-    'work/literature',
-    'work/reviews',
-    'work/repro-reports',
+    'work/topics', 'work/plan', 'work/deliverables', 'work/drafts',
+    'work/literature', 'work/reviews', 'work/repro-reports', 'work/figures', 'work/overview', 'work/visual-reviews',
   ]);
   const archiveForbiddenSubtrees = new Set([
-    'work/deliverables',
-    'work/topics',
-    'work/plan',
-    'work/reviews',
-    'work/repro-reports',
+    'work/deliverables', 'work/topics', 'work/plan', 'work/reviews',
+    'work/repro-reports', 'work/figures', 'work/overview', 'work/visual-reviews',
   ]);
 
   for (const sub of [
-    'work/topics',
-    'work/framework',
-    'work/baselines',
-    'work/plan',
-    'work/deliverables',
-    'work/drafts',
-    'work/literature',
-    'work/reviews',
-    'work/repro-reports',
+    'work/topics', 'work/framework', 'work/baselines', 'work/plan', 'work/deliverables',
+    'work/drafts', 'work/literature', 'work/reviews', 'work/repro-reports', 'work/figures', 'work/overview', 'work/visual-reviews',
   ]) {
     walkWorkspaceSubtree(path.join(resolvedCwd, sub), sub, (entry, _full, rel) => {
       if (entry.isSymbolicLink()) {
@@ -1562,10 +1569,44 @@ export function checkWorkspaceLayout({ cwd = process.cwd(), strict = false } = {
   // 6. v1.3/v1.4 Sealed-Round Cleanroom & Unfair-Gain Checks (`UNPRUNED_BRANCH_DIR`, `UNPRUNED_HEAVY_ARTIFACT`, `OVERSIZED_OR_BINARY_RAW_FILE`, `UNFAIR_GAIN_REJECTED`)
   const seenViolationKeys = new Set(violations.map((v) => `${v.rule}::${v.path || v.file || ''}`));
   for (const cv of checkRoundCleanroomViolations(resolvedCwd)) {
+    if (cv.rule === 'NON_CANONICAL_WORK_SUBDIR_FORBIDDEN' && cv.path === 'work/overview') continue;
     const vk = `${cv.rule}::${cv.path || cv.file || ''}`;
     if (!seenViolationKeys.has(vk)) {
       seenViolationKeys.add(vk);
       violations.push(cv);
+    }
+  }
+  for (const fv of lintWorkspaceFigures(resolvedCwd, { strict: Boolean(strict) })) {
+    const vk = `${fv.rule}::${fv.path || ''}`;
+    if (!seenViolationKeys.has(vk)) { seenViolationKeys.add(vk); violations.push(fv); }
+  }
+  for (const hv of lintWorkspaceHeroOverviews(resolvedCwd, { strict: Boolean(strict) })) {
+    const vk = `${hv.rule}::${hv.path || ''}`;
+    if (!seenViolationKeys.has(vk)) { seenViolationKeys.add(vk); violations.push(hv); }
+  }
+  if (parsedProjectObj) {
+    const coords = inspectCanonicalProjectCoordinates(resolvedCwd, { slug, project: parsedProjectObj });
+    for (const cv of scanCanonicalWorkspaceViolations(resolvedCwd, {
+      slug,
+      project: parsedProjectObj,
+      includeDocZoneScripts: Boolean(strict),
+    })) {
+      if (cv.rule === 'NON_CANONICAL_WORK_SUBDIR_FORBIDDEN' && cv.path === 'work/overview') continue;
+      const vk = `${cv.rule}::${cv.path || ''}`;
+      if (!seenViolationKeys.has(vk)) { seenViolationKeys.add(vk); violations.push(cv); }
+    }
+    const ovDir = path.join(resolvedCwd, 'work', 'overview');
+    if (coords.hasProject && safeLstat(ovDir)?.isDirectory()) {
+      for (const ent of fs.readdirSync(ovDir, { withFileTypes: true })) {
+        if (!coords.registeredTopicSet.has(ent.name)) {
+          const vp = `work/overview/${ent.name}`;
+          const vk = `UNREGISTERED_TOPIC_PATH_FORBIDDEN::${vp}`;
+          if (!seenViolationKeys.has(vk)) {
+            seenViolationKeys.add(vk);
+            violations.push({ rule: 'UNREGISTERED_TOPIC_PATH_FORBIDDEN', path: vp, detail: `Overview directory "${vp}" is not a registered topic.` });
+          }
+        }
+      }
     }
   }
 

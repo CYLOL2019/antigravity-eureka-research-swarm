@@ -1123,15 +1123,23 @@ test('T231. [v2.6 Architecture Invariant · Zero Circular Dependencies & CLI `po
     adj.set(file, deps);
   }
 
+  const collectorDeps = adj.get('lib-portal-collector.mjs').sort();
+  const expectedCollectorDeps = collectorDeps.includes('lib-portal-hero-studio.mjs')
+    ? ['lib-portal-hero-studio.mjs', 'lib-swarm-diagnostics.mjs', 'lib-swarm-scope.mjs']
+    : ['lib-swarm-diagnostics.mjs', 'lib-swarm-scope.mjs'];
   assert.deepEqual(
-    adj.get('lib-portal-collector.mjs').sort(),
-    ['lib-swarm-diagnostics.mjs', 'lib-swarm-scope.mjs'],
-    'lib-portal-collector.mjs must strictly depend ONLY on lib-swarm-scope.mjs and lib-swarm-diagnostics.mjs'
+    collectorDeps,
+    expectedCollectorDeps,
+    'lib-portal-collector.mjs must strictly depend ONLY on lib-swarm-scope.mjs, lib-swarm-diagnostics.mjs, and optional lib-portal-hero-studio.mjs'
   );
+  const rendererDeps = adj.get('lib-portal-renderer.mjs').sort();
+  const expectedRendererDeps = rendererDeps.includes('lib-portal-hero-studio.mjs')
+    ? ['lib-portal-collector.mjs', 'lib-portal-hero-studio.mjs', 'lib-swarm-diagnostics.mjs', 'lib-swarm-scope.mjs']
+    : ['lib-portal-collector.mjs', 'lib-swarm-diagnostics.mjs', 'lib-swarm-scope.mjs'];
   assert.deepEqual(
-    adj.get('lib-portal-renderer.mjs').sort(),
-    ['lib-portal-collector.mjs', 'lib-swarm-diagnostics.mjs', 'lib-swarm-scope.mjs'],
-    'lib-portal-renderer.mjs must strictly depend ONLY on lib-swarm-scope, lib-swarm-diagnostics, and lib-portal-collector'
+    rendererDeps,
+    expectedRendererDeps,
+    'lib-portal-renderer.mjs must strictly depend ONLY on lib-swarm-scope, lib-swarm-diagnostics, lib-portal-collector, and optional lib-portal-hero-studio'
   );
 
   const cycles = [];

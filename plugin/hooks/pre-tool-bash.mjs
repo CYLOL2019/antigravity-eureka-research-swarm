@@ -28,11 +28,18 @@ import {
   parseHostFlag,
 } from './lib-hook-adapter.mjs';
 import {
+  FOREGROUND_EXPERIMENT_WORK_SUBDIRS,
+  inspectCanonicalProjectCoordinates,
+  isExecutableResearchScriptPath,
+  validateCanonicalWorkspacePath,
+} from './lib-canonical-paths.mjs';
+import {
   homeDir,
   inspectTranscriptSubagentIdentity,
   isDirectExecution,
   isPlainObject,
   isSwarmClusterLeaseActive,
+  isSwarmProjectIdleExperimentGuarded,
   pluginSlug,
   readWorktreeLink,
 } from './lib-swarm-scope.mjs';
@@ -40,6 +47,7 @@ import { recordWorkspaceWriteAttribution } from './lib-write-attribution.mjs';
 import { extractPayloadKeySkeleton, recordSwarmDiagnosticIncident } from './lib-swarm-diagnostics.mjs';
 
 export const SWARM_CLUSTER_ACTIVE_BASH_CODE = 'SWARM_CLUSTER_ACTIVE_BASH_DELEGATE_REQUIRED';
+export const FOREGROUND_EXPERIMENT_BASH_CODE = 'FOREGROUND_EXPERIMENT_BASH_DELEGATE_REQUIRED';
 
 const WORKER_ONLY_CLI_SUBCOMMANDS = [
   {
@@ -133,6 +141,7 @@ const ALLOWLISTED_GOVERNANCE_CLIS = new Set([
   'swarm-mcp-server.mjs',
   'resource-steward-cli.mjs',
   'forge-agent-cli.mjs',
+  'self-update-cli.mjs',
 ]);
 const NON_SHELL_WRITE_TOOLS = new Set([
   'write',
@@ -686,6 +695,108 @@ function resolveLeasedProjectRoot(cwd, slug) {
   return null;
 }
 
+function resolveIdleGuardedProjectRoot(cwd, slug) {
+  const stopTmp = path.resolve(os.tmpdir());
+  const stopHome = path.resolve(homeDir());
+  let cur = path.resolve(cwd);
+  for (let depth = 0; depth < 8; depth++) {
+    let canonical = cur;
+    try {
+      canonical = readWorktreeLink(cur, slug).mainRoot;
+    } catch {
+      canonical = cur;
+    }
+    if (isSwarmProjectIdleExperimentGuarded(canonical, slug)) return canonical;
+    const parent = path.dirname(cur);
+    if (parent === cur || parent === stopTmp || parent === stopHome) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function classifyProjectIdleForegroundBash(command, { cwd, projectRoot, slug }) {
+  const workRoot = path.join(projectRoot, 'work');
+  const hit = classifyForegroundBashCommand(command, { cwd, workRoot });
+  const coords = inspectCanonicalProjectCoordinates(projectRoot, { slug });
+  if (hit) {
+    if (hit.rule === 'worker-only-research-cli' || hit.rule === 'work-script-execution') {
+      return { hit, coords };
+    }
+    if (hit.rule === 'work-write-or-delete' && hit.target) {
+      const absTarget = path.resolve(cwd, String(hit.target).replace(/^["']+|["']+$/g, ''));
+      const rel = path.relative(projectRoot, absTarget).replace(/\\/g, '/');
+      const segs = rel.split('/').filter(Boolean);
+      const canon = validateCanonicalWorkspacePath({ relPosix: rel, projectRoot, slug, coords, enforceDocZoneScripts: true });
+      const isMkdirSeg = /^\s*(?:mkdir|md|new-item)\b/i.test(hit.segment);
+      const hitsExecSubtree =
+        segs[0] === 'work' &&
+        segs.length >= 2 &&
+        FOREGROUND_EXPERIMENT_WORK_SUBDIRS.has(segs[1]) &&
+        !(segs[1] === 'topics' && segs.length === 4 && segs[3] === 'TOPIC.md');
+      if (hitsExecSubtree || isExecutableResearchScriptPath(rel) || (isMkdirSeg && !canon.ok)) {
+        return { hit, coords };
+      }
+    }
+  }
+
+  let effectiveCwd = path.resolve(cwd);
+  for (const segment of splitShellSegments(command)) {
+    const tokens = tokenizeShellSegment(segment);
+    if (tokens.length === 0) continue;
+    for (let i = 0; i < tokens.length; i++) {
+      if ((tokens[i] === '>' || tokens[i] === '>>') && tokens[i + 1] && !tokens[i + 1].startsWith('&')) {
+        const absT = path.resolve(effectiveCwd, tokens[i + 1]);
+        if (isInsideDir(projectRoot, absT) && !isInsideDir(workRoot, absT)) {
+          const rel = path.relative(projectRoot, absT).replace(/\\/g, '/');
+          if (!validateCanonicalWorkspacePath({ relPosix: rel, projectRoot, slug, coords }).ok) {
+            return { hit: { rule: 'non-canonical-root-write', segment, target: tokens[i + 1] }, coords };
+          }
+        }
+      }
+    }
+    let k = 0;
+    while (
+      k < tokens.length &&
+      (COMMAND_PREFIX_WRAPPERS.has(tokens[k].toLowerCase()) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[k]))
+    ) {
+      k++;
+    }
+    if (k >= tokens.length) continue;
+    const verb = commandBaseName(tokens[k]);
+    const args = tokens.slice(k + 1).filter((t) => t !== '>' && t !== '>>');
+    if (CHANGE_DIR_VERBS.has(verb)) {
+      const dest = args.find((a) => !isFlagToken(a));
+      if (dest && !dest.startsWith('$')) effectiveCwd = path.resolve(effectiveCwd, dest);
+      continue;
+    }
+    if (MUTATION_VERBS.has(verb)) {
+      for (const a of args.filter((x) => x !== '--' && !isFlagToken(x))) {
+        const absA = path.resolve(effectiveCwd, a);
+        if (isInsideDir(projectRoot, absA)) {
+          const rel = path.relative(projectRoot, absA).replace(/\\/g, '/');
+          const probeRel = /^(?:mkdir|md|new-item)$/i.test(verb) ? `${rel}/.keep` : rel;
+          if (!validateCanonicalWorkspacePath({ relPosix: probeRel, projectRoot, slug, coords }).ok) {
+            return { hit: { rule: 'non-canonical-path-mutation', segment, target: a }, coords };
+          }
+        }
+      }
+      continue;
+    }
+    if (isInterpreterVerb(verb)) {
+      const firstPos = args.find((a) => a !== '--' && !isFlagToken(a) && !INTERPRETER_SUBVERBS.has(a.toLowerCase()));
+      const firstBase = firstPos ? path.basename(firstPos.replace(/\\/g, '/')).toLowerCase() : '';
+      if ((verb === 'node' || verb === 'nodejs') && ALLOWLISTED_GOVERNANCE_CLIS.has(firstBase)) continue;
+      if (firstPos) {
+        const absScript = path.resolve(effectiveCwd, firstPos);
+        if (isInsideDir(projectRoot, absScript) && isExecutableResearchScriptPath(absScript)) {
+          return { hit: { rule: 'root-script-execution', segment, target: firstPos }, coords };
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function classifyPayloadToolKind(payload) {
   if (!isPlainObject(payload)) return 'malformed';
   const candidates = [
@@ -819,6 +930,20 @@ export function evaluatePreBashGuard(payload = {}, options = {}) {
   }
   const leasedRoot = resolveLeasedProjectRoot(cwd, slug);
   if (!leasedRoot) {
+    const idleRoot = resolveIdleGuardedProjectRoot(cwd, slug);
+    if (idleRoot) {
+      const idleHit = classifyProjectIdleForegroundBash(command, { cwd, projectRoot: idleRoot, slug });
+      if (idleHit) {
+        const preview = idleHit.hit.segment.length > 160 ? `${idleHit.hit.segment.slice(0, 157)}...` : idleHit.hit.segment;
+        const c = idleHit.coords;
+        return {
+          allowed: false,
+          code: FOREGROUND_EXPERIMENT_BASH_CODE,
+          rule: idleHit.hit.rule,
+          reason: `[${slug}-lock] ${FOREGROUND_EXPERIMENT_BASH_CODE}: Active research project is in PROJECT_IDLE on topic "${c.activeTopic}" (next canonical slot: ${c.activeTopic} / ${c.nextRoundId} / b1..bk). Foreground @user-liaison must not execute ad-hoc experiments or create non-canonical folders (${idleHit.hit.rule}: ${JSON.stringify(preview)}). Delegate follow-up experiments via swarm({ action: "talk" | "dispatch" }) so @res-controller records them under "${c.nextMethodsSlot}" & "${c.nextRawMetricsSlot}" (or call swarm({ action: "handover" }) only when the user explicitly requests manual execution).`,
+        };
+      }
+    }
     return { allowed: true };
   }
 

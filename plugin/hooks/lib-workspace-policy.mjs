@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   FORBIDDEN_OBJECT_KEYS, VALID_RETRO_MODES, areAllRosterMembersTerminated, baseShardRole, checkSwarmOwnership,
-  isCuratorRole, isPlainObject, isReproducerRole, isVerifierRole, pluginSlug, readProjectConfig, validateProjectManifestObject,
+  isArtCriticRole, isCuratorRole, isPlainObject, isReproducerRole, isVerifierRole, pluginSlug, readProjectConfig, validateProjectManifestObject,
 } from './lib-swarm-scope.mjs';
 
 const ROLE_PARTITION_SPECS = [
@@ -43,6 +43,12 @@ const ROLE_PARTITION_SPECS = [
     ['work/repro-reports/**'], '^work/repro-reports/.*$'],
   ['role-foundry', 'foundry', 'Dynamic Standard Role Foundry', 'Runs lexical reuse-before-forge checks and atomically mints sandboxed ext-<slug> roles.', false,
     ['work/plan/foundry/**', '.eureka-research-swarm/custom-skills/**', '.eureka-research-swarm/ownership.json'], '^(work/plan/foundry/.*|\\.[a-z0-9-]+/(custom-skills/.*|ownership\\.json))$'],
+  ['res-visualizer', 'visualizer', 'Scientific Visualizer (Nature Dual-Engine Figures)', 'Signs figure-contract.json, renders Eureka-Nature-Baseline Draw.io/SVG diagrams & eureka_viz.py plots under work/figures/**.', false,
+    ['work/figures/**'], '^work/figures/.*$'],
+  ['res-art-critic', 'art-critic', 'Blind Visual & Aesthetic Critic (Read-Only Multimodal Auditor)', 'Read-only multimodal blind visual auditor inspecting color + *_gray.png figures into work/visual-reviews/**.', true,
+    ['work/visual-reviews/**'], '^work/visual-reviews/.*$'],
+  ['res-illustrator', 'illustrator', 'Hero Method Overview Illustrator (Dual-Anchor Editable SVG & 6-Style Studio)', 'Compiles Phase 3 finalization Figure 1 Hero Method Overview (Substance x Style blueprint, 6-layer editable .svg, .drawio, .pdf, *_gray.png) under work/overview/**.', false,
+    ['work/overview/**'], '^work/overview/.*$'],
 ];
 
 /**
@@ -571,7 +577,7 @@ export function resolveActiveRosterAuthorizedPeers(opts = {}) {
   const toolName = changeType === 'created' || isPureRawAppend ? 'write_file' : 'edit_file';
   const appendMode = Boolean(changeType === 'modified' && isPureRawAppend);
   const matchingPeers = candidatePeers.filter((peerName) =>
-    checkSwarmOwnership({ filePath: relPosix, cwd: resolvedCwd, toolName, appendMode, explicitRole: peerName, _preTurnProject: effectiveProjArg, _preTurnOwnershipMap: effectiveOwnershipMap, _skipDiskRawExistCheck: true }).allowed
+    checkSwarmOwnership({ filePath: relPosix, cwd: resolvedCwd, toolName, appendMode, explicitRole: peerName, _preTurnProject: effectiveProjArg, _preTurnOwnershipMap: effectiveOwnershipMap, _skipDiskRawExistCheck: true, _skipCanonicalPathCheck: true }).allowed
   );
   return { ownedByActivePeer: matchingPeers.length > 0, matchingPeers };
 }
@@ -596,7 +602,8 @@ export function adjudicatePostTurnViolation(opts = {}) {
     if (ambiguousSharedTurn || credentialMismatch) unconfirmedSource = 'ambiguous-shared-turn';
     else return rollbackOutcome(POST_TURN_OUTCOMES.ROLLBACK_CONFIRMED_SELF, effectiveExecSource);
   } else {
-    const blindAuditor = isBlindAuditorWorker !== undefined ? Boolean(isBlindAuditorWorker) : isVerifierRole(normRole, baseShardRole(normRole)) || isReproducerRole(normRole, baseShardRole(normRole));
+    const baseNorm = baseShardRole(normRole);
+    const blindAuditor = isBlindAuditorWorker !== undefined ? Boolean(isBlindAuditorWorker) : isVerifierRole(normRole, baseNorm) || isReproducerRole(normRole, baseNorm) || isArtCriticRole(normRole, baseNorm);
     const hasSharedAmbiguity = Boolean(ambiguousSharedTurn || concurrentSharedWritersAtStart || epochAdvanced || interveningBoardActivity || staleSharedSnapshotAge || credentialMismatch || !hasTurnId);
     if (hasSharedAmbiguity || changeType === 'created' || !blindAuditor || !relPosix.startsWith('work/')) unconfirmedSource = 'unconfirmed-shared-workspace';
     else return rollbackOutcome(POST_TURN_OUTCOMES.ROLLBACK_CONFIRMED_SELF, 'exclusive-auditor-invariant');

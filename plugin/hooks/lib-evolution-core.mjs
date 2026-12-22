@@ -14,6 +14,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { scanCanonicalWorkspaceViolations } from './lib-canonical-paths.mjs';
 import {
   FORBIDDEN_OBJECT_KEYS,
   atomicWriteJson,
@@ -856,7 +857,13 @@ export function evolutionPropose({
   }
 
   const branchDir = path.join(resolvedCwd, 'work', 'topics', topicId, 'methods', roundId, branchId);
+  const rawBranchDir = path.join(resolvedCwd, 'work', 'experiments', topicId, roundId, 'raw', branchId);
+  const artBranchDir = path.join(resolvedCwd, 'work', 'experiments', topicId, roundId, 'artifacts', branchId);
   assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, branchDir, 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
+  assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, rawBranchDir, 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
+  assertNoSymlinksAlongOrInside(resolvedCwd, realCwd, artBranchDir, 'SYMLINK_FORBIDDEN_IN_WORKSPACE');
+  fs.mkdirSync(rawBranchDir, { recursive: true });
+  fs.mkdirSync(artBranchDir, { recursive: true });
   const proposalPath = path.join(branchDir, 'proposal.json');
   const proposalRel = `work/topics/${topicId}/methods/${roundId}/${branchId}/proposal.json`;
 
@@ -897,6 +904,9 @@ export function evolutionPropose({
     roundId,
     branch: branchId,
     proposalPath: proposalRel,
+    methodBranchDir: `work/topics/${topicId}/methods/${roundId}/${branchId}`,
+    rawBranchDir: `work/experiments/${topicId}/${roundId}/raw/${branchId}`,
+    artifactBranchDir: `work/experiments/${topicId}/${roundId}/artifacts/${branchId}`,
     proposal,
   };
 }
@@ -3353,6 +3363,19 @@ export function checkRoundCleanroomViolations(resolvedCwd) {
             }
           }
         }
+      }
+    }
+  }
+
+  const projState = readProjectConfig(resolvedCwd, slug);
+  if (projState.exists && !projState.corrupt && isPlainObject(projState.project)) {
+    if (Number(projState.project.canonicalLayoutVersion || 0) >= 1) {
+      for (const dv of scanCanonicalWorkspaceViolations(resolvedCwd, {
+        slug,
+        project: projState.project,
+        includeDocZoneScripts: false,
+      })) {
+        violations.push(dv);
       }
     }
   }

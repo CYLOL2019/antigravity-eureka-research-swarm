@@ -14,6 +14,12 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import {
+  FOREGROUND_EXPERIMENT_WORK_SUBDIRS,
+  inspectCanonicalProjectCoordinates,
+  isExecutableResearchScriptPath,
+  validateCanonicalWorkspacePath,
+} from './lib-canonical-paths.mjs';
 import { isExecutableScriptPath, isStagingPlaceholderJsonText } from './lib-evidence-policy.mjs';
 
 export const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -87,7 +93,40 @@ export function parseSafeFlags(argv) {
   return out;
 }
 
+export function isVisualizerRole(role, baseRole = '') {
+  const r = String(role || '').toLowerCase();
+  const b = String(baseRole || '').toLowerCase() || r.replace(/-\d+$/, '');
+  return r === 'res-visualizer' || b === 'res-visualizer' || r.endsWith('-visualizer') || b.endsWith('-visualizer');
+}
+
+export function isIllustratorRole(role, baseRole = '') {
+  const r = String(role || '').toLowerCase();
+  const b = String(baseRole || '').toLowerCase() || r.replace(/-\d+$/, '');
+  return (
+    r === 'res-illustrator' ||
+    b === 'res-illustrator' ||
+    r === 'illustrator' ||
+    b === 'illustrator' ||
+    r.endsWith('-illustrator') ||
+    b.endsWith('-illustrator')
+  );
+}
+
+export function isArtCriticRole(role, baseRole = '') {
+  const r = String(role || '').toLowerCase();
+  const b = String(baseRole || '').toLowerCase() || r.replace(/-\d+$/, '');
+  return (
+    r === 'res-art-critic' ||
+    b === 'res-art-critic' ||
+    r === 'art-critic' ||
+    b === 'art-critic' ||
+    r.endsWith('-art-critic') ||
+    b.endsWith('-art-critic')
+  );
+}
+
 export function isVerifierRole(role, baseRole) {
+  if (isArtCriticRole(role, baseRole)) return false;
   return (
     role === 'res-reviewer' ||
     baseRole === 'res-reviewer' ||
@@ -168,9 +207,81 @@ export const BUILT_IN_INVARIANTS = [
       'work/plan/**',
       'work/literature/**',
       'work/repro-reports/**',
+      'work/figures/**',
+      'work/overview/**',
+      'work/visual-reviews/**',
     ],
     message: (role, filePath) =>
       `Zero-Trust Verifier Guard: "@${role}" is an independent verifier/reviewer and cannot edit "${filePath}". Write review reports under work/reviews/ only and @mention the owning worker on the swarm board.`,
+  },
+  {
+    name: 'art-critic-visual-reviews-isolation',
+    matchRole: isArtCriticRole,
+    allowOnlyGlobs: ['work/visual-reviews/**'],
+    denyGlobs: [
+      'work/figures/**',
+      'work/overview/**',
+      'work/data/**',
+      'work/topics/**',
+      'work/baselines/**',
+      'work/deliverables/**',
+      'work/drafts/**',
+      'work/experiments/**',
+      'work/framework/**',
+      'work/extensions/**',
+      'work/plan/**',
+      'work/literature/**',
+      'work/reviews/**',
+      'work/repro-reports/**',
+    ],
+    message: (role, filePath) =>
+      `Zero-Trust Art-Critic Guard: "@${role}" is a read-only blind visual auditor and cannot edit "${filePath}". Write <=25-line blind visual critiques under work/visual-reviews/ only and @mention @res-visualizer or @res-illustrator on the swarm board.`,
+  },
+  {
+    name: 'visualizer-figures-sandbox-isolation',
+    matchRole: isVisualizerRole,
+    allowOnlyGlobs: ['work/figures/**'],
+    denyGlobs: [
+      'work/overview/**',
+      'work/data/**',
+      'work/topics/**',
+      'work/baselines/**',
+      'work/deliverables/**',
+      'work/drafts/**',
+      'work/experiments/**',
+      'work/framework/**',
+      'work/extensions/**',
+      'work/plan/**',
+      'work/literature/**',
+      'work/reviews/**',
+      'work/visual-reviews/**',
+      'work/repro-reports/**',
+    ],
+    message: (role, filePath) =>
+      `Zero-Trust Visualizer Guard: "@${role}" may only write figure contracts, sources, previews, and exports under work/figures/** (blocked "${filePath}").`,
+  },
+  {
+    name: 'illustrator-overview-sandbox-isolation',
+    matchRole: isIllustratorRole,
+    allowOnlyGlobs: ['work/overview/**'],
+    denyGlobs: [
+      'work/figures/**',
+      'work/visual-reviews/**',
+      'work/data/**',
+      'work/topics/**',
+      'work/baselines/**',
+      'work/deliverables/**',
+      'work/drafts/**',
+      'work/experiments/**',
+      'work/framework/**',
+      'work/extensions/**',
+      'work/plan/**',
+      'work/literature/**',
+      'work/reviews/**',
+      'work/repro-reports/**',
+    ],
+    message: (role, filePath) =>
+      `Zero-Trust Illustrator Guard: "@${role}" may only write Hero Method Overview blueprints, assets, previews, and exports under work/overview/** (blocked "${filePath}").`,
   },
   {
     name: 'reproducer-cleanroom-isolation',
@@ -185,6 +296,9 @@ export const BUILT_IN_INVARIANTS = [
       'work/drafts/**',
       'work/extensions/**',
       'work/reviews/**',
+      'work/visual-reviews/**',
+      'work/figures/**',
+      'work/overview/**',
       'work/plan/**',
     ],
     message: (role, filePath) =>
@@ -201,10 +315,13 @@ export const BUILT_IN_INVARIANTS = [
       'work/deliverables/**',
       'work/drafts/**',
       'work/reviews/**',
+      'work/visual-reviews/**',
+      'work/figures/**',
+      'work/overview/**',
       'work/repro-reports/**',
     ],
     message: (role, filePath) =>
-      `Zero-Trust Planner/Lead Guard: "@${role}" cannot directly edit raw experiments, framework code, or final deliverables ("${filePath}").`,
+      `Zero-Trust Planner/Lead Guard: "@${role}" cannot directly edit raw experiments, framework code, figures, overviews, or final deliverables ("${filePath}").`,
   },
   {
     name: 'controller-portfolio-plan-and-control-plane-only',
@@ -218,10 +335,13 @@ export const BUILT_IN_INVARIANTS = [
       'work/deliverables/**',
       'work/drafts/**',
       'work/reviews/**',
+      'work/visual-reviews/**',
+      'work/figures/**',
+      'work/overview/**',
       'work/repro-reports/**',
     ],
     message: (role, filePath) =>
-      `Zero-Trust Controller Guard: "@${role}" is the internal Swarm cluster controller and may only edit work/PORTFOLIO.md, work/plan/**, work/topics/*/TOPIC.md, and control-plane state (blocked "${filePath}"). Delegate methods, experiments, framework code, reviews, and deliverables to the owning specialist on the swarm board.`,
+      `Zero-Trust Controller Guard: "@${role}" is the internal Swarm cluster controller and may only edit work/PORTFOLIO.md, work/plan/**, work/topics/*/TOPIC.md, and control-plane state (blocked "${filePath}"). Delegate methods, experiments, framework code, figures, overviews, reviews, and deliverables to the owning specialist on the swarm board.`,
   },
   {
     name: 'curator-plan-and-memory-only',
@@ -234,6 +354,9 @@ export const BUILT_IN_INVARIANTS = [
       'work/baselines/**',
       'work/framework/**',
       'work/reviews/**',
+      'work/visual-reviews/**',
+      'work/figures/**',
+      'work/overview/**',
       'work/repro-reports/**',
     ],
     message: (role, filePath) =>
@@ -705,6 +828,7 @@ export function resolveCanonicalProjectRoot(cwd = process.cwd(), slug = pluginSl
 // ============================================================================
 
 export const SWARM_CLUSTER_ACTIVE_WRITE_CODE = 'SWARM_CLUSTER_ACTIVE_DELEGATE_VIA_CONTROLLER';
+export const FOREGROUND_EXPERIMENT_WRITE_CODE = 'FOREGROUND_EXPERIMENT_DELEGATE_REQUIRED';
 
 /**
  * Returns `true` iff `rosterObj.members` contains at least one plain-object member entry
@@ -812,23 +936,101 @@ export function isSwarmClusterLeaseActive(baseDir = process.cwd(), slug = plugin
 }
 
 /**
- * Foreground (role-less) liaison write guard: while the cluster lease is active, `work/**` inside the
- * canonical project root is delegated to `@res-controller`. Returns a deny verdict or `null`.
+ * `true` when an initialized Swarm research workspace is in `PROJECT_IDLE` between milestones
+ * (`board/meta.json` exists, `meta.manualHandover !== true`, and `project.json` exists).
  */
-function enforceForegroundSwarmLease(normFile, filePath, canonicalBaseDir, slug) {
-  let leaseRoot = isSwarmClusterLeaseActive(canonicalBaseDir, slug) ? canonicalBaseDir : null;
-  if (!leaseRoot) {
+export function isSwarmProjectIdleExperimentGuarded(baseDir = process.cwd(), slug = pluginSlug()) {
+  const leaseState = inspectSwarmBoardLeaseState(baseDir, slug);
+  if (leaseState.corrupt) return true;
+  if (!isPlainObject(leaseState.meta) || leaseState.meta.manualHandover === true) return false;
+  const projState = readProjectConfig(baseDir, slug);
+  return projState.exists;
+}
+
+/**
+ * Foreground (role-less) liaison write guard:
+ *   1. Active cluster lease (`clusterLeaseActive === true`): all `work/**` is leased to `@res-controller`.
+ *   2. Post-milestone `PROJECT_IDLE` (`board/meta.json` exists without `manualHandover`, `project.json` active):
+ *      blocks ad-hoc/non-canonical paths, executable scripts, and direct writes into research execution trees,
+ *      routing follow-up experiments back through `@res-controller` under canonical `Ti / rXX / b1..bk`.
+ */
+function enforceForegroundSwarmLease(normFile, filePath, canonicalBaseDir, slug, knownProjState = null, absCandidate = '') {
+  let targetRoot = null;
+  let mode = null;
+  const directLease = inspectSwarmBoardLeaseState(canonicalBaseDir, slug);
+  if (directLease.active) {
+    targetRoot = canonicalBaseDir;
+    mode = 'lease';
+  } else if (isPlainObject(directLease.meta) && directLease.meta.manualHandover !== true) {
+    const pState = knownProjState || readProjectConfig(canonicalBaseDir, slug);
+    if (pState.exists) {
+      targetRoot = canonicalBaseDir;
+      mode = 'idle';
+    }
+  } else if (!directLease.meta && (!knownProjState || !knownProjState.exists)) {
     const ancestorWs = discoverTargetWorkspaceRoot(path.join(canonicalBaseDir, '__probe__'), slug);
-    if (ancestorWs && isSwarmClusterLeaseActive(ancestorWs, slug)) leaseRoot = ancestorWs;
+    if (ancestorWs) {
+      const ancLease = inspectSwarmBoardLeaseState(ancestorWs, slug);
+      if (ancLease.active) {
+        targetRoot = ancestorWs;
+        mode = 'lease';
+      } else if (isPlainObject(ancLease.meta) && ancLease.meta.manualHandover !== true && readProjectConfig(ancestorWs, slug).exists) {
+        targetRoot = ancestorWs;
+        mode = 'idle';
+      }
+    }
   }
-  if (!leaseRoot) return null;
-  const normWork = normalizePosix(path.join(leaseRoot, 'work'), leaseRoot).replace(/\/+$/g, '');
-  if (normFile !== normWork && !normFile.startsWith(normWork + '/')) return null;
-  return {
-    allowed: false,
-    code: SWARM_CLUSTER_ACTIVE_WRITE_CODE,
-    reason: `[${slug}-lock] ${SWARM_CLUSTER_ACTIVE_WRITE_CODE}: Research work/** is currently leased to the active Swarm cluster (@res-controller). Do NOT write work/** directly from the foreground liaison session ("${filePath}") — communicate via swarm({ action: "talk" | "dispatch" }), or call swarm({ action: "handover" }) only when the user explicitly asks you to edit directly.`,
-  };
+  if (!targetRoot) return null;
+
+  if (mode === 'lease') {
+    const normWork = normalizePosix(path.join(targetRoot, 'work'), targetRoot).replace(/\/+$/g, '');
+    if (normFile !== normWork && !normFile.startsWith(normWork + '/')) return null;
+    return {
+      allowed: false,
+      code: SWARM_CLUSTER_ACTIVE_WRITE_CODE,
+      reason: `[${slug}-lock] ${SWARM_CLUSTER_ACTIVE_WRITE_CODE}: Research work/** is currently leased to the active Swarm cluster (@res-controller). Do NOT write work/** directly from the foreground liaison session ("${filePath}") — communicate via swarm({ action: "talk" | "dispatch" }), or call swarm({ action: "handover" }) only when the user explicitly asks you to edit directly.`,
+    };
+  }
+
+  const idleRoot = targetRoot;
+
+  const normIdleRoot = normalizePosix(idleRoot, idleRoot).replace(/\/+$/g, '');
+  if (normFile !== normIdleRoot && !normFile.startsWith(normIdleRoot + '/')) return null;
+  const resolvedTarget = absCandidate || path.resolve(canonicalBaseDir, filePath);
+  const casePreservingRel = path.relative(idleRoot, resolvedTarget).replace(/\\/g, '/').replace(/\/+$/g, '');
+  if (!casePreservingRel || casePreservingRel.startsWith('..')) return null;
+
+  const coords = inspectCanonicalProjectCoordinates(idleRoot, { slug });
+  const canonRes = validateCanonicalOrOverviewPath({
+    relPosix: casePreservingRel,
+    projectRoot: idleRoot,
+    slug,
+    coords,
+    enforceDocZoneScripts: true,
+  });
+  if (!canonRes.ok) {
+    return {
+      allowed: false,
+      code: canonRes.code,
+      reason: canonRes.reason,
+    };
+  }
+
+  const segs = casePreservingRel.split('/');
+  const isTopicDocOnly = segs[0] === 'work' && segs[1] === 'topics' && segs.length === 4 && segs[3] === 'TOPIC.md';
+  const hitsProtectedWorkZone =
+    segs[0] === 'work' &&
+    segs.length >= 2 &&
+    (FOREGROUND_EXPERIMENT_WORK_SUBDIRS.has(segs[1]) || segs[1] === 'overview') &&
+    !isTopicDocOnly;
+  if (hitsProtectedWorkZone || isExecutableResearchScriptPath(casePreservingRel)) {
+    return {
+      allowed: false,
+      code: FOREGROUND_EXPERIMENT_WRITE_CODE,
+      reason: `[${slug}-lock] ${FOREGROUND_EXPERIMENT_WRITE_CODE}: Active research project is in PROJECT_IDLE on topic "${coords.activeTopic}" (next canonical slot: ${coords.activeTopic} / ${coords.nextRoundId} / b1..bk). Do NOT hand-craft scripts or experiment outputs from the foreground liaison ("${filePath}") — delegate follow-up experiments via swarm({ action: "talk" | "dispatch" }) so @res-controller records them under "${coords.nextMethodsSlot}" & "${coords.nextRawMetricsSlot}" (or call swarm({ action: "handover" }) only if the user explicitly requested manual editing).`,
+    };
+  }
+  return null;
 }
 
 export function ownershipFilePath(cwd) {
@@ -1301,6 +1503,7 @@ export function normalizePosix(p, baseDir = process.cwd()) {
 }
 
 const globTemplateRegexCache = new Map();
+const globCompiledRegexCache = new Map();
 
 export function globToRegExp(globPattern, baseDir = process.cwd()) {
   const regCacheKey = activeSyncRealpathMemo ? `re:${baseDir}\0${globPattern}` : '';
@@ -1312,6 +1515,12 @@ export function globToRegExp(globPattern, baseDir = process.cwd()) {
     const normBase = normalizePosix(baseDir, baseDir).replace(/\/+$/, '');
     const cleanRel = g.replace(/^(?:\.\/)+/, '');
     const normRel = process.platform === 'win32' ? cleanRel.toLowerCase() : cleanRel;
+    const compiledKey = `${normBase}\0${normRel}`;
+    const hitCompiled = globCompiledRegexCache.get(compiledKey);
+    if (hitCompiled !== undefined) {
+      if (regCacheKey) activeSyncRealpathMemo.set(regCacheKey, hitCompiled);
+      return hitCompiled;
+    }
     let tailSource = globTemplateRegexCache.get(normRel);
     if (tailSource === undefined) {
       const pat = normRel.endsWith('/') ? `${normRel}**` : normRel;
@@ -1329,6 +1538,8 @@ export function globToRegExp(globPattern, baseDir = process.cwd()) {
     const baseEscaped = normBase.replace(/[.+^${}()|[\]\\]/g, '\\$&');
     const fullSource = tailSource ? `^${baseEscaped}/${tailSource}$` : `^${baseEscaped}$`;
     const compiled = new RegExp(fullSource, 'i');
+    if (globCompiledRegexCache.size > 1024) globCompiledRegexCache.clear();
+    globCompiledRegexCache.set(compiledKey, compiled);
     if (regCacheKey) activeSyncRealpathMemo.set(regCacheKey, compiled);
     return compiled;
   }
@@ -1442,7 +1653,7 @@ function parseWorkerRoleFromBriefText(rawPrompt, fullHead, slug) {
   if (boardHeaderMention) candidates.push(boardHeaderMention[1].toLowerCase());
 
   const skillRoleMatch = new RegExp(
-    `[/\\\\]skills[/\\\\]${escapedSlug}-(controller|lead|librarian|methodologist|specialist|synthesizer|reviewer|evolver|scheduler|arch|dev|integrator|reproducer|foundry|curator)[/\\\\]SKILL\\.md`,
+    `[/\\\\]skills[/\\\\]${escapedSlug}-(controller|lead|librarian|methodologist|specialist|synthesizer|reviewer|evolver|scheduler|arch|dev|integrator|reproducer|foundry|curator|visualizer|art-critic|illustrator)[/\\\\]SKILL\\.md`,
     'i'
   ).exec(cleaned);
   if (skillRoleMatch) {
@@ -1462,6 +1673,9 @@ function parseWorkerRoleFromBriefText(rawPrompt, fullHead, slug) {
       reproducer: 'fw-reproducer',
       foundry: 'role-foundry',
       curator: 'res-curator',
+      visualizer: 'res-visualizer',
+      'art-critic': 'res-art-critic',
+      illustrator: 'res-illustrator',
     };
     const mapped = map[skillRoleMatch[1].toLowerCase()];
     if (mapped) candidates.push(mapped);
@@ -1914,7 +2128,227 @@ function enforceHardControlFileLocks(
       reason: `[${slug}-lock] Zero-Trust Challenge Audit Guard: Direct write_file/edit_file access to "${filePath}" is forbidden; use "research-ledger-cli.mjs evolution challenge | audit-challenge".`,
     };
   }
+  if (/^memory\/topics\/[^/]+\/overview-policy\.json$/i.test(sub)) {
+    return {
+      allowed: false,
+      code: 'OVERVIEW_POLICY_DIRECT_WRITE_FORBIDDEN',
+      reason: `[${slug}-lock] OVERVIEW_POLICY_DIRECT_WRITE_FORBIDDEN (Zero-Trust Image Policy Guard): Direct write_file/edit_file access to "${filePath}" is forbidden; use "research-ledger-cli.mjs image-config set-policy".`,
+    };
+  }
   return null;
+}
+
+function readControlJsonObjSafe(filePath) {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function inspectTopicFinalizationEligibility(
+  cwd = process.cwd(),
+  { topic = '', slug = pluginSlug(), project = null } = {}
+) {
+  let canonicalRoot;
+  try {
+    canonicalRoot = resolveCanonicalProjectRoot(cwd, slug);
+  } catch (err) {
+    return {
+      eligible: false,
+      isPivotedOrQueued: false,
+      code: 'CORRUPT_WORKTREE_LINK',
+      topicId: String(topic || 'T1').trim() || 'T1',
+      topicStatus: 'CORRUPT',
+      reason: err instanceof Error ? err.message : `[${slug}-lock] Corrupt worktree-link.json.`,
+    };
+  }
+  const projState = isPlainObject(project)
+    ? { exists: true, corrupt: false, project }
+    : readProjectConfig(canonicalRoot, slug, canonicalRoot);
+  if (!projState.exists) {
+    return {
+      eligible: false,
+      isPivotedOrQueued: false,
+      code: 'HERO_OVERVIEW_RESERVED_FOR_FINALIZATION',
+      topicId: String(topic || 'T1').trim() || 'T1',
+      topicStatus: 'UNINITIALIZED',
+      reason: 'HERO_OVERVIEW_RESERVED_FOR_FINALIZATION: Research workspace project.json is not initialized yet.',
+    };
+  }
+  if (projState.corrupt) {
+    return {
+      eligible: false,
+      isPivotedOrQueued: false,
+      code: 'CORRUPT_PROJECT_MANIFEST',
+      topicId: String(topic || 'T1').trim() || 'T1',
+      topicStatus: 'CORRUPT',
+      reason: projState.reason,
+    };
+  }
+  const projObj = projState.project;
+  const ctrlMemDir = path.join(canonicalRoot, `.${slug}`, 'memory');
+  const portfolio = readControlJsonObjSafe(path.join(ctrlMemDir, 'portfolio.json'));
+  const topicId =
+    String(topic || '').trim() ||
+    String(projObj.activeTopic || portfolio?.activeTopic || 'T1').trim() ||
+    'T1';
+
+  if (projObj.kickoffRequired === true && projObj.kickoffApproved !== true) {
+    return {
+      eligible: false,
+      isPivotedOrQueued: false,
+      code: 'HERO_OVERVIEW_RESERVED_FOR_FINALIZATION',
+      topicId,
+      topicStatus: 'KICKOFF_PENDING',
+      reason: `HERO_OVERVIEW_RESERVED_FOR_FINALIZATION: Phase 0 kickoff has not been approved yet; @res-illustrator and work/overview/** remain in 0-Token hibernation until Phase 3 finalization.`,
+    };
+  }
+  if (isPlainObject(projObj.pendingUserDecision)) {
+    return {
+      eligible: false,
+      isPivotedOrQueued: false,
+      code: 'USER_DECISION_REQUIRED',
+      topicId,
+      topicStatus: 'DECISION_PENDING',
+      reason: `USER_DECISION_REQUIRED: Pending decision "${projObj.pendingUserDecision.decisionId}" blocks Phase 3 finalization.`,
+    };
+  }
+  if (isPlainObject(projObj.pendingRetroApproval)) {
+    return {
+      eligible: false,
+      isPivotedOrQueued: false,
+      code: 'RETRO_APPROVAL_REQUIRED',
+      topicId,
+      topicStatus: 'RETRO_PENDING',
+      reason: `RETRO_APPROVAL_REQUIRED: Pending retro "${projObj.pendingRetroApproval.retroId}" blocks Phase 3 finalization.`,
+    };
+  }
+
+  const coords = inspectCanonicalProjectCoordinates(canonicalRoot, { slug, project: projObj });
+  if (coords.hasProject && !coords.registeredTopicSet.has(topicId)) {
+    return {
+      eligible: false,
+      isPivotedOrQueued: true,
+      code: 'UNREGISTERED_TOPIC_PATH_FORBIDDEN',
+      topicId,
+      topicStatus: 'UNREGISTERED',
+      reason: `UNREGISTERED_TOPIC_PATH_FORBIDDEN: Topic "${topicId}" is not registered in this workspace (registered: [${coords.registeredTopics.join(', ')}]).`,
+    };
+  }
+
+  const bb = readControlJsonObjSafe(path.join(ctrlMemDir, 'topics', topicId, 'blackboard.json'));
+  const portTopic = Array.isArray(portfolio?.topics)
+    ? portfolio.topics.find((t) => isPlainObject(t) && t.topicId === topicId) || null
+    : null;
+  const ovPolicy = readControlJsonObjSafe(path.join(ctrlMemDir, 'topics', topicId, 'overview-policy.json'));
+
+  const rawStatus = String(bb?.status || portTopic?.status || 'ACTIVE').trim().toUpperCase();
+  const rawVerdict = String(bb?.verdict || portTopic?.verdict || '').trim().toUpperCase();
+  const isPivotedOrQueued =
+    /^(?:PIVOTED|ABANDONED|DEAD_END|REJECTED|QUEUED|CANCELLED)/i.test(rawStatus) ||
+    /^(?:PIVOTED|ABANDONED|DEAD_END|REJECTED)/i.test(rawVerdict);
+  if (isPivotedOrQueued) {
+    return {
+      eligible: false,
+      isPivotedOrQueued: true,
+      code: 'HERO_OVERVIEW_RESERVED_FOR_FINALIZATION',
+      topicId,
+      topicStatus: rawStatus || rawVerdict,
+      reason: `HERO_OVERVIEW_RESERVED_FOR_FINALIZATION: Topic "${topicId}" has status "${rawStatus || rawVerdict}" — pivoted/abandoned/queued topics keep @res-illustrator in 0-Token hibernation; Hero Method Overview is reserved strictly for a finalizing winning topic.`,
+    };
+  }
+
+  const finalStatusRe =
+    /^(?:SUCCEEDED|CONCLUDED|FINALIZING|FINALIZED|COMPLETED|SOLVED|PROVEN|NEGATIVE_RESULT_VERIFIED|COUNTEREXAMPLE_FOUND|BOUNDARY_ESTABLISHED|READY_FOR_SYNTHESIS|SYNTHESIZING)$/i;
+  const completedRounds = Number(bb?.completedRounds ?? portTopic?.completedRounds ?? 0);
+  const plannedRounds = Math.max(1, Number(bb?.roundsPerTopic ?? projObj.roundsPerTopic ?? 10));
+  const hasChampion = isPlainObject(bb?.champion);
+  const hasExplicitPolicyAfterRound =
+    isPlainObject(ovPolicy) &&
+    typeof ovPolicy.policy === 'string' &&
+    ['relay', 'tier3-approved', 'local-import'].includes(ovPolicy.policy) &&
+    (completedRounds >= 1 || hasChampion || projObj.mode === 'fast-track');
+
+  const isEligible =
+    finalStatusRe.test(rawStatus) ||
+    finalStatusRe.test(rawVerdict) ||
+    finalStatusRe.test(String(projObj.phase || '').trim()) ||
+    bb?.reproPassed === true ||
+    bb?.finalizationAuthorized === true ||
+    projObj.finalizationAuthorized === true ||
+    (completedRounds >= plannedRounds && (hasChampion || completedRounds >= 1)) ||
+    (bb?.earlyStopAuthorized === true && hasChampion) ||
+    hasExplicitPolicyAfterRound;
+
+  if (!isEligible) {
+    return {
+      eligible: false,
+      isPivotedOrQueued: false,
+      code: 'HERO_OVERVIEW_RESERVED_FOR_FINALIZATION',
+      topicId,
+      topicStatus: rawStatus,
+      reason: `HERO_OVERVIEW_RESERVED_FOR_FINALIZATION: Topic "${topicId}" is currently in active exploration (${rawStatus}, completedRounds=${completedRounds}/${plannedRounds}). @res-illustrator and work/overview/** remain in 0-Token hibernation until Phase 3 finalization.`,
+    };
+  }
+
+  return {
+    eligible: true,
+    isPivotedOrQueued: false,
+    code: 'OK',
+    topicId,
+    topicStatus: rawStatus,
+    reason: '',
+  };
+}
+
+function validateCanonicalOrOverviewPath({
+  filePath = '',
+  relPosix: explicitRelPosix = '',
+  projectRoot = process.cwd(),
+  slug = 'eureka-research-swarm',
+  project = null,
+  coords: precomputedCoords = null,
+  enforceDocZoneScripts = true,
+} = {}) {
+  const rootAbs = precomputedCoords ? precomputedCoords.projectRoot : path.resolve(projectRoot);
+  let relPosix = explicitRelPosix;
+  if (!relPosix && filePath) {
+    const targetAbs = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(rootAbs, filePath);
+    const rel = path.relative(rootAbs, targetAbs);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      relPosix = rel.replace(/\\/g, '/').replace(/\/+$/g, '');
+    }
+  }
+  if (relPosix === 'work/overview' || (typeof relPosix === 'string' && relPosix.startsWith('work/overview/'))) {
+    const coords = precomputedCoords || inspectCanonicalProjectCoordinates(rootAbs, { slug, project });
+    if (!coords.hasProject) return { ok: true, skipped: true };
+    const segs = relPosix.split('/').filter(Boolean);
+    if (segs.length >= 3 && !coords.registeredTopicSet.has(segs[2])) {
+      const detail = `Overview directory "work/overview/${segs[2]}" ("${relPosix}") is not a registered topic (registered: [${coords.registeredTopics.join(', ')}]). Active topic is "${coords.activeTopic}"; place next iteration code under "work/topics/${coords.activeTopic}/methods/${coords.nextRoundId}/b1/".`;
+      return {
+        ok: false,
+        code: 'UNREGISTERED_TOPIC_PATH_FORBIDDEN',
+        rule: 'UNREGISTERED_TOPIC_PATH_FORBIDDEN',
+        path: relPosix,
+        detail,
+        reason: `[${slug}-lock] UNREGISTERED_TOPIC_PATH_FORBIDDEN: ${detail}`,
+      };
+    }
+    return { ok: true };
+  }
+  return validateCanonicalWorkspacePath({
+    filePath,
+    relPosix: explicitRelPosix,
+    projectRoot: rootAbs,
+    slug,
+    project,
+    coords: precomputedCoords,
+    enforceDocZoneScripts,
+  });
 }
 
 function enforceRawAntiDeadlockPolicy(normFile, filePath, slug, proposedContent) {
@@ -2014,6 +2448,9 @@ function enforceProjectDynamicGuards({
       'work/extensions/**',
       'work/repro-reports/**',
       'work/reviews/**',
+      'work/figures/**',
+      'work/overview/**',
+      'work/visual-reviews/**',
     ];
     const hitKickoffBlock = kickoffBlockedGlobs.some(
       (g) => globToRegExp(g, baseDir).test(normFile) || globToRegExp(g.replace(/\/\*\*$/, ''), baseDir).test(normFile)
@@ -2028,7 +2465,7 @@ function enforceProjectDynamicGuards({
   }
 
   // (0b) Unplanned-Change User Decision Hard Gate (`isPlainObject(project.pendingUserDecision)`):
-  //      Block execution/experiment/method/round/baseline/framework/deliverable/data/draft/extension writes while
+  //      Block execution/experiment/method/round/baseline/framework/deliverable/data/draft/extension/figure writes while
   //      allowing `work/plan/**` (including DECISION_BRIEF.md), `work/PORTFOLIO.md`, `work/topics/*/TOPIC.md`, and `work/reviews/**`.
   if (isPlainObject(project.pendingUserDecision)) {
     const decisionBlockedGlobs = [
@@ -2041,6 +2478,8 @@ function enforceProjectDynamicGuards({
       'work/data/**',
       'work/drafts/**',
       'work/extensions/**',
+      'work/figures/**',
+      'work/overview/**',
     ];
     const hitDecisionBlock = decisionBlockedGlobs.some(
       (g) => globToRegExp(g, baseDir).test(normFile) || globToRegExp(g.replace(/\/\*\*$/, ''), baseDir).test(normFile)
@@ -2067,6 +2506,8 @@ function enforceProjectDynamicGuards({
       'work/data/**',
       'work/drafts/**',
       'work/extensions/**',
+      'work/figures/**',
+      'work/overview/**',
     ];
     const hitRetroBlock = retroBlockedGlobs.some(
       (g) => globToRegExp(g, baseDir).test(normFile) || globToRegExp(g.replace(/\/\*\*$/, ''), baseDir).test(normFile)
@@ -2076,6 +2517,25 @@ function enforceProjectDynamicGuards({
         allowed: false,
         code: 'RETRO_APPROVAL_REQUIRED',
         reason: `[${slug}-lock] RETRO_APPROVAL_REQUIRED: Experience retro "${project.pendingRetroApproval.retroId}" is awaiting user approval ("work/plan/RETRO_REPORT.md"); writing to "${filePath}" is blocked until user confirmation via "research-ledger-cli.mjs retro apply".`,
+      };
+    }
+  }
+
+  // (0d) v3.1.0 Phase 3 Finalization-Only Hero Overview Hard Gate (`work/overview/**`):
+  //      During Phase 0/1/2 active exploration or PIVOTED_* topics, writing into `work/overview/**` is hardware-blocked.
+  if (globToRegExp('work/overview/**', baseDir).test(normFile) || globToRegExp('work/overview', baseDir).test(normFile)) {
+    const relOverview = path.relative(baseDir, path.resolve(baseDir, filePath)).replace(/\\/g, '/');
+    const overviewTopicSeg = /^work\/overview\/([^/]+)(?:\/|$)/.exec(relOverview)?.[1] || '';
+    const elig = inspectTopicFinalizationEligibility(canonicalBaseDir, {
+      topic: overviewTopicSeg,
+      slug,
+      project,
+    });
+    if (!elig.eligible && elig.code !== 'UNREGISTERED_TOPIC_PATH_FORBIDDEN') {
+      return {
+        allowed: false,
+        code: elig.code || 'HERO_OVERVIEW_RESERVED_FOR_FINALIZATION',
+        reason: `[${slug}-lock] ${elig.reason}`,
       };
     }
   }
@@ -2236,11 +2696,29 @@ function enforceHardKernelInvariants({
     }
   }
 
-  // 2. Reverse Anti-Self-Review & Anti-Forged-Repro Isolation Guards (`work/reviews/**`, `work/repro-reports/**`)
+  // 2. Reverse Anti-Self-Review, Anti-Forged-Visual-Review, Figures Sandbox & Anti-Forged-Repro Isolation Guards
   if (globToRegExp('work/reviews/**', baseDir).test(normFile) && !isVerifierRole(role, baseRole)) {
     return {
       allowed: false,
       reason: `[${slug}-lock] Zero-Trust Review Isolation Guard: Only independent reviewer roles may write under "work/reviews/" (blocked "@${role}" targeting "${filePath}").`,
+    };
+  }
+  if (globToRegExp('work/visual-reviews/**', baseDir).test(normFile) && !isArtCriticRole(role, baseRole)) {
+    return {
+      allowed: false,
+      reason: `[${slug}-lock] Zero-Trust Visual-Review Isolation Guard: Only independent "@res-art-critic" roles may write under "work/visual-reviews/" (blocked "@${role}" targeting "${filePath}").`,
+    };
+  }
+  if (globToRegExp('work/figures/**', baseDir).test(normFile) && !isVisualizerRole(role, baseRole)) {
+    return {
+      allowed: false,
+      reason: `[${slug}-lock] Zero-Trust Figures Sandbox Guard: Only "@res-visualizer" may write under "work/figures/" (blocked "@${role}" targeting "${filePath}").`,
+    };
+  }
+  if (globToRegExp('work/overview/**', baseDir).test(normFile) && !isIllustratorRole(role, baseRole)) {
+    return {
+      allowed: false,
+      reason: `[${slug}-lock] Zero-Trust Overview Sandbox Guard: Only "@res-illustrator" may write under "work/overview/" (blocked "@${role}" targeting "${filePath}").`,
     };
   }
   if (globToRegExp('work/repro-reports/**', baseDir).test(normFile) && !isReproducerRole(role, baseRole)) {
@@ -2365,6 +2843,9 @@ function enforceHardKernelInvariants({
       'work/baselines/**',
       'work/framework/**',
       'work/reviews/**',
+      'work/visual-reviews/**',
+      'work/figures/**',
+      'work/overview/**',
       'work/repro-reports/**',
       'work/experiments/**/raw/**',
       'work/deliverables/**',
@@ -2380,7 +2861,7 @@ function enforceHardKernelInvariants({
   return null;
 }
 
-const EXPLICIT_ROLE_SUFFIX_MAP = new Map([
+export const EXPLICIT_ROLE_SUFFIX_MAP = new Map([
   ['controller', 'res-controller'],
   ['lead', 'res-lead'],
   ['librarian', 'res-librarian'],
@@ -2398,13 +2879,17 @@ const EXPLICIT_ROLE_SUFFIX_MAP = new Map([
   ['reproducer', 'fw-reproducer'],
   ['foundry', 'role-foundry'],
   ['curator', 'res-curator'],
+  ['visualizer', 'res-visualizer'],
+  ['art-critic', 'res-art-critic'],
+  ['illustrator', 'res-illustrator'],
+  ['res-illustrator', 'res-illustrator'],
   ['planner', 'lead-planner'],
   ['producer', 'producer'],
   ['verifier', 'auditor'],
   ['auditor', 'auditor'],
 ]);
 
-const BUILTIN_ROSTER_BASE_SET = new Set([
+export const BUILTIN_ROSTER_BASE_SET = new Set([
   'res-controller',
   'res-lead',
   'res-librarian',
@@ -2415,6 +2900,9 @@ const BUILTIN_ROSTER_BASE_SET = new Set([
   'res-evolver',
   'res-scheduler',
   'res-curator',
+  'res-visualizer',
+  'res-art-critic',
+  'res-illustrator',
   'fw-architect',
   'fw-developer',
   'fw-integrator',
@@ -2422,7 +2910,7 @@ const BUILTIN_ROSTER_BASE_SET = new Set([
   'role-foundry',
 ]);
 
-function parsePortableRoleIdentity(rawValue, slug, requirePluginPrefixForAliases = false) {
+export function parsePortableRoleIdentity(rawValue, slug = pluginSlug(), requirePluginPrefixForAliases = false) {
   if (typeof rawValue !== 'string' || !rawValue.trim()) {
     return { role: null, isCoordinator: false, matched: false };
   }
@@ -2592,6 +3080,7 @@ function checkSwarmOwnershipImpl({
   _preTurnProject = undefined,
   _preTurnOwnershipMap = undefined,
   _skipDiskRawExistCheck = false,
+  _skipCanonicalPathCheck = false,
 }) {
   if (!filePath) return { allowed: true, skipped: true };
   const slug = pluginSlug();
@@ -2840,13 +3329,32 @@ function checkSwarmOwnershipImpl({
       skipDiskRawExistCheck: _skipDiskRawExistCheck,
     });
     if (dynViolation) return { ...dynViolation, resolvedRole: role, isSubagent: isSubagentCaller };
+
+    if (!_skipCanonicalPathCheck && (role || parsedExplicit.isCoordinator)) {
+      const canonCheck = validateCanonicalOrOverviewPath({
+        filePath: absCandidate,
+        projectRoot: canonicalBaseDir,
+        slug,
+        project: projState.project,
+        enforceDocZoneScripts: true,
+      });
+      if (!canonCheck.ok) {
+        return {
+          allowed: false,
+          code: canonCheck.code,
+          reason: canonCheck.reason,
+          resolvedRole: role,
+          isSubagent: isSubagentCaller,
+        };
+      }
+    }
   }
 
   if (!role) {
     // v2.3 Dynamic Swarm-Lease Guard: top-level foreground liaison session (not an authenticated worker,
     // subagent transcript, or worktree). Internal TCB/merge evaluations pass `explicitRole` and are exempt.
     if (explicitRole === undefined && !worktreeInfo.isWorktree && !transcriptIdentity.isSubagent) {
-      const leaseBlock = enforceForegroundSwarmLease(normFile, filePath, canonicalBaseDir, slug);
+      const leaseBlock = enforceForegroundSwarmLease(normFile, filePath, canonicalBaseDir, slug, projState, absCandidate);
       if (leaseBlock) return leaseBlock;
     }
     return { allowed: true, resolvedRole: null, isSubagent: isSubagentCaller };

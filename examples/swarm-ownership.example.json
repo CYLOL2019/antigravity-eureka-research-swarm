@@ -193,7 +193,55 @@
       ".eureka-research-swarm/ownership.json",
       "work/plan/foundry/**"
     ],
-    "deny": ["work/topics/*/methods/**", "work/experiments/**", "work/deliverables/**", "work/reviews/**", "work/repro-reports/**"]
+    "deny": ["work/topics/*/methods/**", "work/experiments/**", "work/deliverables/**", "work/reviews/**", "work/visual-reviews/**", "work/figures/**", "work/repro-reports/**"]
+  },
+  "res-visualizer": {
+    "allow": ["work/figures/**"],
+    "deny": [
+      "work/overview/**",
+      "work/data/**",
+      "work/topics/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/experiments/**",
+      "work/reviews/**",
+      "work/visual-reviews/**",
+      "work/repro-reports/**",
+      "work/deliverables/**",
+      ".eureka-research-swarm/**"
+    ]
+  },
+  "res-illustrator": {
+    "allow": ["work/overview/**"],
+    "deny": [
+      "work/figures/**",
+      "work/visual-reviews/**",
+      "work/data/**",
+      "work/topics/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/experiments/**",
+      "work/reviews/**",
+      "work/repro-reports/**",
+      "work/deliverables/**",
+      ".eureka-research-swarm/**"
+    ]
+  },
+  "res-art-critic": {
+    "allow": ["work/visual-reviews/**"],
+    "deny": [
+      "work/figures/**",
+      "work/overview/**",
+      "work/data/**",
+      "work/topics/**",
+      "work/baselines/**",
+      "work/framework/**",
+      "work/experiments/**",
+      "work/reviews/**",
+      "work/repro-reports/**",
+      "work/deliverables/**",
+      ".eureka-research-swarm/**"
+    ]
   },
   "ext-figure-stylist": {
     "allow": ["work/extensions/ext-figure-stylist/**"],

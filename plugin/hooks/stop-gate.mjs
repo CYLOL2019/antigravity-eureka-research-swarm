@@ -32,12 +32,16 @@ import {
   baseShardRole,
   detectSwarmWorkerRole,
   inspectTranscriptSubagentIdentity,
+  isArtCriticRole,
   isCuratorRole,
   isDirectExecution,
+  isIllustratorRole,
   isPlainObject,
   isReproducerRole,
   isVerifierRole,
+  isVisualizerRole,
   ownershipFilePath,
+  parsePortableRoleIdentity,
   pluginRoot,
   pluginSlug,
   readProjectConfig,
@@ -72,6 +76,8 @@ import {
 import { checkHumanDocs } from './research-ledger-cli.mjs';
 import { recordGateFriction, recordSwarmDiagnosticIncident } from './lib-swarm-diagnostics.mjs';
 import { isStageAndBailTurnText, verifySpecialistEmpiricalArtifacts } from './lib-evidence-policy.mjs';
+import { verifyArtCriticTurnArtifacts, verifyVisualizerTurnArtifacts } from './lib-figure-lint.mjs';
+import { verifyIllustratorTurnArtifacts } from './lib-hero-overview-lint.mjs';
 
 export { BANNED_DOC_JARGON_PATTERNS };
 
@@ -194,6 +200,12 @@ function hasExpectedRoleArtifactOnDisk(roleSuffix, ctx) {
         hasNonEmptyFileIn(path.join(cwd, 'work', 'plan', 'evolution')) ||
         hasNonEmptyMemoryRounds(cwd, ctx.slug)
       );
+    case 'visualizer':
+      return verifyVisualizerTurnArtifacts({ cwd, status: 'READY_FOR_CRITIQUE' }).ok;
+    case 'illustrator':
+      return verifyIllustratorTurnArtifacts({ cwd, status: 'READY_FOR_CRITIQUE' }).ok;
+    case 'art-critic':
+      return verifyArtCriticTurnArtifacts({ cwd, verdict: 'PASS' }).ok;
     default:
       return false;
   }
@@ -238,7 +250,9 @@ function verifyRoundCleanroomIfActive(ctx) {
   const projState = readProjectConfig(ctx.cwd, ctx.slug);
   if (!projState.exists) return { ok: true };
   if (projState.corrupt) return { ok: false, detail: projState.reason };
-  const cleanViolations = checkRoundCleanroomViolations(ctx.cwd);
+  const cleanViolations = checkRoundCleanroomViolations(ctx.cwd).filter(
+    (v) => !(v.rule === 'NON_CANONICAL_WORK_SUBDIR_FORBIDDEN' && v.path === 'work/overview')
+  );
   if (cleanViolations.length > 0) {
     const first = cleanViolations[0];
     return {
@@ -1014,6 +1028,39 @@ export const ROLE_CONTRACTS = {
       `DELIVERY_CONTRACT_UNMET (${skillName}): ${detail || 'Before finishing, run "retro propose" to write plain-Chinese work/plan/RETRO_REPORT.md (<=55 lines) and include "CURATOR_STATUS: AWAITING_RETRO_APPROVAL|PROPOSED|APPLIED|BLOCKED".'}`,
   },
 
+  visualizer: {
+    check: (text, ctx) => {
+      const m = /\bVISUAL_STATUS:\s*(READY_FOR_CRITIQUE|REVISED|BLOCKED)/i.exec(text);
+      if (!m) return { ok: false, detail: 'missing "VISUAL_STATUS: READY_FOR_CRITIQUE|REVISED|BLOCKED"' };
+      if (m[1].toUpperCase() === 'BLOCKED' || !ctx.hasExplicitCwd) return { ok: true };
+      return verifyVisualizerTurnArtifacts({ cwd: ctx.cwd, status: m[1].toUpperCase() });
+    },
+    missingReason: (s, d) =>
+      `DELIVERY_CONTRACT_UNMET (${s}): ${d || 'Before finishing, write contracts/figure-contract.json, export vectors + *_gray.png + figure-manifest.json under work/figures/<T>/, pass viz-check --strict, and include "VISUAL_STATUS: READY_FOR_CRITIQUE|REVISED|BLOCKED".'}`,
+  },
+
+  illustrator: {
+    check: (text, ctx) => {
+      const m = /\bHERO_VISUAL_STATUS:\s*(READY_FOR_CRITIQUE|REVISED|BLOCKED)/i.exec(text);
+      if (!m) return { ok: false, detail: 'missing "HERO_VISUAL_STATUS: READY_FOR_CRITIQUE|REVISED|BLOCKED"' };
+      if (m[1].toUpperCase() === 'BLOCKED' || !ctx.hasExplicitCwd) return { ok: true };
+      return verifyIllustratorTurnArtifacts({ cwd: ctx.cwd, status: m[1].toUpperCase() });
+    },
+    missingReason: (s, d) =>
+      `DELIVERY_CONTRACT_UNMET (${s}): ${d || 'Before finishing, compile 6-layer editable SVG + Draw.io + PDF + *_gray.png + overview-manifest.json under work/overview/<T>/, pass hero-viz-check --strict, and include "HERO_VISUAL_STATUS: READY_FOR_CRITIQUE|REVISED|BLOCKED".'}`,
+  },
+
+  'art-critic': {
+    check: (text, ctx) => {
+      const m = /ART_VERDICT:\s*(PASS|REVISE_LAYOUT|REVISE_PALETTE|REVISE_TYPOGRAPHY)/i.exec(text);
+      if (!m) return { ok: false, detail: 'missing explicit "ART_VERDICT: PASS|REVISE_LAYOUT|REVISE_PALETTE|REVISE_TYPOGRAPHY"' };
+      if (!ctx.hasExplicitCwd) return { ok: true };
+      return verifyArtCriticTurnArtifacts({ cwd: ctx.cwd, verdict: m[1].toUpperCase(), turnStartMs: ctx.turnStartMs || 0 });
+    },
+    missingReason: (s, d) =>
+      `DELIVERY_CONTRACT_UNMET (${s}): ${d || 'Before finishing, write a <=25-line blind visual critique (documenting color + *_gray.png checks) under work/visual-reviews/ and include "ART_VERDICT: PASS|REVISE_LAYOUT|REVISE_PALETTE|REVISE_TYPOGRAPHY".'}`,
+  },
+
   // --- 3 Legacy v0.2.0 Aliases (100% Backward Compatible) ---
   planner: {
     check: (text, ctx) => {
@@ -1105,7 +1152,7 @@ const INTERIM_INNER_PEER_RE =
   /(?:^|[^a-zA-Z0-9._-])@(?:res-[a-z0-9_-]+|fw-[a-z0-9_-]+|ext-[a-z0-9_-]+|role-foundry|coordinator)\b/i;
 const INTERIM_USER_LIAISON_RE = /(?:^|[^a-zA-Z0-9._-])@user-liaison\b/i;
 const TERMINAL_ROLE_STATUS_RE =
-  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_STATUS\s*:|\b(?:REPRO_)?VERDICT\s*:|\bEVOLVE_DECISION\s*:|\b(?:KICKOFF_READY|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED|MILESTONE_READY)\b/;
+  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_STATUS\s*:|\b(?:REPRO_|ART_)?VERDICT\s*:|\bEVOLVE_DECISION\s*:|\b(?:KICKOFF_READY|AWAITING_USER_DECISION|USER_DECISION_REQUIRED|RETRO_APPROVAL_REQUIRED|MILESTONE_READY)\b/;
 
 /**
  * v2.3 Inner-Loop Multi-Turn Dialogue Exemption: a worker turn whose output addresses an inner-loop peer
@@ -1138,6 +1185,9 @@ function expectedSuffixesForWorkerRole(workerRole) {
   const base = baseShardRole(role);
   if (!role) return [];
   if (base === 'res-controller') return ['controller'];
+  if (isVisualizerRole(role, base)) return ['visualizer'];
+  if (isIllustratorRole(role, base)) return ['illustrator'];
+  if (isArtCriticRole(role, base)) return ['art-critic'];
   if (isVerifierRole(role, base)) return ['reviewer', 'verifier'];
   if (isReproducerRole(role, base)) return ['reproducer'];
   if (isCuratorRole(role, base)) return ['curator'];
@@ -1171,6 +1221,14 @@ function extractRoleFromInlineBriefOrText(text, slug) {
 function evalContractWithStageGuard(contract, text, ctx) {
   if (isStageAndBailTurnText(text)) {
     return { ok: false, detail: STAGE_BAIL_DETAIL };
+  }
+  const wRole = String(ctx?.workerRole || '').toLowerCase();
+  const wBase = baseShardRole(wRole);
+  if (wRole && wBase !== 'res-controller' && !isArtCriticRole(wRole, wBase) && /\bART_VERDICT\s*:\s*(?:PASS|REVISE_LAYOUT|REVISE_PALETTE|REVISE_TYPOGRAPHY)\b/i.test(text)) {
+    return { ok: false, detail: `Zero-Trust Anti-Impersonation Guard: worker "@${wRole}" cannot issue or forge "ART_VERDICT:" (reserved exclusively for read-only "@res-art-critic")` };
+  }
+  if (wRole && wBase !== 'res-controller' && !isIllustratorRole(wRole, wBase) && /\bHERO_VISUAL_STATUS\s*:\s*(?:READY_FOR_CRITIQUE|REVISED|BLOCKED)\b/i.test(text)) {
+    return { ok: false, detail: `Zero-Trust Anti-Impersonation Guard: worker "@${wRole}" cannot issue or forge "HERO_VISUAL_STATUS:" (reserved exclusively for "@res-illustrator")` };
   }
   const raw = contract.check(text, ctx);
   return typeof raw === 'boolean' ? { ok: raw } : raw;
@@ -1461,20 +1519,42 @@ function tryCertifyTopLevelCoordinatorYield(
   }
 }
 
+function readStopGateRecord(sessionOrConvKey) {
+  const gateDir = path.join(stateRoot(), 'stop-gate');
+  fs.mkdirSync(gateDir, { recursive: true });
+  const recordFile = path.join(gateDir, `${sanitizeId(sessionOrConvKey)}.json`);
+  const rec = Object.create(null);
+  if (fs.existsSync(recordFile)) {
+    try {
+      const parsedRec = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
+      if (isPlainObject(parsedRec)) {
+        for (const [k, v] of Object.entries(parsedRec)) {
+          if (!FORBIDDEN_OBJECT_KEYS.has(k) && typeof v === 'string') rec[k] = v;
+        }
+      }
+    } catch { /* reset corrupt gate record */ }
+  }
+  return { rec, recordFile };
+}
+
 function evaluatePortableStopContract(payload, options, slug) {
   const norm = normalizeStopInput(payload, options.argv || [], options.host || null);
   const resolvedCwd = path.resolve(options.cwd || norm.cwd || process.cwd());
   const stateless = Boolean(options.stateless);
 
   // Priority 1: `options.explicitRole` or `process.env.EUREKA_SWARM_ROLE` (Mode A O(1))
-  const envRoleInfo = normalizeExplicitRoleEnv(options.explicitRole ?? process.env.EUREKA_SWARM_ROLE ?? '', slug);
+  const rawExplicit = options.explicitRole ?? process.env.EUREKA_SWARM_ROLE ?? '';
+  const portEnv = parsePortableRoleIdentity(String(rawExplicit), slug, false);
+  const envRoleInfo = portEnv.matched ? { role: portEnv.role, isCoordinator: portEnv.isCoordinator, active: true } : normalizeExplicitRoleEnv(rawExplicit, slug);
   if (envRoleInfo.active && envRoleInfo.isCoordinator) {
     tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug, { norm, stateless });
     return {};
   }
 
-  // Priority 2: Host `agent_type` (`eureka-research-swarm-reviewer` -> `res-reviewer`, `eureka-research-swarm-curator` -> `res-curator`)
-  const agentRoleInfo = !envRoleInfo.active ? normalizeAgentTypeToRole(norm.agentType, slug) : null;
+  // Priority 2: Host `agent_type` (`eureka-research-swarm-reviewer` -> `res-reviewer`, `eureka-research-swarm-art-critic` -> `res-art-critic`)
+  const rawAgentInfo = !envRoleInfo.active ? normalizeAgentTypeToRole(norm.agentType, slug) : null;
+  const portAgent = !envRoleInfo.active && !rawAgentInfo?.matchedPlugin ? parsePortableRoleIdentity(norm.agentType, slug, true) : null;
+  const agentRoleInfo = portAgent?.matched ? { role: portAgent.role, isCoordinator: portAgent.isCoordinator, matchedPlugin: true } : rawAgentInfo;
   if (agentRoleInfo && agentRoleInfo.isCoordinator) {
     tryCertifyTopLevelCoordinatorYield(resolvedCwd, payload, slug, { norm, stateless });
     return {};
@@ -1598,46 +1678,18 @@ function evaluatePortableStopContract(payload, options, slug) {
       ? path.resolve(boardCtx.memberEntry.cwd)
       : resolvedCwd;
 
-  const ctx = {
-    cwd: effectiveWorkerCwd,
-    hasExplicitCwd,
-    slug,
-  };
+  const turnStartMs = Number(options.turnStartMs || payload?.turnStartMs || (boardCtx.memberEntry?.turnStartedAt ? Date.parse(boardCtx.memberEntry.turnStartedAt) : 0)) || 0;
+  const ctx = { cwd: effectiveWorkerCwd, hasExplicitCwd, slug, workerRole, turnStartMs };
 
   let rec = null;
   let recordFile = '';
   if (!options.stateless) {
-    const gateDir = path.join(stateRoot(), 'stop-gate');
-    fs.mkdirSync(gateDir, { recursive: true });
-    recordFile = path.join(gateDir, `${sanitizeId(sessionKey)}.json`);
-    rec = Object.create(null);
-    if (fs.existsSync(recordFile)) {
-      try {
-        const parsedRec = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
-        if (isPlainObject(parsedRec)) {
-          for (const [k, v] of Object.entries(parsedRec)) {
-            if (!FORBIDDEN_OBJECT_KEYS.has(k) && typeof v === 'string') {
-              rec[k] = v;
-            }
-          }
-        }
-      } catch {
-        for (const k of Object.keys(rec)) delete rec[k];
-      }
-    }
+    ({ rec, recordFile } = readStopGateRecord(sessionKey));
     if (Object.hasOwn(rec, turnKey) && rec[turnKey]) {
       if (rec[turnKey] === 'blocked_once') {
         const reNorm = evalContractWithStageGuard(contract, combined, ctx);
         if (!reNorm?.ok) {
-          maybeRecordStopGateFriction({
-            cwd: effectiveWorkerCwd,
-            role: workerRole,
-            turnMarker: frictionTurnMarker,
-            detail: reNorm?.detail,
-            roleSuffix: loadedRoleSuffix,
-            ctx,
-            skip: Boolean(options._skipGateFriction),
-          });
+          maybeRecordStopGateFriction({ cwd: effectiveWorkerCwd, role: workerRole, turnMarker: frictionTurnMarker, detail: reNorm?.detail, roleSuffix: loadedRoleSuffix, ctx, skip: Boolean(options._skipGateFriction) });
         }
       }
       return {};
@@ -1654,15 +1706,7 @@ function evaluatePortableStopContract(payload, options, slug) {
     return {};
   }
 
-  maybeRecordStopGateFriction({
-    cwd: effectiveWorkerCwd,
-    role: workerRole,
-    turnMarker: frictionTurnMarker,
-    detail: normalized?.detail,
-    roleSuffix: loadedRoleSuffix,
-    ctx,
-    skip: Boolean(options._skipGateFriction),
-  });
+  maybeRecordStopGateFriction({ cwd: effectiveWorkerCwd, role: workerRole, turnMarker: frictionTurnMarker, detail: normalized?.detail, roleSuffix: loadedRoleSuffix, ctx, skip: Boolean(options._skipGateFriction) });
 
   if (rec && recordFile) {
     rec[turnKey] = 'blocked_once';
@@ -1875,9 +1919,13 @@ export function evaluateStopContract(payload, options = {}) {
     !isVerifierRole(workerRole, workerBaseRole);
   const impersonatingReproducer =
     loadedRoleSuffix === 'reproducer' && !isReproducerRole(workerRole, workerBaseRole);
+  const impersonatingArtCritic =
+    loadedRoleSuffix === 'art-critic' && !isArtCriticRole(workerRole, workerBaseRole);
+  const impersonatingIllustrator =
+    loadedRoleSuffix === 'illustrator' && !isIllustratorRole(workerRole, workerBaseRole);
 
   let contract = null;
-  if (impersonatingVerifier || impersonatingReproducer) {
+  if (impersonatingVerifier || impersonatingReproducer || impersonatingArtCritic || impersonatingIllustrator) {
     const ownPrimarySuffix = expectedSuffixes[0] || '';
     const ownSkillHint = ownPrimarySuffix.startsWith('ext-')
       ? `.${slug}/custom-skills/${ownPrimarySuffix}/SKILL.md`
@@ -1942,29 +1990,14 @@ export function evaluateStopContract(payload, options = {}) {
     return {};
   }
 
-  const gateDir = path.join(stateRoot(), 'stop-gate');
-  fs.mkdirSync(gateDir, { recursive: true });
-  const recordFile = path.join(gateDir, `${sanitizeId(convId)}.json`);
-  const rec = Object.create(null);
-  if (fs.existsSync(recordFile)) {
-    try {
-      const parsedRec = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
-      if (isPlainObject(parsedRec)) {
-        for (const [k, v] of Object.entries(parsedRec)) {
-          if (!FORBIDDEN_OBJECT_KEYS.has(k) && typeof v === 'string') {
-            rec[k] = v;
-          }
-        }
-      }
-    } catch {
-      for (const k of Object.keys(rec)) delete rec[k];
-    }
-  }
+  const { rec, recordFile } = readStopGateRecord(convId);
 
   const ctx = {
     cwd: payload?.cwd ? path.resolve(payload.cwd) : process.cwd(),
     hasExplicitCwd: typeof payload?.cwd === 'string' && payload.cwd.trim().length > 0,
     slug,
+    workerRole,
+    turnStartMs: Number(options.turnStartMs || payload?.turnStartMs || 0) || 0,
   };
 
   const turnKey = `${lastWakeIdx}:${loadedSkill}`;
@@ -1973,15 +2006,7 @@ export function evaluateStopContract(payload, options = {}) {
     if (rec[turnKey] === 'blocked_once') {
       const reNorm = evalContractWithStageGuard(contract, combined, ctx);
       if (!reNorm?.ok) {
-        maybeRecordStopGateFriction({
-          cwd: ctx.cwd,
-          role: workerRole,
-          turnMarker: agyTurnMarker,
-          detail: reNorm?.detail,
-          roleSuffix: loadedRoleSuffix,
-          ctx,
-          skip: Boolean(options._skipGateFriction),
-        });
+        maybeRecordStopGateFriction({ cwd: ctx.cwd, role: workerRole, turnMarker: agyTurnMarker, detail: reNorm?.detail, roleSuffix: loadedRoleSuffix, ctx, skip: Boolean(options._skipGateFriction) });
       }
     }
     return {};
@@ -1995,15 +2020,7 @@ export function evaluateStopContract(payload, options = {}) {
     return {};
   }
 
-  maybeRecordStopGateFriction({
-    cwd: ctx.cwd,
-    role: workerRole,
-    turnMarker: agyTurnMarker,
-    detail: normalized?.detail,
-    roleSuffix: loadedRoleSuffix,
-    ctx,
-    skip: Boolean(options._skipGateFriction),
-  });
+  maybeRecordStopGateFriction({ cwd: ctx.cwd, role: workerRole, turnMarker: agyTurnMarker, detail: normalized?.detail, roleSuffix: loadedRoleSuffix, ctx, skip: Boolean(options._skipGateFriction) });
 
   rec[turnKey] = 'blocked_once';
   fs.writeFileSync(recordFile, JSON.stringify(rec, null, 2));

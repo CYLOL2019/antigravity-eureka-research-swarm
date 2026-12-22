@@ -1209,6 +1209,7 @@ export function verifyAndRollbackPostTurn({
         _preTurnProject: effectivePreTurnProjectArg,
         _preTurnOwnershipMap: effectivePreTurnOwnershipMap !== null ? effectivePreTurnOwnershipMap : undefined,
         _skipDiskRawExistCheck: skipDiskRawExistCheck,
+        _skipCanonicalPathCheck: true,
       });
       initialDenyReason = ownRes.allowed ? null : ownRes.reason;
     }
@@ -1411,6 +1412,7 @@ export function verifyAndRollbackPostTurn({
         _preTurnProject: effectivePreTurnProjectArg,
         _preTurnOwnershipMap: effectivePreTurnOwnershipMap !== null ? effectivePreTurnOwnershipMap : undefined,
         _skipDiskRawExistCheck: true,
+        _skipCanonicalPathCheck: true,
       });
       if (!ownDir.allowed) {
         let remainingChildren = [];
@@ -1468,6 +1470,7 @@ export function verifyAndRollbackPostTurn({
         _preTurnProject: effectivePreTurnProjectArg,
         _preTurnOwnershipMap: effectivePreTurnOwnershipMap !== null ? effectivePreTurnOwnershipMap : undefined,
         _skipDiskRawExistCheck: true,
+        _skipCanonicalPathCheck: true,
       });
       if (!ownDir.allowed) {
         checkedCount++;
